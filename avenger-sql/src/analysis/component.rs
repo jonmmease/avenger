@@ -4132,6 +4132,7 @@ impl super::Pass<'_> {
         let saved_outers = std::mem::take(&mut self.outers);
         let saved_with = std::mem::take(&mut self.with_names);
         let saved_groups = std::mem::take(&mut self.group_rows);
+        let saved_narrowing = std::mem::take(&mut self.narrowing_stack);
         let rows = self.in_component_scope(instance, |pass| {
             pass.inlined(&prefix, at, |pass| {
                 pass.subqueries += 1;
@@ -4140,6 +4141,7 @@ impl super::Pass<'_> {
                 rows
             })
         });
+        self.narrowing_stack = saved_narrowing;
         self.group_rows = saved_groups;
         self.with_names = saved_with;
         self.outers = saved_outers;
@@ -4491,6 +4493,7 @@ impl super::Pass<'_> {
         let saved_records = std::mem::replace(&mut self.param_records, records);
         let saved_outers = std::mem::take(&mut self.outers);
         let saved_with = std::mem::take(&mut self.with_names);
+        let saved_narrowing = std::mem::take(&mut self.narrowing_stack);
         // The arguments plan in the caller's scope, above, and the view in its component's.
         let value = self.in_component_scope(instance, |pass| {
             pass.with_body_rows(Some(rows), |pass| {
@@ -4525,6 +4528,7 @@ impl super::Pass<'_> {
                 })
             })
         });
+        self.narrowing_stack = saved_narrowing;
         self.with_names = saved_with;
         self.outers = saved_outers;
         self.param_records = saved_records;

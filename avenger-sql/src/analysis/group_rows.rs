@@ -26,7 +26,7 @@ use datafusion::{
 };
 
 use super::{
-    build::{cast, subquery},
+    build::subquery,
     expr::AGGREGATE_ITEMS,
     query::alias_name,
     rows::{Col, RangeVar, Rows},
@@ -551,7 +551,7 @@ impl Pass<'_> {
     ) -> Option<Expr> {
         let (plan, list) = self.array_values(rows, range)?;
         let value = self.record_group_rows(plan, SubqueryKind::Scalar, read, range);
-        Some(cast(value, list))
+        Some(crate::library::structure::positional(value, list))
     }
 
     /// Whether the input `input` of the aggregate of `frame` reads a column of a query around

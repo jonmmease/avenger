@@ -239,14 +239,21 @@ impl Pass<'_> {
     ) -> Option<Expr> {
         use datafusion::common::tree_node::TreeNode;
         let frame = self.locals.len();
+        let saved_narrowing = self.narrowing_stack.clone();
+        let mut scoped_narrow = scope.narrowings.cloned();
         let result = (|| {
             for binding in w.with_bindings() {
                 let name = binding.name()?;
                 let at = name.syntax().text_range();
-                let value = self.child(binding.expr(), scope)?;
-                let value_field = self.field_of(&value, scope)?;
+                let cur_scope = Scope {
+                    narrowings: scoped_narrow.as_ref().filter(|n| !n.is_empty()),
+                    ..scope
+                };
+                let value = self.child(binding.expr(), cur_scope)?;
+                let value_field = self.field_of(&value, cur_scope)?;
+                let name_text = name.text()?;
                 let column = model::Column {
-                    name: name.text()?,
+                    name: name_text.clone(),
                     qualifiers: vec![],
                     definition: Some(at),
                     ty: Some(value_field.data_type().clone()),
@@ -261,9 +268,19 @@ impl Pass<'_> {
                     bodies: self.bodies,
                     depth: self.outers.len(),
                 });
+                if let Some(n) = &mut scoped_narrow {
+                    n.shadow([name_text.as_str()]);
+                }
+                for frame_n in &mut self.narrowing_stack {
+                    frame_n.shadow([name_text.as_str()]);
+                }
             }
-            let mut body = w.expr().and_then(|e| self.typed_child(&e, expected, scope))?;
-            let body_field = self.field_of(&body, scope);
+            let body_scope = Scope {
+                narrowings: scoped_narrow.as_ref().filter(|n| !n.is_empty()),
+                ..scope
+            };
+            let mut body = w.expr().and_then(|e| self.typed_child(&e, expected, body_scope))?;
+            let body_field = self.field_of(&body, body_scope);
             while self.locals.len() > frame {
                 let local = self.locals.pop().expect("binding of this WITH");
                 let illegal = body
@@ -294,6 +311,7 @@ impl Pass<'_> {
             Some(body)
         })();
         self.locals.truncate(frame);
+        self.narrowing_stack = saved_narrowing;
         result
     }
 
@@ -303,6 +321,30 @@ impl Pass<'_> {
         })
     }
 
+    fn find_local(&self, name: &str, scope: Scope) -> Option<&Local> {
+        self.locals
+            .iter()
+            .rev()
+            .find(|local| {
+                local.bodies == self.bodies && local.column.name.eq_ignore_ascii_case(name)
+            })
+            .filter(|local| {
+                local.depth == self.outers.len()
+                    || !(self.outers.iter().skip(local.depth + 1).any(|s| {
+                        s.columns.iter().any(|c| c.named(name))
+                            || s.vars.iter().any(|v| v.name.eq_ignore_ascii_case(name))
+                    }) || scope.columns.iter().any(|c| c.named(name))
+                        || scope
+                            .vars
+                            .iter()
+                            .any(|v| v.name.eq_ignore_ascii_case(name)))
+            })
+    }
+
+    pub(super) fn local_expr_by_name(&self, name: &str, scope: Scope) -> Option<Expr> {
+        self.find_local(name, scope)?.expr()
+    }
+
     pub(super) fn local_path(
         &mut self,
         names: &[String],
@@ -310,24 +352,7 @@ impl Pass<'_> {
         scope: Scope,
     ) -> Option<Option<Expr>> {
         let first = &names[0];
-        let local = self
-            .locals
-            .iter()
-            .rev()
-            .find(|local| {
-                local.bodies == self.bodies && local.column.name.eq_ignore_ascii_case(first)
-            })
-            .filter(|local| {
-                local.depth == self.outers.len()
-                    || !(self.outers.iter().skip(local.depth + 1).any(|s| {
-                        s.columns.iter().any(|c| c.named(first))
-                            || s.vars.iter().any(|v| v.name.eq_ignore_ascii_case(first))
-                    }) || scope.columns.iter().any(|c| c.named(first))
-                        || scope
-                            .vars
-                            .iter()
-                            .any(|v| v.name.eq_ignore_ascii_case(first)))
-            })?;
+        let local = self.find_local(first, scope)?;
         let at = refs[0].syntax().text_range();
         if self.locals[local.frame..]
             .iter()
@@ -677,7 +702,9 @@ impl Pass<'_> {
             let element =
                 Expr::LambdaVariable(datafusion::logical_expr::expr::LambdaVariable::new(
                     element_id.clone(),
-                    Some(field.clone()),
+                    Some(std::sync::Arc::new(
+                        field.as_ref().clone().with_name(&element_id),
+                    )),
                 ));
             ids.push(element_id.clone());
             for (i, name) in names.iter().enumerate() {
@@ -692,7 +719,12 @@ impl Pass<'_> {
                 }
                 let (id, param, value) = if let Some(fields) = zipped {
                     let f = fields[i].clone();
-                    let value = core::get_field(element.clone(), f.name().as_str());
+                    let raw = core::get_field(element.clone(), f.name().as_str());
+                    let value = if crate::types::has_extension(&f) {
+                        library::form::cast_to_field(raw, &f)
+                    } else {
+                        raw
+                    };
                     (element_id.clone(), f, value)
                 } else if i == 0 {
                     (element_id.clone(), field.clone(), element.clone())
@@ -703,7 +735,7 @@ impl Pass<'_> {
                     let value =
                         Expr::LambdaVariable(datafusion::logical_expr::expr::LambdaVariable::new(
                             id.clone(),
-                            Some(param.clone()),
+                            Some(std::sync::Arc::new(param.as_ref().clone().with_name(&id))),
                         ));
                     (id, param, value)
                 };
@@ -724,6 +756,22 @@ impl Pass<'_> {
                     depth: self.outers.len(),
                 });
             }
+            let saved_narrowing = self.narrowing_stack.clone();
+            let mut shadowed_scope_narrow = body_scope.narrowings.cloned();
+            let lambda_names: Vec<String> = self.locals[frame..]
+                .iter()
+                .map(|l| l.column.name.clone())
+                .collect();
+            if let Some(n) = &mut shadowed_scope_narrow {
+                n.shadow(lambda_names.iter().map(String::as_str));
+            }
+            for frame_n in &mut self.narrowing_stack {
+                frame_n.shadow(lambda_names.iter().map(String::as_str));
+            }
+            let body_scope = Scope {
+                narrowings: shadowed_scope_narrow.as_ref().filter(|n| !n.is_empty()),
+                ..body_scope
+            };
             let body_range = TextRange::new(
                 lambda.thin_arrow()?.text_range().start(),
                 lambda.syntax().text_range().end(),
@@ -735,7 +783,9 @@ impl Pass<'_> {
                 LambdaResult::State { .. } => Ty::of_field(field),
                 _ => None,
             };
-            let mut body = self.typed_child(&syntax, expected_target.as_ref(), body_scope)?;
+            let body_res = self.typed_child(&syntax, expected_target.as_ref(), body_scope);
+            self.narrowing_stack = saved_narrowing;
+            let mut body = body_res?;
             let (_, out) = body
                 .to_field(scope.schema?)
                 .map_err(|e| self.datafusion_error(at, e))

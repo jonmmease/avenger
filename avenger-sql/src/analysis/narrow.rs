@@ -1,0 +1,884 @@
+//! Flow-sensitive type narrowing for closed unions (`A | B`) and string-literal enums.
+//!
+//! Narrowings are purely compile-time overlays on `Scope` (and `Pass::narrowing_stack` for
+//! pipe `CASE` subpipelines). Physical `Rows` schemas stay untouched so branches unify cleanly.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use avenger_sql_syntax::ast::{self, BinaryOp, PrefixOp};
+use datafusion::{
+    arrow::datatypes::{DataType, Field},
+    common::ScalarValue,
+    functions::core::expr_fn::get_field,
+    logical_expr::{cast, lit, Case, Expr},
+};
+
+use super::{
+    expr::{unparen, Scope},
+    Pass,
+};
+use crate::library::{
+    form::{cast_to_field, same_type},
+    inference::Input,
+    union, Ty,
+};
+
+/// A lowercased root-plus-fields path eligible for flow-sensitive narrowing (e.g. `state`,
+/// `t.state`, `model.overlay`).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) struct NarrowPath {
+    /// Lowercased root identifier (column, variable, range variable, or lambda parameter).
+    pub root: String,
+    /// Lowercased trailing `.field` segments.
+    pub fields: Vec<String>,
+}
+
+impl NarrowPath {
+    pub(super) fn from_names(names: &[String]) -> Option<Self> {
+        let (first, rest) = names.split_first()?;
+        Some(Self {
+            root: first.to_ascii_lowercase(),
+            fields: rest.iter().map(|s| s.to_ascii_lowercase()).collect(),
+        })
+    }
+
+    pub(super) fn len(&self) -> usize {
+        1 + self.fields.len()
+    }
+
+    pub(super) fn is_prefix_of(&self, other: &Self) -> bool {
+        self.root == other.root
+            && self.fields.len() <= other.fields.len()
+            && self.fields == other.fields[..self.fields.len()]
+    }
+
+    pub(super) fn split_last(&self) -> Option<(Self, &str)> {
+        let (last, init) = self.fields.split_last()?;
+        Some((
+            Self {
+                root: self.root.clone(),
+                fields: init.to_vec(),
+            },
+            last.as_str(),
+        ))
+    }
+}
+
+/// Narrowed union state for a single `NarrowPath`.
+#[derive(Clone, Debug)]
+pub(super) struct Narrowing {
+    /// The union type before this narrowing chain began (used for origin-union re-unification).
+    pub origin_ty: Ty,
+    /// Active variant indices into `origin_ty` (sorted, deduplicated).
+    /// Empty => all variants eliminated => narrowed type is `Ty::Null`.
+    pub variants: Vec<usize>,
+    /// Derived type: `Ty::Null` if empty, single variant `Ty` if len == 1, sub-union `Ty::Union` if len >= 2.
+    pub narrowed_ty: Ty,
+}
+
+impl Narrowing {
+    pub(super) fn new(origin_ty: Ty, mut variants: Vec<usize>) -> Self {
+        variants.sort_unstable();
+        variants.dedup();
+        let narrowed_ty = match (&origin_ty, variants.as_slice()) {
+            (_, []) => Ty::Null,
+            (Ty::Union(vs), [i]) => vs[*i].clone(),
+            (Ty::Union(vs), many) => {
+                let sub: Vec<Ty> = many.iter().map(|&i| vs[i].clone()).collect();
+                Ty::union(sub).unwrap_or_else(|_| origin_ty.clone())
+            }
+            _ => origin_ty.clone(),
+        };
+        Self {
+            origin_ty,
+            variants,
+            narrowed_ty,
+        }
+    }
+}
+
+/// A map of active narrowings in a scope.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Narrowings(BTreeMap<NarrowPath, Narrowing>);
+
+impl Narrowings {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(super) fn single(path: NarrowPath, narrowing: Narrowing) -> Self {
+        let mut map = BTreeMap::new();
+        map.insert(path, narrowing);
+        Self(map)
+    }
+
+    pub(super) fn get(&self, path: &NarrowPath) -> Option<&Narrowing> {
+        self.0.get(path)
+    }
+
+    /// Find the longest prefix of `path` present in `self`.
+    pub(super) fn longest_prefix(&self, path: &NarrowPath) -> Option<(&NarrowPath, &Narrowing)> {
+        self.0
+            .iter()
+            .filter(|(p, _)| p.is_prefix_of(path))
+            .max_by_key(|(p, _)| p.len())
+    }
+
+    /// Keep only entries that are strictly shorter than `path` (used when resolving the live
+    /// underlying expression for `path` without infinite recursion).
+    pub(super) fn without_path_and_longer(&self, path: &NarrowPath) -> Self {
+        Self(
+            self.0
+                .iter()
+                .filter(|(p, _)| !(p.is_prefix_of(path) && p.len() >= path.len()))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        )
+    }
+
+    /// Combine two narrowing maps that BOTH hold (conjunction / nested branch).
+    pub(super) fn intersect(a: &Self, b: &Self) -> Self {
+        if a.is_empty() {
+            return b.clone();
+        }
+        if b.is_empty() {
+            return a.clone();
+        }
+        let mut out = a.0.clone();
+        for (path, nb) in &b.0 {
+            match out.get(path) {
+                Some(na) if same_type(&na.origin_ty, &nb.origin_ty) => {
+                    let set_b: BTreeSet<usize> = nb.variants.iter().copied().collect();
+                    let variants: Vec<usize> = na
+                        .variants
+                        .iter()
+                        .copied()
+                        .filter(|i| set_b.contains(i))
+                        .collect();
+                    out.insert(path.clone(), Narrowing::new(na.origin_ty.clone(), variants));
+                }
+                _ => {
+                    out.insert(path.clone(), nb.clone());
+                }
+            }
+        }
+        Self(out)
+    }
+
+    /// Combine two narrowing maps where EITHER `a` OR `b` holds (disjunction / `False(c1 AND c2)`).
+    /// Only keeps paths constrained on BOTH sides, taking the union of their active variants.
+    pub(super) fn union(a: &Self, b: &Self) -> Self {
+        if a.is_empty() || b.is_empty() {
+            return Self::default();
+        }
+        let mut out = BTreeMap::new();
+        for (path, na) in &a.0 {
+            let Some(nb) = b.0.get(path) else { continue };
+            if !same_type(&na.origin_ty, &nb.origin_ty) {
+                continue;
+            }
+            let mut variants = na.variants.clone();
+            variants.extend_from_slice(&nb.variants);
+            let combined = Narrowing::new(na.origin_ty.clone(), variants);
+            // If all variants of `origin_ty` are active again, drop the no-op narrowing.
+            if let Ty::Union(orig) = &combined.origin_ty {
+                if combined.variants.len() == orig.len() {
+                    continue;
+                }
+            }
+            out.insert(path.clone(), combined);
+        }
+        Self(out)
+    }
+
+    /// Drop every narrowing whose root identifier matches any name in `roots` (case-insensitive).
+    pub(super) fn shadow<'a>(&mut self, roots: impl IntoIterator<Item = &'a str>) {
+        let shadowed: BTreeSet<String> = roots.into_iter().map(|s| s.to_ascii_lowercase()).collect();
+        if shadowed.is_empty() {
+            return;
+        }
+        self.0.retain(|p, _| !shadowed.contains(&p.root));
+    }
+}
+
+/// Extract a narrowable `NarrowPath` from an AST expression (`a`, `a.b`, `(a.b).c`).
+pub(super) fn extract_path(expr: &ast::Expr) -> Option<NarrowPath> {
+    match unparen(expr.clone())? {
+        ast::Expr::PathExpr(p) => NarrowPath::from_names(&p.path()?.names()?),
+        ast::Expr::FieldExpr(f) => {
+            let mut path = extract_path(&f.expr()?)?;
+            path.fields.push(f.name_ref()?.text()?.to_ascii_lowercase());
+            Some(path)
+        }
+        _ => None,
+    }
+}
+
+/// Extract a string literal value from an AST expression, unwrapping parentheses.
+fn extract_ast_string_literal(expr: &ast::Expr) -> Option<String> {
+    match unparen(expr.clone())? {
+        ast::Expr::Literal(l) => l.string_value(),
+        _ => None,
+    }
+}
+
+/// Whether `branch_ast` directly evaluates a narrowed path (or `REPLACE_FIELDS` of one),
+/// returning the `origin_ty` of that narrowing for origin-union re-unification in `CASE`/`IF`.
+pub(super) fn branch_origin_union(expr: &ast::Expr, narrowings: &Narrowings) -> Option<Ty> {
+    if narrowings.is_empty() {
+        return None;
+    }
+    let inner = unparen(expr.clone())?;
+    if let Some(path) = extract_path(&inner) {
+        if let Some(n) = narrowings.get(&path) {
+            return Some(n.origin_ty.clone());
+        }
+    }
+    if let ast::Expr::CallExpr(call) = &inner {
+        let is_replace_fields = call
+            .path()
+            .and_then(|p| p.names())
+            .is_some_and(|names| {
+                names
+                    .last()
+                    .is_some_and(|n| n.eq_ignore_ascii_case("REPLACE_FIELDS"))
+            });
+        if is_replace_fields {
+            if let Some(recv) = call.receiver().and_then(|r| r.expr()) {
+                return branch_origin_union(&recv, narrowings);
+            }
+            if let Some(ast::Argument::Arg(first)) =
+                call.arg_list().and_then(|l| l.arguments().next())
+            {
+                if let Some(e) = first.expr() {
+                    return branch_origin_union(&e, narrowings);
+                }
+            }
+        }
+        let is_if = call
+            .path()
+            .and_then(|p| p.names())
+            .is_some_and(|names| names.last().is_some_and(|n| n.eq_ignore_ascii_case("IF")));
+        if is_if {
+            let args: Vec<ast::Expr> = call
+                .arg_list()
+                .into_iter()
+                .flat_map(|l| l.arguments())
+                .filter_map(|a| match a {
+                    ast::Argument::Arg(arg) => arg.expr(),
+                    ast::Argument::NamedArg(arg) => arg.expr(),
+                    _ => None,
+                })
+                .collect();
+            for arg in args.iter().skip(1) {
+                if let Some(orig) = branch_origin_union(arg, narrowings) {
+                    return Some(orig);
+                }
+            }
+        }
+    }
+    if let ast::Expr::CaseExpr(case) = &inner {
+        for w in case.when_clauses() {
+            if let Some(res) = w.result() {
+                if let Some(orig) = branch_origin_union(&res, narrowings) {
+                    return Some(orig);
+                }
+            }
+        }
+        if let Some(e) = case.else_clause().and_then(|c| c.expr()) {
+            if let Some(orig) = branch_origin_union(&e, narrowings) {
+                return Some(orig);
+            }
+        }
+    }
+    None
+}
+
+/// Attempt origin-union re-unification when normal `common()` fails on `CASE`/`IF` branches:
+/// if every non-null branch type is a member/sub-union (or unambiguous coercion target) of
+/// `origin`, return the minimal union of the matched variants from `origin`.
+pub(super) fn reunify_with_origin(
+    origin: &Ty,
+    branch_tys: &[Ty],
+    branch_exprs: &[Expr],
+) -> Option<Ty> {
+    let Ty::Union(orig_vs) = origin else {
+        return None;
+    };
+    let mut matched = BTreeSet::new();
+    for (ty, expr) in branch_tys.iter().zip(branch_exprs) {
+        if *ty == Ty::Null {
+            continue;
+        }
+        if let Ty::Union(sub_vs) = ty {
+            for sv in sub_vs {
+                let idx = orig_vs.iter().position(|ov| same_type(sv, ov))?;
+                matched.insert(idx);
+            }
+            continue;
+        }
+        if let Some(idx) = orig_vs.iter().position(|ov| same_type(ty, ov)) {
+            matched.insert(idx);
+            continue;
+        }
+        let input = Input::new(ty.clone(), Some(expr));
+        let mut best: Option<(usize, u32)> = None;
+        let mut tied = false;
+        for (i, ov) in orig_vs.iter().enumerate() {
+            let Some(c) = input.cost(ov) else { continue };
+            match best {
+                None => {
+                    best = Some((i, c));
+                    tied = false;
+                }
+                Some((_, bc)) if c < bc => {
+                    best = Some((i, c));
+                    tied = false;
+                }
+                Some((_, bc)) if c == bc => tied = true,
+                _ => {}
+            }
+        }
+        let (idx, _) = (!tied).then_some(best?)?;
+        matched.insert(idx);
+    }
+    if matched.is_empty() {
+        return None;
+    }
+    let selected: Vec<Ty> = matched.into_iter().map(|i| orig_vs[i].clone()).collect();
+    Ty::union(selected).ok()
+}
+
+/// Apply a `Narrowing` to the live `base_expr` of the narrowed prefix.
+pub(super) fn apply_narrowing(
+    base_expr: Expr,
+    narrowing: &Narrowing,
+    in_join_on: bool,
+) -> Expr {
+    if narrowing.variants.is_empty() {
+        return Expr::Literal(ScalarValue::Null, None);
+    }
+    if narrowing.origin_ty.is_string_enum() {
+        let target_field = narrowing.narrowed_ty.field("");
+        if in_join_on {
+            let raw = cast(base_expr.clone(), DataType::Utf8View);
+            let cond = match &narrowing.narrowed_ty {
+                Ty::StringLiteral(s) => {
+                    Some(raw.eq(Expr::Literal(ScalarValue::Utf8View(Some(s.clone())), None)))
+                }
+                Ty::Union(sub_vs) => {
+                    let lits: Vec<Expr> = sub_vs
+                        .iter()
+                        .filter_map(|v| match v {
+                            Ty::StringLiteral(s) => {
+                                Some(Expr::Literal(ScalarValue::Utf8View(Some(s.clone())), None))
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    Some(Expr::InList(datafusion::logical_expr::expr::InList::new(
+                        Box::new(raw),
+                        lits,
+                        false,
+                    )))
+                }
+                _ => None,
+            };
+            if let Some(cond) = cond {
+                let guarded = Expr::Case(Case::new(
+                    None,
+                    vec![(Box::new(cond), Box::new(base_expr))],
+                    Some(Box::new(cast(
+                        Expr::Literal(ScalarValue::Null, None),
+                        DataType::Utf8View,
+                    ))),
+                ));
+                return cast_to_field(guarded, &target_field);
+            }
+        }
+        return cast_to_field(base_expr, &target_field);
+    }
+    if narrowing.variants.len() == 1 {
+        return union::unpack(base_expr, narrowing.variants[0]);
+    }
+    union::cast_expr(base_expr.clone(), &narrowing.origin_ty, &narrowing.narrowed_ty, true)
+        .unwrap_or(base_expr)
+}
+
+fn extract_path_and_string_literal(lhs: &ast::Expr, rhs: &ast::Expr) -> Option<(NarrowPath, String)> {
+    if let (Some(p), Some(s)) = (extract_path(lhs), extract_ast_string_literal(rhs)) {
+        Some((p, s))
+    } else if let (Some(s), Some(p)) = (extract_ast_string_literal(lhs), extract_path(rhs)) {
+        Some((p, s))
+    } else {
+        None
+    }
+}
+
+impl Pass<'_> {
+    /// Run `f` in a scope with `effective` narrowings stripped at and below `prefix`, saving and
+    /// restoring `self.narrowing_stack` around the call.
+    pub(super) fn with_narrowings_below<R>(
+        &mut self,
+        effective: &Narrowings,
+        prefix: &NarrowPath,
+        scope: Scope,
+        f: impl FnOnce(&mut Self, Scope) -> R,
+    ) -> R {
+        let reduced = effective.without_path_and_longer(prefix);
+        let reduced_scope = Scope {
+            narrowings: (!reduced.is_empty()).then_some(&reduced),
+            ..scope
+        };
+        let saved_stack = std::mem::take(&mut self.narrowing_stack);
+        let out = f(self, reduced_scope);
+        self.narrowing_stack = saved_stack;
+        out
+    }
+    /// Combine the current pipe `CASE` narrowing stack (if any) with `scope.narrowings`.
+    pub(super) fn effective_narrowings(&self, scope: Scope) -> Option<Narrowings> {
+        let stack_top = self.narrowing_stack.last();
+        match (stack_top, scope.narrowings) {
+            (None, None) => None,
+            (Some(s), None) if s.is_empty() => None,
+            (None, Some(n)) if n.is_empty() => None,
+            (Some(s), None) => Some(s.clone()),
+            (None, Some(n)) => Some(n.clone()),
+            (Some(s), Some(n)) => Some(Narrowings::intersect(s, n)),
+        }
+    }
+
+    /// Look up the current union info `(origin_ty, active_variants)` for `path` in `scope`,
+    /// without emitting diagnostics.
+    fn union_state_for_path(
+        &mut self,
+        path: &NarrowPath,
+        scope: Scope,
+    ) -> Option<(Ty, Vec<usize>)> {
+        if let Some(narrowings) = self.effective_narrowings(scope) {
+            if let Some(n) = narrowings.get(path) {
+                return Some((n.origin_ty.clone(), n.variants.clone()));
+            }
+        }
+        let field = self.probe_path_field(path, scope)?;
+        let ty = Ty::of_field(&field)?;
+        let Ty::Union(vs) = &ty else {
+            return None;
+        };
+        let all: Vec<usize> = (0..vs.len()).collect();
+        Some((ty, all))
+    }
+
+    /// Resolve the Arrow `Field` of a `NarrowPath` silently (rolling back any diagnostics or
+    /// model entries if probing fails).
+    fn probe_path_field(&mut self, path: &NarrowPath, scope: Scope) -> Option<Field> {
+        let diag_len = self.diagnostics.len();
+        let warn_len = self.warnings.len();
+        let names_len = self.model.names.len();
+        let fb_len = self.model.field_bases.len();
+        let prev_len = self.previous_reads.len();
+        let expr = self.resolve_narrow_path_expr(path, scope);
+        let field = expr.and_then(|e| self.field_of(&e, scope));
+        self.diagnostics.truncate(diag_len);
+        self.warnings.truncate(warn_len);
+        self.model.names.truncate(names_len);
+        self.model.field_bases.truncate(fb_len);
+        self.previous_reads.truncate(prev_len);
+        field
+    }
+
+    /// Extract `(when_true, when_false)` narrowings from a boolean condition AST in `scope`.
+    pub(super) fn extract_narrowings(
+        &mut self,
+        cond: &ast::Expr,
+        scope: Scope,
+    ) -> (Narrowings, Narrowings) {
+        let Some(inner) = unparen(cond.clone()) else {
+            return (Narrowings::default(), Narrowings::default());
+        };
+        match inner {
+            ast::Expr::PrefixExpr(p) if p.operator() == Some(PrefixOp::Not) => {
+                let Some(sub) = p.expr() else {
+                    return (Narrowings::default(), Narrowings::default());
+                };
+                let (t, f) = self.extract_narrowings(&sub, scope);
+                (f, t)
+            }
+            ast::Expr::BinExpr(b) => match b.operator() {
+                Some(BinaryOp::And) => {
+                    let (Some(lhs), Some(rhs)) = (b.lhs(), b.rhs()) else {
+                        return (Narrowings::default(), Narrowings::default());
+                    };
+                    let (t1, f1) = self.extract_narrowings(&lhs, scope);
+                    let rhs_narrow = match scope.narrowings {
+                        Some(cur) => Narrowings::intersect(cur, &t1),
+                        None => t1.clone(),
+                    };
+                    let rhs_scope = Scope {
+                        narrowings: (!rhs_narrow.is_empty()).then_some(&rhs_narrow),
+                        ..scope
+                    };
+                    let (t2, f2) = self.extract_narrowings(&rhs, rhs_scope);
+                    (Narrowings::intersect(&t1, &t2), Narrowings::union(&f1, &f2))
+                }
+                Some(BinaryOp::Or) => {
+                    let (Some(lhs), Some(rhs)) = (b.lhs(), b.rhs()) else {
+                        return (Narrowings::default(), Narrowings::default());
+                    };
+                    let (t1, f1) = self.extract_narrowings(&lhs, scope);
+                    let rhs_narrow = match scope.narrowings {
+                        Some(cur) => Narrowings::intersect(cur, &f1),
+                        None => f1.clone(),
+                    };
+                    let rhs_scope = Scope {
+                        narrowings: (!rhs_narrow.is_empty()).then_some(&rhs_narrow),
+                        ..scope
+                    };
+                    let (t2, f2) = self.extract_narrowings(&rhs, rhs_scope);
+                    (Narrowings::union(&t1, &t2), Narrowings::intersect(&f1, &f2))
+                }
+                Some(BinaryOp::Eq) => {
+                    let (Some(lhs), Some(rhs)) = (b.lhs(), b.rhs()) else {
+                        return (Narrowings::default(), Narrowings::default());
+                    };
+                    self.extract_eq_narrowing(&lhs, &rhs, false, scope)
+                }
+                Some(BinaryOp::NotEq) => {
+                    let (Some(lhs), Some(rhs)) = (b.lhs(), b.rhs()) else {
+                        return (Narrowings::default(), Narrowings::default());
+                    };
+                    self.extract_eq_narrowing(&lhs, &rhs, true, scope)
+                }
+                _ => (Narrowings::default(), Narrowings::default()),
+            },
+            ast::Expr::TypeTestExpr(test) => self.extract_type_test_narrowing(&test, scope),
+            ast::Expr::IsDistinctExpr(is) => {
+                let (Some(lhs), Some(rhs)) = (is.lhs(), is.rhs()) else {
+                    return (Narrowings::default(), Narrowings::default());
+                };
+                // IS DISTINCT FROM behaves like `!=`; IS NOT DISTINCT FROM behaves like `=`.
+                let negated = is.not_kw().is_none();
+                self.extract_eq_narrowing(&lhs, &rhs, negated, scope)
+            }
+            ast::Expr::InExpr(in_expr) => self.extract_in_narrowing(&in_expr, scope),
+            _ => (Narrowings::default(), Narrowings::default()),
+        }
+    }
+
+    /// Synthesize `(when_true, when_false)` for simple `CASE operand WHEN when_val THEN ...`.
+    pub(super) fn extract_simple_case_when_narrowings(
+        &mut self,
+        operand: &ast::Expr,
+        when_val: &ast::Expr,
+        scope: Scope,
+    ) -> (Narrowings, Narrowings) {
+        self.extract_eq_narrowing(operand, when_val, false, scope)
+    }
+
+    fn extract_type_test_narrowing(
+        &mut self,
+        test: &ast::TypeTestExpr,
+        scope: Scope,
+    ) -> (Narrowings, Narrowings) {
+        let Some(lhs_ast) = test.expr() else {
+            return (Narrowings::default(), Narrowings::default());
+        };
+        let Some(path) = extract_path(&lhs_ast) else {
+            return (Narrowings::default(), Narrowings::default());
+        };
+        let Some(target_ast) = test.ty() else {
+            return (Narrowings::default(), Narrowings::default());
+        };
+        let Ok(target_ty) = self.type_args.resolve(&self.aliases, &target_ast) else {
+            return (Narrowings::default(), Narrowings::default());
+        };
+        let Some((origin_ty, active)) = self.union_state_for_path(&path, scope) else {
+            return (Narrowings::default(), Narrowings::default());
+        };
+        let Ty::Union(orig_vs) = &origin_ty else {
+            return (Narrowings::default(), Narrowings::default());
+        };
+        let mut matched = Vec::new();
+        let mut unmatched = Vec::new();
+        for i in active {
+            let fv = &orig_vs[i];
+            let is_match = match &target_ty {
+                Ty::Union(to_vs) => to_vs.iter().any(|tv| {
+                    same_type(fv, tv) || (*tv == Ty::String && matches!(fv, Ty::StringLiteral(_)))
+                }),
+                Ty::String => *fv == Ty::String || matches!(fv, Ty::StringLiteral(_)),
+                _ => same_type(fv, &target_ty),
+            };
+            if is_match {
+                matched.push(i);
+            } else {
+                unmatched.push(i);
+            }
+        }
+        let (true_vs, false_vs) = if test.not_kw().is_some() {
+            (unmatched, matched)
+        } else {
+            (matched, unmatched)
+        };
+        (
+            Narrowings::single(path.clone(), Narrowing::new(origin_ty.clone(), true_vs)),
+            Narrowings::single(path, Narrowing::new(origin_ty, false_vs)),
+        )
+    }
+
+    fn extract_eq_narrowing(
+        &mut self,
+        lhs: &ast::Expr,
+        rhs: &ast::Expr,
+        negated: bool,
+        scope: Scope,
+    ) -> (Narrowings, Narrowings) {
+        let Some((path, literal)) = extract_path_and_string_literal(lhs, rhs) else {
+            return (Narrowings::default(), Narrowings::default());
+        };
+        let mut set = BTreeSet::new();
+        set.insert(literal);
+        self.narrow_path_by_string_set(&path, &set, true, negated, scope)
+    }
+
+    fn extract_in_narrowing(
+        &mut self,
+        in_expr: &ast::InExpr,
+        scope: Scope,
+    ) -> (Narrowings, Narrowings) {
+        let Some(lhs) = in_expr.expr() else {
+            return (Narrowings::default(), Narrowings::default());
+        };
+        let Some(path) = extract_path(&lhs) else {
+            return (Narrowings::default(), Narrowings::default());
+        };
+        let Some(ast::InSet::InList(list)) = in_expr.in_set() else {
+            return (Narrowings::default(), Narrowings::default());
+        };
+        let mut literals = BTreeSet::new();
+        let mut all_literals = true;
+        for item in list.exprs() {
+            if let Some(s) = extract_ast_string_literal(&item) {
+                literals.insert(s);
+            } else {
+                all_literals = false;
+            }
+        }
+        if literals.is_empty() {
+            return (Narrowings::default(), Narrowings::default());
+        }
+        self.narrow_path_by_string_set(
+            &path,
+            &literals,
+            all_literals,
+            in_expr.not_kw().is_some(),
+            scope,
+        )
+    }
+
+    fn narrow_path_by_string_set(
+        &mut self,
+        path: &NarrowPath,
+        target_strs: &BTreeSet<String>,
+        all_items_literal: bool,
+        negated: bool,
+        scope: Scope,
+    ) -> (Narrowings, Narrowings) {
+        // Case 1 (checked FIRST!): `path = parent.field` where `parent` is a tagged-struct union
+        // (e.g. `shape.kind = 'circle'`, `shape.kind IN ('circle', 'rect')`).
+        // Must come before Case 2 because `shape.kind` itself projects to a string-literal enum.
+        if let Some((parent, field_name)) = path.split_last() {
+            if let Some((origin_ty, active)) = self.union_state_for_path(&parent, scope) {
+                if origin_ty.is_tagged_union() && active.len() > 1 {
+                    let Ty::Union(orig_vs) = &origin_ty else {
+                        unreachable!()
+                    };
+                    let mut possibly_matches = Vec::new();
+                    let mut definitely_matches = BTreeSet::new();
+                    let mut all_valid = true;
+                    for &i in &active {
+                        let Ty::Struct(fields) = &orig_vs[i] else {
+                            all_valid = false;
+                            break;
+                        };
+                        let Some((_, f_ty)) = fields
+                            .iter()
+                            .find(|(n, _)| n.eq_ignore_ascii_case(field_name))
+                        else {
+                            all_valid = false;
+                            break;
+                        };
+                        match f_ty {
+                            Ty::StringLiteral(s) => {
+                                if target_strs.contains(s) {
+                                    possibly_matches.push(i);
+                                    definitely_matches.insert(i);
+                                }
+                            }
+                            Ty::Union(f_vs) if f_ty.is_string_enum() => {
+                                let any = f_vs.iter().any(|v| {
+                                    matches!(v, Ty::StringLiteral(s) if target_strs.contains(s))
+                                });
+                                let all = f_vs.iter().all(|v| {
+                                    matches!(v, Ty::StringLiteral(s) if target_strs.contains(s))
+                                });
+                                if any {
+                                    possibly_matches.push(i);
+                                }
+                                if all {
+                                    definitely_matches.insert(i);
+                                }
+                            }
+                            Ty::String => {
+                                possibly_matches.push(i);
+                            }
+                            _ => {
+                                all_valid = false;
+                                break;
+                            }
+                        }
+                    }
+                    if all_valid {
+                        let without_definite: Vec<usize> = active
+                            .iter()
+                            .copied()
+                            .filter(|i| !definitely_matches.contains(i))
+                            .collect();
+                        let positive = if all_items_literal {
+                            Narrowings::single(
+                                parent.clone(),
+                                Narrowing::new(origin_ty.clone(), possibly_matches),
+                            )
+                        } else {
+                            Narrowings::default()
+                        };
+                        let negative =
+                            Narrowings::single(parent, Narrowing::new(origin_ty, without_definite));
+                        return if negated {
+                            (negative, positive)
+                        } else {
+                            (positive, negative)
+                        };
+                    }
+                }
+            }
+        }
+
+        // Case 2: `path` itself is a pure string-literal enum (e.g. `align = 'left'`, `op IN ('add', 'sub')`).
+        if let Some((origin_ty, active)) = self.union_state_for_path(path, scope) {
+            if origin_ty.is_string_enum() {
+                let Ty::Union(orig_vs) = &origin_ty else {
+                    unreachable!()
+                };
+                let mut matched = Vec::new();
+                let mut unmatched = Vec::new();
+                for i in &active {
+                    let is_in =
+                        matches!(&orig_vs[*i], Ty::StringLiteral(s) if target_strs.contains(s));
+                    if is_in {
+                        matched.push(*i);
+                    } else {
+                        unmatched.push(*i);
+                    }
+                }
+                let positive = if all_items_literal {
+                    Narrowings::single(path.clone(), Narrowing::new(origin_ty.clone(), matched))
+                } else {
+                    Narrowings::default()
+                };
+                let negative =
+                    Narrowings::single(path.clone(), Narrowing::new(origin_ty, unmatched));
+                return if negated {
+                    (negative, positive)
+                } else {
+                    (positive, negative)
+                };
+            }
+        }
+
+        (Narrowings::default(), Narrowings::default())
+    }
+
+    /// Optimization: lower `p.kind = 'x'` / `p.kind != 'x'` on a tagged-struct union whose active
+    /// variants all have `Ty::StringLiteral` for `kind` directly to a `__tag` comparison
+    /// (preserving SQL 3-valued `NULL` semantics when `p` is `NULL`).
+    pub(super) fn try_discriminant_eq_expr(
+        &mut self,
+        lhs: &ast::Expr,
+        rhs: &ast::Expr,
+        negated: bool,
+        range: avenger_sql_syntax::TextRange,
+        scope: Scope,
+    ) -> Option<Option<Expr>> {
+        let (path, target_s) = extract_path_and_string_literal(lhs, rhs)?;
+        let (parent, field_name) = path.split_last()?;
+        let (origin_ty, active) = self.union_state_for_path(&parent, scope)?;
+        if !origin_ty.is_tagged_union() || active.is_empty() {
+            return None;
+        }
+        let Ty::Union(orig_vs) = &origin_ty else {
+            return None;
+        };
+        let mut all_lit_vals = BTreeSet::new();
+        let mut matched_tags = Vec::new();
+        for &i in &active {
+            let Ty::Struct(fields) = &orig_vs[i] else {
+                return None;
+            };
+            let (_, f_ty) = fields
+                .iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case(field_name))?;
+            let Ty::StringLiteral(s) = f_ty else {
+                return None;
+            };
+            all_lit_vals.insert(s.clone());
+            if s == &target_s {
+                matched_tags.push(i);
+            }
+        }
+        // Check zero-overlap error just like normal enum comparison!
+        if matched_tags.is_empty() {
+            let allowed = all_lit_vals
+                .iter()
+                .map(|s| format!("'{s}'"))
+                .collect::<Vec<_>>()
+                .join(" | ");
+            self.error(
+                range,
+                format!("Comparison between {allowed} and '{target_s}' has no overlapping values"),
+            );
+            return Some(None);
+        }
+        // Resolve the live parent union expression (without narrowing `parent` itself).
+        let effective = self.effective_narrowings(scope).unwrap_or_default();
+        let parent_expr = self.with_narrowings_below(&effective, &parent, scope, |pass, s| {
+            pass.resolve_narrow_path_expr(&parent, s)
+        })?;
+        let origin_field = origin_ty.field("");
+        let cond = union::bind_once("$u_tag", parent_expr, &origin_field, |u| {
+            let tag_match = if matched_tags.len() == 1 {
+                if negated {
+                    get_field(u.clone(), "__tag").not_eq(lit(matched_tags[0] as i8))
+                } else {
+                    get_field(u.clone(), "__tag").eq(lit(matched_tags[0] as i8))
+                }
+            } else {
+                let lits = matched_tags.iter().map(|&i| lit(i as i8)).collect();
+                Expr::InList(datafusion::logical_expr::expr::InList::new(
+                    Box::new(get_field(u.clone(), "__tag")),
+                    lits,
+                    negated,
+                ))
+            };
+            Expr::Case(Case::new(
+                None,
+                vec![(
+                    Box::new(u.is_null()),
+                    Box::new(Expr::Literal(ScalarValue::Boolean(None), None)),
+                )],
+                Some(Box::new(tag_match)),
+            ))
+        });
+        Some(Some(cond))
+    }
+}

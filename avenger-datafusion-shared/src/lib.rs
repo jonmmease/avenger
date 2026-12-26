@@ -924,3 +924,30 @@ impl ExtensionPlanner for SharedExtensionPlanner {
 }
 
 pub mod materialized;
+
+/// Like `ScalarValue::try_from_array`, preserving item `Field` metadata on `ListArray`s
+/// (DataFusion's `SingleRowListArrayBuilder::with_field` drops item metadata).
+pub fn scalar_from_array(
+    array: &dyn datafusion::arrow::array::Array,
+    index: usize,
+) -> Result<datafusion::common::ScalarValue> {
+    if !array.is_null(index)
+        && matches!(
+            array.data_type(),
+            datafusion::arrow::datatypes::DataType::List(_)
+        )
+    {
+        let taken = datafusion::arrow::compute::take(
+            array,
+            &datafusion::arrow::array::UInt32Array::from(vec![index as u32]),
+            None,
+        )?;
+        let list = taken
+            .as_any()
+            .downcast_ref::<datafusion::arrow::array::ListArray>()
+            .expect("take on ListArray returns ListArray")
+            .clone();
+        return Ok(datafusion::common::ScalarValue::List(Arc::new(list)));
+    }
+    datafusion::common::ScalarValue::try_from_array(array, index)
+}

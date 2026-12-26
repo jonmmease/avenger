@@ -2124,6 +2124,90 @@ dependent defaults and recursive aliases are errors. All supplied types must
 be valid even if the expansion drops one. Only surviving fields contribute
 to function inference.
 
+### Union types, literal types, and narrowing
+
+A closed union type `A | B` holds a value of one of its listed alternatives (or `NULL`,
+since every avenger-sql type is nullable). A singleton string literal type such as
+`'idle'` holds only that exact string (or `NULL`), and a union of string literals such as
+`'left' | 'center' | 'right'` forms a closed string enum.
+
+```sql
+CREATE TYPE Idle    AS STRUCT<kind 'idle'>;
+CREATE TYPE Loading AS STRUCT<kind 'loading'>;
+CREATE TYPE Ready   AS STRUCT<kind 'ready', n INT64>;
+CREATE TYPE Status  AS Idle | Loading | Ready;
+CREATE TYPE Align   AS 'left' | 'center' | 'right';
+
+DECLARE state Status DEFAULT NEW Idle {};
+DECLARE align Align  DEFAULT 'left';
+
+FROM events
+|> EXTEND
+    CASE state.kind
+        WHEN 'idle'    THEN 'Waiting'
+        WHEN 'loading' THEN 'Loading...'
+        WHEN 'ready'   THEN CONCAT('Rows: ', CAST(state.n AS STRING))
+    END AS label,
+    IF(state IS Ready, state.n, 0) AS row_count
+|> WHERE state IS Ready AND state.n > 0
+|> SET state = CAST(state AS Ready)
+|> SELECT state.n;
+```
+
+Union types normalize canonically: nested unions flatten (`(A | B) | C` is `A | B | C`),
+alternative order does not affect type identity (`A | B` is `B | A`), duplicate
+alternatives are errors, combining `STRING` with a string literal type is an error, `NULL`
+cannot appear as an alternative, and a union holds at most 128 variants. Pure
+string-literal unions and singleton string literals store as `Utf8View` with Arrow
+extension metadata (`avenger.enum` / `avenger.literal`) and widen implicitly to `STRING`.
+General and mixed unions store as a tagged Arrow struct (`avenger.union`) whose outer
+validity tracks SQL `NULL`.
+
+Bare string literals still infer as `STRING` by default and take a literal or enum type
+when expected by context (`DECLARE`, `SET`, function calls, typed arrays, `CASE`, `IF`,
+`REPLACE_FIELDS`, and `STREAM_REDUCE`). In `NEW` and typed `STRUCT<...> { ... }`
+constructors, omitted singleton string literal fields auto-fill with their literal value
+(allowing `NEW Idle {}`). Providing a literal field requires the exact matching literal;
+mismatches and `NULL` are compile-time errors. `REPLACE_FIELDS` cannot target a union
+directly or change a singleton string literal field.
+
+If every variant of a union is a struct containing a field of the same name, `u.field`
+projects that shared field across all variants (yielding a string enum when all variants'
+fields are string literals, or their common supertype otherwise, and `NULL` when `u` is
+`NULL`). Equality (`=`, `!=`, `<>`, `IN`, `NULLIF`, `IS [NOT] DISTINCT FROM`, simple
+`CASE`) compares union values by active variant; ordering (`<`, `<=`, `>`, `>=`) is
+rejected on tagged-struct unions. Comparing a string literal or string enum against a
+disjoint string literal or enum in `=`, `!=`, `<>`, `IN`, `NOT IN`, `IS [NOT] DISTINCT FROM`,
+or simple `CASE` is a compile-time error; comparisons against dynamic `STRING` values
+remain allowed.
+
+Use `CAST(x AS Target)` and `SAFE_CAST(x AS Target)` to upcast into a union, downcast a
+union to a variant or sub-union, or validate a `STRING` into a literal/enum type. `CAST`
+fails at run time on a non-matching non-null value; `SAFE_CAST` returns `NULL`. Both
+preserve `NULL` and change the expression's static type for downstream pipe stages (for
+example, `|> SET state = CAST(state AS Ready) |> SELECT state.n`).
+
+Runtime `expr IS [NOT] Type` tests whether a value matches `Type` (a single variant or
+sub-union) and always returns a non-null `BOOL` (`NULL IS T` is `FALSE`, `NULL IS NOT T`
+is `TRUE`, and `x IS NOT A | B` negates `x IS (A | B)`). Testing a concrete union or enum
+against a type with zero overlap is a compile-time error; testing a generic value
+parameter `x: T` permits zero overlap and evaluates to `FALSE` (`TRUE` for `IS NOT`).
+When an identifier names both an in-scope value and a generic type parameter, the value
+binding takes precedence.
+
+Flow-sensitive narrowing refines the static type of a union or string-enum path (`s`,
+`t.s`, `model.overlay`) inside searched `CASE`, simple `CASE`, pipe `CASE`, `IF`, `AND`,
+and `OR` (including `WHERE` and `JOIN ON`). Narrowing triggers on `p IS [NOT] Type`,
+discriminant checks (`p.kind = 'x'`, `!=`, `<>`, `IN`, `NOT IN`, `IS [NOT] DISTINCT FROM`),
+and pure string-enum checks (`align = 'left'`, `op IN ('add', 'sub')`), composing through
+`AND`, `OR`, `NOT`, and sequential `WHEN`/`ELSE` branches. Narrowing to a sub-union
+exposes fields shared by the remaining variants; eliminating all variants narrows to
+`NULL`. Inside `CASE` and `IF`, when branches evaluate a narrowed value (or
+`REPLACE_FIELDS` of one) and produce distinct variants of its origin union, the branches
+re-unify to the minimal sub-union of that origin union. Narrowing does not alter table
+schemas past `|> WHERE`, and is shadowed inside lambdas, subqueries, and pipe `CASE`
+operators that overwrite, drop, rename, or replace a column.
+
 ### Type bounds
 
 `time_extent<T: DATE | TIMESTAMP>(lo T, hi T)` accepts a pair of dates or a pair of timestamps. A bound lists allowed concrete SQL types for one parameter. Avenger keeps the common type if allowed, or picks the nearest allowed type that accepts every argument. An integer widens to `FLOAT64` under `FLOAT64 | NUMERIC` in either order. Cast explicitly to break a tie. A column or writable target fixes its type. An untyped `NULL` takes a single allowed type, otherwise Avenger tries `INT64` and its permitted conversions. Omitting every argument for a type parameter still fails. Aliases such as `DECIMAL` and `NUMERIC` count as the same alternative.
@@ -2160,10 +2244,11 @@ or a declared private state type.
 ### Type tests
 
 Use `T IS DATE` or `T IS NOT DATE` anywhere a Boolean expression is allowed.
-The left side must name an in-scope type parameter. Once the call binds `T`,
-the result is a constant Boolean. The analyzer resolves aliases and compares
-types exactly, including the fields of a struct and the elements of an array.
-It does not coerce either type for the comparison.
+When the left side names an in-scope generic type parameter (not shadowed by a value
+binding), the result is a constant Boolean once the call binds `T`. Runtime values also
+support `expr IS [NOT] Type`, as described under [Union types, literal types, and narrowing](#union-types-literal-types-and-narrowing).
+The analyzer resolves aliases and compares types exactly, including the fields of a struct
+and the elements of an array. It does not coerce either type for the comparison.
 
 Use `x T, y T` when both inputs must share one binding. Use `x T, y U` and
 compare `T IS U` when the function can handle different input types. The

@@ -182,7 +182,7 @@ pub fn union_field(name: &str, variants: &[Field]) -> Field {
 
 /// The internal `__tag` child field of a tagged-struct union.
 pub(crate) fn union_tag_field() -> Field {
-    Field::new("__tag", DataType::Int8, false).with_metadata(
+    Field::new("__tag", DataType::Int8, true).with_metadata(
         [(
             "ARROW:extension:name".to_string(),
             UNION_EXTENSION_NAME.to_string(),

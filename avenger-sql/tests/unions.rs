@@ -512,3 +512,474 @@ async fn shared_field_projection_and_zero_overlap_enum_comparisons() {
         2
     );
 }
+
+const STATUS_DDL: &str = "
+    CREATE TYPE Idle AS STRUCT<kind 'idle'>;
+    CREATE TYPE Ready AS STRUCT<kind 'ready', n INT64>;
+    CREATE TYPE Status AS Idle | Ready;
+";
+
+#[tokio::test]
+async fn narrowing_searched_case_simple_case_in_not_and_else_complement() {
+    // Searched CASE, simple CASE on discriminant, != / IS DISTINCT FROM, and Ty::Null after
+    // covering all variants.
+    let sql = "
+        CREATE TYPE Idle AS STRUCT<kind 'idle'>;
+        CREATE TYPE Loading AS STRUCT<kind 'loading'>;
+        CREATE TYPE Ready AS STRUCT<kind 'ready', n INT64>;
+        CREATE TYPE Status AS Idle | Loading | Ready;
+
+        FROM UNNEST(ARRAY<Status>[
+            NEW Idle {},
+            NEW Loading {},
+            NEW Ready { n: 12 },
+            CAST(NULL AS Status)
+        ]) AS state
+        |> SELECT
+            CASE state.kind
+                WHEN 'idle'    THEN 'Waiting'
+                WHEN 'loading' THEN 'Loading'
+                WHEN 'ready'   THEN CONCAT('Rows: ', CAST(state.n AS STRING))
+                ELSE IF(state IS NULL, 'Null', 'Other')
+            END AS simple_label,
+            CASE
+                WHEN state IS Idle THEN -1
+                WHEN NOT (state IS Ready) THEN 0
+                ELSE state.n
+            END AS searched_n,
+            CASE
+                WHEN state.kind != 'ready' THEN 0
+                ELSE state.n
+            END AS neq_n,
+            CASE
+                WHEN state.kind IS DISTINCT FROM 'ready' THEN 0
+                ELSE state.n
+            END AS dist_n;
+    ";
+    let batches = pass::run(sql).await.expect("case narrowing");
+    let b = &batches[0];
+    let labels: Vec<&str> = (0..4)
+        .map(|i| b.column(0).as_string_view().value(i))
+        .collect();
+    assert_eq!(labels, vec!["Waiting", "Loading", "Rows: 12", "Null"]);
+    let searched = b.column(1).as_primitive::<arrow::datatypes::Int64Type>();
+    assert_eq!(searched.values(), &[-1, 0, 12, 0]);
+    let neq = b.column(2).as_primitive::<arrow::datatypes::Int64Type>();
+    assert_eq!(neq.value(0), 0);
+    assert_eq!(neq.value(1), 0);
+    assert_eq!(neq.value(2), 12);
+    assert!(neq.is_null(3));
+    let dist = b.column(3).as_primitive::<arrow::datatypes::Int64Type>();
+    assert_eq!(dist.values(), &[0, 0, 12, 0]);
+
+    // FormulaOp -> AggOp complement narrowing in ELSE
+    let op_sql = "
+        CREATE TYPE FormulaOp AS 'sum' | 'prod' | 'avg' | 'add' | 'sub';
+        CREATE TYPE AggOp AS 'sum' | 'prod' | 'avg';
+        CREATE FUNCTION eval_agg(op AggOp) RETURNS STRING AS (CONCAT('agg:', op));
+        FROM UNNEST(ARRAY<FormulaOp>['add', 'sum', 'avg']) AS op
+        |> SELECT CASE WHEN op IN ('add', 'sub') THEN CONCAT('bin:', op) ELSE eval_agg(op) END AS res;
+    ";
+    let batches = pass::run(op_sql).await.expect("FormulaOp -> AggOp narrowing");
+    let vals: Vec<&str> = (0..3)
+        .map(|i| batches[0].column(0).as_string_view().value(i))
+        .collect();
+    assert_eq!(vals, vec!["bin:add", "agg:sum", "agg:avg"]);
+}
+
+#[tokio::test]
+async fn narrowing_if_origin_union_reunification_named_args_and_safe_if() {
+    let sql = format!(
+        "{STATUS_DDL}
+        DECLARE items ARRAY<Status> DEFAULT [NEW Idle {{}}, NEW Ready {{ n: 10 }}];
+        FROM UNNEST(ARRAY<Status>[NEW Idle {{}}, NEW Ready {{ n: 5 }}]) AS s
+        |> SELECT
+            IF(s IS Ready, REPLACE_FIELDS(s, s.n + 1 AS n), s) AS bumped,
+            SAFE.IF(s IS Ready, s.n * 2, 0) AS safe_val,
+            IF(else_result => -1, condition => s IS Ready, true_result => s.n) AS named_val,
+            ARRAY_LENGTH(ARRAY_TRANSFORM(
+                items,
+                (x) -> IF(x IS Ready, REPLACE_FIELDS(x, x.n + 5 AS n), x)
+            )) AS lambda_len;"
+    );
+    let batches = pass::run(&sql).await.expect("IF narrowing and origin reunification");
+    let b = &batches[0];
+    assert!(types::is_union(b.schema().field(0)));
+    assert_eq!(
+        b.column(1).as_primitive::<arrow::datatypes::Int64Type>().values(),
+        &[0, 10]
+    );
+    assert_eq!(
+        b.column(2).as_primitive::<arrow::datatypes::Int64Type>().values(),
+        &[-1, 5]
+    );
+    assert_eq!(
+        b.column(3).as_primitive::<arrow::datatypes::Int64Type>().value(0),
+        2
+    );
+
+    // Incompatible branch in IF still fails (cannot re-unify with unrelated Other)
+    let bad = format!(
+        "{STATUS_DDL}
+        CREATE TYPE Other AS STRUCT<kind 'other'>;
+        DECLARE s Status DEFAULT NEW Idle {{}};
+        FROM one_row |> SELECT IF(s IS Ready, s, NEW Other {{}});"
+    );
+    assert!(!pass::errors(&bad).is_empty());
+}
+
+#[tokio::test]
+async fn narrowing_sub_union_shared_fields_nested_and_replace_fields_upcast() {
+    let sql = "
+        CREATE TYPE OverlayNone AS STRUCT<kind 'none'>;
+        CREATE TYPE OverlayMenu AS STRUCT<kind 'menu', id INT64>;
+        CREATE TYPE OverlayAdjust AS STRUCT<kind 'adjust', id INT64, d FLOAT64>;
+        CREATE TYPE Overlay AS OverlayNone | OverlayMenu | OverlayAdjust;
+        CREATE TYPE Model AS STRUCT<overlay Overlay>;
+
+        FROM UNNEST([
+            NEW Model { overlay: NEW OverlayNone {} },
+            NEW Model { overlay: NEW OverlayMenu { id: 7 } },
+            NEW Model { overlay: NEW OverlayAdjust { id: 9, d: 2.5 } }
+        ]) AS model
+        |> SELECT
+            CASE
+                WHEN model.overlay IS OverlayMenu | OverlayAdjust THEN model.overlay.id
+                ELSE -1
+            END AS overlay_id,
+            IF(
+                model.overlay IS OverlayAdjust,
+                REPLACE_FIELDS(model, REPLACE_FIELDS(model.overlay, model.overlay.d + 1.0 AS d) AS overlay),
+                model
+            ) AS next_model;
+    ";
+    let batches = pass::run(sql).await.expect("sub-union shared field and nested replace");
+    assert_eq!(
+        batches[0]
+            .column(0)
+            .as_primitive::<arrow::datatypes::Int64Type>()
+            .values(),
+        &[-1, 7, 9]
+    );
+
+    // Nested union narrowing: s -> Ready -> s.payload -> NumPayload
+    let nested_sql = "
+        CREATE TYPE TextPayload AS STRUCT<kind 'text', s STRING>;
+        CREATE TYPE NumPayload AS STRUCT<kind 'num', v INT64>;
+        CREATE TYPE Payload AS TextPayload | NumPayload;
+        CREATE TYPE Idle AS STRUCT<kind 'idle'>;
+        CREATE TYPE Ready AS STRUCT<kind 'ready', payload Payload>;
+        CREATE TYPE Status AS Idle | Ready;
+        FROM UNNEST(ARRAY<Status>[
+            NEW Idle {},
+            NEW Ready { payload: NEW TextPayload { s: 'hi' } },
+            NEW Ready { payload: NEW NumPayload { v: 99 } }
+        ]) AS s
+        |> SELECT CASE
+            WHEN s IS Ready AND s.payload IS NumPayload THEN s.payload.v
+            ELSE 0
+        END AS v;
+    ";
+    let batches = pass::run(nested_sql).await.expect("nested union narrowing");
+    assert_eq!(
+        batches[0]
+            .column(0)
+            .as_primitive::<arrow::datatypes::Int64Type>()
+            .values(),
+        &[0, 0, 99]
+    );
+}
+
+#[tokio::test]
+async fn narrowing_pipe_case_and_shadowing() {
+    // Per-row pipe CASE with |> EXTEND unification
+    let per_row = format!(
+        "{STATUS_DDL}
+        FROM UNNEST(ARRAY<Status>[NEW Idle {{}}, NEW Ready {{ n: 4 }}, NEW Ready {{ n: 8 }}]) AS state
+        |> CASE
+            WHEN state IS Ready THEN (|> EXTEND state.n AS cnt)
+            ELSE (|> EXTEND 0 AS cnt)
+        END
+        |> SELECT cnt
+        |> ORDER BY cnt;"
+    );
+    let batches = pass::run(&per_row).await.expect("per-row pipe CASE narrowing");
+    assert_eq!(
+        batches[0]
+            .column(0)
+            .as_primitive::<arrow::datatypes::Int64Type>()
+            .values(),
+        &[0, 4, 8]
+    );
+
+    // Scalar pipe CASE narrowing on script variable
+    let scalar = format!(
+        "{STATUS_DDL}
+        DECLARE state Status DEFAULT NEW Ready {{ n: 77 }};
+        FROM one_row
+        |> CASE
+            WHEN state IS Ready THEN (|> SELECT state.n AS cnt)
+            ELSE (|> SELECT 0 AS cnt)
+        END;"
+    );
+    let batches = pass::run(&scalar).await.expect("scalar pipe CASE narrowing");
+    assert_eq!(
+        batches[0]
+            .column(0)
+            .as_primitive::<arrow::datatypes::Int64Type>()
+            .value(0),
+        77
+    );
+
+    // Shadowing via |> SET and lambda parameter invalidates outer narrowing
+    for bad in [
+        format!(
+            "{STATUS_DDL}
+            FROM UNNEST(ARRAY<Status>[NEW Ready {{ n: 1 }}]) AS state
+            |> CASE
+                WHEN state IS Ready THEN (|> SET state = CAST(NEW Idle {{}} AS Status) |> SELECT state.n AS cnt)
+                ELSE (|> SELECT 0 AS cnt)
+            END;"
+        ),
+        format!(
+            "{STATUS_DDL}
+            DECLARE s Status DEFAULT NEW Ready {{ n: 1 }};
+            DECLARE arr ARRAY<Status> DEFAULT [NEW Idle {{}}];
+            FROM one_row
+            |> SELECT CASE WHEN s IS Ready THEN ARRAY_TRANSFORM(arr, (s) -> s.n) ELSE ARRAY<INT64>[] END;"
+        ),
+    ] {
+        assert!(!pass::errors(&bad).is_empty(), "expected shadowing error for:\n{bad}");
+    }
+}
+
+#[tokio::test]
+async fn narrowing_and_or_short_circuit_and_join_on() {
+    let sql = format!(
+        "{STATUS_DDL}
+        FROM UNNEST(ARRAY<Status>[
+            NEW Idle {{}},
+            NEW Ready {{ n: 0 }},
+            NEW Ready {{ n: 5 }},
+            CAST(NULL AS Status)
+        ]) AS state
+        |> EXTEND
+            (state IS Ready AND state.n > 0) AS positive_ready,
+            (state IS NOT Ready OR state.n > 0) AS not_zero_ready
+        |> SELECT positive_ready, not_zero_ready;"
+    );
+    let batches = pass::run(&sql).await.expect("AND/OR narrowing");
+    let b = &batches[0];
+    let c0: Vec<bool> = (0..4).map(|i| b.column(0).as_boolean().value(i)).collect();
+    let c1: Vec<bool> = (0..4).map(|i| b.column(1).as_boolean().value(i)).collect();
+    assert_eq!(c0, vec![false, false, true, false]);
+    assert_eq!(c1, vec![true, false, true, true]);
+
+    // LEFT JOIN ... ON ev.intent IS SelectIntent AND p.id = ev.intent.id
+    let join_sql = "
+        CREATE TYPE ClearIntent AS STRUCT<kind 'clear'>;
+        CREATE TYPE SelectIntent AS STRUCT<kind 'select', id INT64>;
+        CREATE TYPE Intent AS ClearIntent | SelectIntent;
+        FROM UNNEST([
+            STRUCT(1 AS seq, CAST(NEW ClearIntent {} AS Intent) AS intent),
+            STRUCT(2 AS seq, CAST(NEW SelectIntent { id: 20 } AS Intent) AS intent)
+        ]) AS ev
+        |> WITH points AS (
+            FROM UNNEST([
+                STRUCT(10 AS id, 'ten' AS label),
+                STRUCT(20 AS id, 'twenty' AS label)
+            ])
+        )
+        |> LEFT JOIN points AS p ON ev.intent IS SelectIntent AND p.id = ev.intent.id
+        |> SELECT ev.seq AS seq, p.label AS label
+        |> ORDER BY seq;
+    ";
+    let batches = pass::run(join_sql).await.expect("LEFT JOIN ON narrowed union");
+    let b = &batches[0];
+    assert_eq!(b.num_rows(), 2);
+    assert!(b.column(1).is_null(0));
+    assert_eq!(b.column(1).as_string_view().value(1), "twenty");
+}
+
+#[tokio::test]
+async fn udf_param_contextual_typing_previous_narrowing_insert_enum_and_subquery_arrays() {
+    // 1. UDF parameter contextual typing: CASE and IF returning variants of a union parameter
+    let udf_sql = "
+        CREATE TYPE Hidden AS STRUCT<kind 'hidden'>;
+        CREATE TYPE Card AS STRUCT<kind 'card', title STRING>;
+        CREATE TYPE Overlay AS Hidden | Card;
+        CREATE FUNCTION describe(o Overlay) RETURNS STRING AS (
+            CASE WHEN o IS Card THEN o.title ELSE 'none' END
+        );
+        DECLARE flag BOOL DEFAULT TRUE;
+        FROM one_row
+        |> SELECT
+            describe(CASE WHEN flag THEN NEW Card { title: 'Hello' } ELSE NEW Hidden {} END) AS via_case,
+            describe(IF(NOT flag, NEW Card { title: 'X' }, NEW Hidden {})) AS via_if;
+    ";
+    let batches = pass::run(udf_sql)
+        .await
+        .expect("UDF union parameter contextual typing");
+    assert_eq!(batches[0].column(0).as_string_view().value(0), "Hello");
+    assert_eq!(batches[0].column(1).as_string_view().value(0), "none");
+
+    // 2. Open-struct / nested union CAST and `avenger.previous.<var>` narrowing
+    let prev_sql = "
+        CREATE TYPE PhaseReady AS STRUCT<kind 'ready'>;
+        CREATE TYPE PhaseOver AS STRUCT<kind 'over', crash_age FLOAT64>;
+        CREATE TYPE Phase AS PhaseReady | PhaseOver;
+        CREATE TYPE Game AS STRUCT<phase Phase, score INT64>;
+        CREATE FUNCTION read_game(g STRUCT<Game.*, ...>) RETURNS STRING AS (g.phase.kind);
+        DECLARE game Game DEFAULT NEW Game { phase: NEW PhaseOver { crash_age: 0.5 }, score: 3 };
+        DECLARE can_retry BOOL DEFAULT FALSE;
+        SET can_retry = avenger.previous.game.phase IS PhaseOver
+            AND avenger.previous.game.phase.crash_age >= 0.35;
+        FROM one_row |> SELECT read_game(game) AS k, can_retry;
+    ";
+    let errs = pass::errors(prev_sql);
+    assert!(errs.is_empty(), "previous/nested-union errors: {errs:?}");
+
+    // 3. INSERT INTO stream with string-enum column accepts valid literal and rejects invalid
+    let insert_ok = "
+        CREATE TYPE BurstKind AS 'fruit' | 'bomb';
+        CREATE STREAM bursts (kind BurstKind);
+        INSERT INTO bursts FROM one_row |> SELECT 'bomb' AS kind;
+        FROM one_row |> SELECT 1 AS ok;
+    ";
+    assert!(pass::errors(insert_ok).is_empty());
+    let insert_bad = "
+        CREATE TYPE BurstKind AS 'fruit' | 'bomb';
+        CREATE STREAM bursts (kind BurstKind);
+        INSERT INTO bursts FROM one_row |> SELECT 'bogus' AS kind;
+    ";
+    assert!(!pass::errors(insert_bad).is_empty());
+
+    // 4. APPLY over an array-indexed union element preserves union extension metadata
+    let apply_sql = "
+        CREATE TYPE HistoryAdd AS STRUCT<kind 'add', id INT64, d FLOAT64>;
+        CREATE TYPE HistoryResize AS STRUCT<kind 'resize', id INT64, old_d FLOAT64, new_d FLOAT64>;
+        CREATE TYPE HistoryEntry AS HistoryAdd | HistoryResize;
+        DECLARE hist ARRAY<HistoryEntry> DEFAULT [
+            NEW HistoryAdd { id: 1, d: 34.0 },
+            NEW HistoryResize { id: 1, old_d: 34.0, new_d: 60.0 }
+        ];
+        FROM one_row
+        |> SELECT
+            APPLY(
+                hist[SAFE_OFFSET(1)],
+                entry -> CASE
+                    WHEN entry IS HistoryResize THEN entry.new_d
+                    WHEN entry IS HistoryAdd THEN entry.d
+                    ELSE 0.0
+                END
+            ) AS d;
+    ";
+    let batches = pass::run(apply_sql).await.expect("APPLY over union array element");
+    assert_eq!(
+        batches[0]
+            .column(0)
+            .as_primitive::<arrow::datatypes::Float64Type>()
+            .value(0),
+        60.0
+    );
+
+    // 5. Inlined SQL UDF body is isolated from caller narrowings of same-named parameter
+    //    AND nested field narrowing works on fields of an already-narrowed union variant.
+    let nested_and_udf_sql = "
+        CREATE TYPE AggOp AS 'sum' | 'avg';
+        CREATE TYPE CallOp AS 'neg' | 'add' | AggOp;
+        CREATE TYPE PendingCall AS STRUCT<kind 'call', op CallOp>;
+        CREATE TYPE ValNum AS STRUCT<kind 'num', v INT64>;
+        CREATE TYPE NodeState AS PendingCall | ValNum;
+        CREATE TYPE Node AS STRUCT<state NodeState>;
+        CREATE FUNCTION eval_agg(op AggOp) RETURNS STRING AS (CONCAT('agg:', op));
+        CREATE FUNCTION take_call(s PendingCall) RETURNS STRING AS (
+            CASE
+                WHEN s.op = 'neg' THEN 'neg'
+                WHEN s.op = 'add' THEN 'add'
+                ELSE eval_agg(s.op)
+            END
+        );
+        CREATE FUNCTION outer_fn(s NodeState) RETURNS STRING AS (
+            CASE
+                WHEN s IS PendingCall THEN take_call(s)
+                ELSE 'num'
+            END
+        );
+        FROM UNNEST([
+            NEW Node { state: NEW PendingCall { op: 'sum' } },
+            NEW Node { state: NEW ValNum { v: 1 } }
+        ]) AS n
+        |> SELECT
+            outer_fn(n.state) AS via_udf,
+            CASE
+                WHEN n.state IS PendingCall THEN CASE
+                    WHEN n.state.op = 'neg' THEN 'neg'
+                    WHEN n.state.op = 'add' THEN 'add'
+                    ELSE eval_agg(n.state.op)
+                END
+                ELSE 'num'
+            END AS via_nested;
+    ";
+    let batches = pass::run(nested_and_udf_sql)
+        .await
+        .expect("UDF narrowing isolation and nested narrowed field enum complement");
+    assert_eq!(batches[0].column(0).as_string_view().value(0), "agg:sum");
+    assert_eq!(batches[0].column(0).as_string_view().value(1), "num");
+    assert_eq!(batches[0].column(1).as_string_view().value(0), "agg:sum");
+    assert_eq!(batches[0].column(1).as_string_view().value(1), "num");
+
+    // 6. NOT AGGREGATE enum array literals, ARRAY(subquery), GROUP ROWS ARRAY(subquery),
+    //    and scalar subqueries returning ARRAY<Enum> preserve item metadata
+    let arr_sub_sql = "
+        CREATE TYPE FlightKind AS 'one-way' | 'return';
+        CREATE FUNCTION take_kinds(ks ARRAY<FlightKind>) RETURNS INT64 AS (ARRAY_LENGTH(ks));
+        CREATE AGGREGATE FUNCTION first_choice(opts ARRAY<FlightKind> NOT AGGREGATE) RETURNS FlightKind AS (
+            ANY_VALUE(opts[SAFE_OFFSET(0)])
+        );
+        FROM one_row
+        |> AGGREGATE first_choice(ARRAY<FlightKind>['one-way', 'return']) AS chosen
+        |> SELECT
+            chosen,
+            take_kinds(ARRAY(
+                FROM UNNEST(ARRAY<FlightKind>['one-way', 'return']) AS k
+                |> SELECT k
+            )) AS n_nonempty,
+            take_kinds(ARRAY(
+                FROM UNNEST(ARRAY<FlightKind>['one-way']) AS k
+                |> WHERE false
+                |> SELECT k
+            )) AS n_empty,
+            (
+                FROM UNNEST(ARRAY<FlightKind>['one-way', 'return']) AS k
+                |> AGGREGATE take_kinds(ARRAY(FROM GROUP ROWS |> SELECT k)) AS n
+            ) AS n_group_rows,
+            (
+                FROM one_row
+                |> SELECT ARRAY<FlightKind>['one-way', 'return']
+            ) AS sub_kinds,
+            (
+                FROM one_row
+                |> SELECT ARRAY<FlightKind>['one-way', 'return']
+                |> LIMIT 1
+            ) AS sub_kinds_limit;
+    ";
+    let batches = pass::run(arr_sub_sql)
+        .await
+        .expect("ARRAY(subquery) and enum array literals preserve enum element metadata");
+    assert_eq!(batches[0].column(0).as_string_view().value(0), "one-way");
+    assert_eq!(
+        batches[0].column(1).as_primitive::<arrow::datatypes::Int64Type>().value(0),
+        2
+    );
+    assert_eq!(
+        batches[0].column(2).as_primitive::<arrow::datatypes::Int64Type>().value(0),
+        0
+    );
+    assert_eq!(
+        batches[0].column(3).as_primitive::<arrow::datatypes::Int64Type>().value(0),
+        2
+    );
+    assert_eq!(batches[0].column(4).as_list::<i32>().value(0).len(), 2);
+    assert_eq!(batches[0].column(5).as_list::<i32>().value(0).len(), 2);
+}
