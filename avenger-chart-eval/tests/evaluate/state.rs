@@ -502,6 +502,127 @@ fn a_held_layout_keeps_colorbar_gap_and_width() {
 }
 
 #[test]
+fn an_update_holds_the_space_of_a_hidden_colorbar_until_refit() {
+    use avenger_scenegraph::marks::mark::SceneMark;
+
+    fn has_gradient(marks: &[SceneMark]) -> bool {
+        marks.iter().any(|mark| match mark {
+            SceneMark::Rect(r) => !r.gradients.is_empty(),
+            SceneMark::Group(g) => has_gradient(&g.marks),
+            _ => false,
+        })
+    }
+
+    fn colorbar_chart(hi: f64, show_legend: bool) -> Chart {
+        let batch = RecordBatch::try_new(
+            Arc::new(arrow::datatypes::Schema::new(vec![
+                arrow::datatypes::Field::new("x", arrow::datatypes::DataType::Float64, false),
+                arrow::datatypes::Field::new("y", arrow::datatypes::DataType::Float64, false),
+                arrow::datatypes::Field::new("v", arrow::datatypes::DataType::Float64, false),
+            ])),
+            vec![
+                Arc::new(Float64Array::from(vec![0.0, 1.0])),
+                Arc::new(Float64Array::from(vec![0.0, 1.0])),
+                Arc::new(Float64Array::from(vec![0.0, hi])),
+            ],
+        )
+        .unwrap();
+        let mut fill =
+            Encoding::scaled_field("v").scale(Scale::builder().values(vec!["#440154", "#fde725"]));
+        fill = match show_legend {
+            true => fill.legend(Legend::builder().title("v")),
+            false => fill.no_legend(),
+        };
+        let layer = CartesianLayer::symbol(batch, SymbolMark::builder().x("x").y("y").fill(fill));
+        Chart::builder(Plot::cartesian([layer])).build().unwrap()
+    }
+
+    fn colorbar_metrics(evaluated: &EvaluatedChart) -> (f32, f32, f32) {
+        fn find_gradient(marks: &[SceneMark], origin: [f32; 2]) -> Option<(f32, f32)> {
+            for mark in marks {
+                match mark {
+                    SceneMark::Rect(r) if !r.gradients.is_empty() => {
+                        let y = r.y.as_vec(1, None)[0];
+                        let y2 = r.y2.as_ref().unwrap().as_vec(1, None)[0];
+                        return Some((origin[1] + y.min(y2), (y2 - y).abs()));
+                    }
+                    SceneMark::Group(g) => {
+                        if let Some(found) = find_gradient(
+                            &g.marks,
+                            [origin[0] + g.origin[0], origin[1] + g.origin[1]],
+                        ) {
+                            return Some(found);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            None
+        }
+        for mark in &evaluated.scene.marks {
+            if let SceneMark::Group(group) = mark {
+                if has_gradient(&group.marks) {
+                    let SceneMark::Rect(bg) = &group.marks[0] else {
+                        panic!("expected colorbar background rect first");
+                    };
+                    let bg_w = bg.width.as_ref().unwrap().as_vec(1, None)[0];
+                    let (grad_y, grad_h) =
+                        find_gradient(&group.marks, [0.0, 0.0]).expect("gradient rect");
+                    return (bg_w, grad_y, grad_h);
+                }
+            }
+        }
+        panic!("colorbar group not found");
+    }
+
+    let wide = colorbar_chart(1_000_000.0, true);
+    let hidden = colorbar_chart(1_000_000.0, false);
+    let narrow = colorbar_chart(13.0, true);
+
+    let mut evaluator = evaluator(&wide);
+    let wide_eval = evaluator.evaluate(&host([320.0, 240.0])).unwrap();
+    let wide_rects = rects(&wide_eval);
+    let wide_cb = colorbar_metrics(&wide_eval);
+
+    let fresh_hidden = evaluate(&hidden, [320.0, 240.0]);
+    assert!(
+        rects(&fresh_hidden)[0][2] > wide_rects[0][2],
+        "expected fresh hidden chart to have a wider plot"
+    );
+
+    // Updating to hidden with default Layout::Hold keeps the plot rect and omits the colorbar.
+    let prepared_hidden = PreparedChart::new(hidden.clone(), &engine(), &Registry::new()).unwrap();
+    evaluator
+        .install(prepared_hidden, &UpdateOptions::new())
+        .unwrap();
+    let held_hidden = evaluator.evaluate(&host([320.0, 240.0])).unwrap();
+    assert_eq!(rects(&held_hidden)[0], wide_rects[0]);
+    assert!(
+        !has_gradient(&held_hidden.scene.marks),
+        "expected no colorbar when hidden"
+    );
+
+    // Re-showing a narrower colorbar still keeps both the plot rect and the held colorbar floor.
+    let prepared_narrow = PreparedChart::new(narrow, &engine(), &Registry::new()).unwrap();
+    evaluator
+        .install(prepared_narrow, &UpdateOptions::new())
+        .unwrap();
+    let held_narrow = evaluator.evaluate(&host([320.0, 240.0])).unwrap();
+    assert_eq!(rects(&held_narrow)[0], wide_rects[0]);
+    assert_eq!(colorbar_metrics(&held_narrow), wide_cb);
+
+    // Updating back to hidden and refitting collapses the reserved slot.
+    let prepared_hidden = PreparedChart::new(hidden, &engine(), &Registry::new()).unwrap();
+    evaluator
+        .install(prepared_hidden, &UpdateOptions::new())
+        .unwrap();
+    let _ = evaluator.evaluate(&host([320.0, 240.0])).unwrap();
+    evaluator.refit_layout();
+    let refit_hidden = evaluator.evaluate(&host([320.0, 240.0])).unwrap();
+    assert_eq!(rects(&refit_hidden)[0], rects(&fresh_hidden)[0]);
+}
+
+#[test]
 fn a_control_reserves_the_held_width_of_its_axis_before_placing_its_neighbor() {
     use avenger_chart::proto::{Axis, Side};
     let make = |table| {

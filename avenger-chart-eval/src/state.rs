@@ -393,6 +393,13 @@ pub(crate) enum StripKey {
     /// A legend or a colorbar: the name of its first scale, and the name of the plot or the path
     /// of the node that holds it.
     Legend { scale: String, holder: String },
+    /// A reserved legend slot on one side of a plot or container, holding the space of legends
+    /// that disappeared during an update until the layout refits.
+    LegendSide {
+        holder: String,
+        side: GuideSide,
+        held: bool,
+    },
     /// A title, by the path of its node.
     Title(String),
     /// An attribution, by the name of its plot.

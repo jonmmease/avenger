@@ -114,6 +114,9 @@ pub(crate) enum SlabId {
     /// A legend or a colorbar that a concat or a wrap holds for the plots below it, because its
     /// rule merges the legend.
     HeldLegend(usize),
+    /// A placeholder slab holding the width or height of legends that disappeared on one side of
+    /// a plot or container until the layout refits.
+    LegendFloor(usize),
     /// A title, by its position in `Guides::titles`.
     Title(usize),
     /// An attribution, by its position in `Guides::attributions`.
@@ -322,6 +325,7 @@ struct Ids {
     slabs: Vec<SlabId>,
     nodes: HashMap<String, SlabId>,
     count: usize,
+    legend_floors: usize,
     /// The tracks that hold widget leaves or panels and no plot of their own, by their table,
     /// their direction, and their index.
     content: HashSet<(usize, usize, usize)>,
@@ -353,6 +357,12 @@ impl Ids {
         self.count += 1;
         self.order.insert(id, self.layer);
         self.nodes.insert(path.to_string(), id);
+        id
+    }
+
+    fn legend_floor(&mut self) -> SlabId {
+        let id = SlabId::LegendFloor(self.legend_floors);
+        self.legend_floors += 1;
         id
     }
 }
@@ -1295,9 +1305,24 @@ impl Lowering<'_> {
                 None => sides.push((legend.side, vec![index])),
             }
         }
+        let occupied: Vec<GuideSide> = sides.iter().map(|(side, _)| *side).collect();
         for (side, members) in sides {
             let stack = self.legend_stack(&members, SlabId::HeldLegend, path, ids);
             slabs.push((layout_side(side), Hosted::Stack(stack)));
+        }
+        for side in self.legend_floor_sides(path, &occupied, true) {
+            let id = ids.legend_floor();
+            let id = ids.slab(id);
+            ids.strip(
+                id,
+                Some(StripKey::LegendSide {
+                    holder: path.to_string(),
+                    side,
+                    held: true,
+                }),
+                None,
+            );
+            slabs.push((layout_side(side), Hosted::Slab(Slab::new().id(id))));
         }
         slabs.extend(self.control_slabs(path, ids));
         if let Some(index) = self.guides.title_of.get(path) {
@@ -1319,6 +1344,30 @@ impl Lowering<'_> {
             Some((rules, wrap)) => rule(rules, Part::Legend, wrap) == PartRuleKind::Merge,
             None => false,
         }
+    }
+
+    fn legend_floor_sides(
+        &self,
+        holder: &str,
+        occupied: &[GuideSide],
+        held: bool,
+    ) -> Vec<GuideSide> {
+        [
+            GuideSide::Top,
+            GuideSide::Bottom,
+            GuideSide::Left,
+            GuideSide::Right,
+        ]
+        .into_iter()
+        .filter(|side| {
+            !occupied.contains(side)
+                && self.floors.strips.contains_key(&StripKey::LegendSide {
+                    holder: holder.to_string(),
+                    side: *side,
+                    held,
+                })
+        })
+        .collect()
     }
 
     /// A stack of the legends `members` along their side, apart by the largest offset among them,
@@ -1940,6 +1989,7 @@ impl Lowering<'_> {
                 None => stacks.push((tag, legend.side, vec![legend_index])),
             }
         }
+        let occupied: Vec<GuideSide> = stacks.iter().map(|(_, side, _)| *side).collect();
         // The legends run along the space of the plot, so beside a plot that keeps its aspect they
         // may pass its short side rather than squeeze and widen as the plot shrinks.
         for (tag, side, members) in stacks {
@@ -1953,6 +2003,20 @@ impl Lowering<'_> {
                 .tag(tag)
                 .space();
             leaf = leaf.slab_stack(layout_side(side), stack);
+        }
+        for side in self.legend_floor_sides(&name, &occupied, false) {
+            let id = ids.legend_floor();
+            let id = ids.slab(id);
+            ids.strip(
+                id,
+                Some(StripKey::LegendSide {
+                    holder: name.clone(),
+                    side,
+                    held: false,
+                }),
+                None,
+            );
+            leaf = leaf.slab(layout_side(side), Slab::new().id(id).space());
         }
         if let Some(index) = plot_guides.attribution {
             let attribution = &guides.attributions[index];
@@ -2015,9 +2079,11 @@ fn placement(guides: &Guides, id: &SlabId) -> Option<(GuideSide, f32)> {
             (attribution.side, attribution.offset)
         }
         SlabId::Facet { facet, .. } => (guides.facets[*facet].side, 0.0),
-        SlabId::Plot(_) | SlabId::Control(_) | SlabId::Node(_) | SlabId::Graticule { .. } => {
-            return None
-        }
+        SlabId::Plot(_)
+        | SlabId::Control(_)
+        | SlabId::Node(_)
+        | SlabId::Graticule { .. }
+        | SlabId::LegendFloor(_) => return None,
     })
 }
 
@@ -2176,6 +2242,30 @@ pub(crate) fn grow_floors(
                     control_grew |= i != 0;
                 }
             }
+            if let (
+                SlabId::Legend { legend, .. } | SlabId::HeldLegend(legend),
+                StripKey::Legend { holder, .. },
+            ) = (id, key)
+            {
+                let side = guides.legends[*legend].side;
+                let held = matches!(id, SlabId::HeldLegend(_));
+                let side_key = StripKey::LegendSide {
+                    holder: holder.clone(),
+                    side,
+                    held,
+                };
+                match floors.strips.get_mut(&side_key) {
+                    Some(floor) => {
+                        let next = floor.max(answered);
+                        control_grew |= i != 0 && next != *floor;
+                        *floor = next;
+                    }
+                    None => {
+                        floors.strips.insert(side_key, answered);
+                        control_grew |= i != 0;
+                    }
+                }
+            }
         }
     }
     for id in &lowered.slabs {
@@ -2202,8 +2292,43 @@ pub(crate) fn grow_floors(
         }
     }
     let present: HashSet<&StripKey> = lowered.strips.values().collect();
-    floors.strips.retain(|key, _| present.contains(key));
-    floors.colorbars.retain(|key, _| present.contains(key));
+    let live_legend_sides: HashSet<(&str, GuideSide, bool)> = lowered
+        .slabs
+        .iter()
+        .filter_map(|id| match (id, lowered.strips.get(id)) {
+            (
+                SlabId::Legend { legend, .. } | SlabId::HeldLegend(legend),
+                Some(StripKey::Legend { holder, .. }),
+            ) => Some((
+                holder.as_str(),
+                guides.legends[*legend].side,
+                matches!(id, SlabId::HeldLegend(_)),
+            )),
+            _ => None,
+        })
+        .collect();
+    let held_legend_holders: HashSet<&str> = present
+        .iter()
+        .filter_map(|key| match key {
+            StripKey::LegendSide { holder, .. } => Some(holder.as_str()),
+            _ => None,
+        })
+        .collect();
+    floors.strips.retain(|key, _| match key {
+        StripKey::LegendSide { holder, side, held } => {
+            present.contains(key) || live_legend_sides.contains(&(holder.as_str(), *side, *held))
+        }
+        StripKey::Legend { holder, .. } => {
+            present.contains(key) || held_legend_holders.contains(holder.as_str())
+        }
+        _ => present.contains(key),
+    });
+    floors.colorbars.retain(|key, _| match key {
+        StripKey::Legend { holder, .. } => {
+            present.contains(key) || held_legend_holders.contains(holder.as_str())
+        }
+        _ => present.contains(key),
+    });
     control_grew
 }
 
@@ -2232,9 +2357,11 @@ impl Measurer<'_> {
             SlabId::Facet { facet, part } => guides.facets[*facet]
                 .guide
                 .extent(FACET_PARTS[*part], length),
-            SlabId::Plot(_) | SlabId::Control(_) | SlabId::Node(_) | SlabId::Graticule { .. } => {
-                return None
-            }
+            SlabId::Plot(_)
+            | SlabId::Control(_)
+            | SlabId::Node(_)
+            | SlabId::Graticule { .. }
+            | SlabId::LegendFloor(_) => return None,
         };
         let (_, offset) = placement(guides, id)?;
         Some(PartExtent {
@@ -2275,6 +2402,7 @@ impl Measure<SlabId> for Measurer<'_> {
     fn height(&mut self, id: &SlabId, width: f32) -> Option<Measurement> {
         let measured = match id {
             SlabId::Control(index) => self.control_measure(*index, width),
+            SlabId::LegendFloor(_) => Some(Measurement::over(0.0, 0.0..=f32::INFINITY)),
             _ => self.extent(id, width).map(answer),
         };
         measured.map(|measurement| self.held(id, measurement, |floor| floor.height))
@@ -2284,6 +2412,7 @@ impl Measure<SlabId> for Measurer<'_> {
     fn width(&mut self, id: &SlabId, height: f32) -> Option<Measurement> {
         let measured = match id {
             SlabId::Control(index) => self.control_measure(*index, height),
+            SlabId::LegendFloor(_) => Some(Measurement::over(0.0, 0.0..=f32::INFINITY)),
             _ => self.extent(id, height).map(answer),
         };
         measured.map(|measurement| self.held(id, measurement, |floor| floor.width))
@@ -2431,9 +2560,11 @@ pub(crate) fn draw(
                     ..group
                 })
             }
-            SlabId::Plot(_) | SlabId::Control(_) | SlabId::Node(_) | SlabId::Graticule { .. } => {
-                None
-            }
+            SlabId::Plot(_)
+            | SlabId::Control(_)
+            | SlabId::Node(_)
+            | SlabId::Graticule { .. }
+            | SlabId::LegendFloor(_) => None,
         };
         marks.extend(group.map(|g| (*id, SceneMark::from(g))));
     }
