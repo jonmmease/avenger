@@ -79,6 +79,7 @@ mod string;
 mod string_format;
 pub(crate) mod structure;
 pub(crate) mod subquery;
+pub(crate) mod union;
 
 use std::{
     collections::HashMap,
@@ -1706,6 +1707,11 @@ fn coerce(expr: Expr, ty: Option<Ty>, context: &PlanContext) -> Result<Expr, Cal
     }
     if ty == Ty::Geometry && *current == DataType::Null {
         return Ok(form::null_geometry());
+    }
+    if let Some(from_ty) = observed_field(&expr, &current_field) {
+        if let Some(upcast) = union::upcast_expr(expr.clone(), &from_ty, &ty) {
+            return Ok(upcast);
+        }
     }
     if current.is_decimal() && ty == Ty::Float64 {
         return Ok(decimal::to_float(expr));

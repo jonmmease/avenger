@@ -12,14 +12,15 @@ use std::sync::{Arc, LazyLock};
 use datafusion::{
     arrow::{
         array::{Array, ArrayRef, AsArray},
-        datatypes::DataType,
+        datatypes::{DataType, FieldRef},
     },
     common::{
         diagnostic::DiagnosticKind, exec_datafusion_err, exec_err, DataFusionError, Diagnostic,
         Result, ScalarValue,
     },
     logical_expr::{
-        ColumnarValue, Expr, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, Volatility,
+        ColumnarValue, Expr, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl,
+        Signature, Volatility,
     },
 };
 
@@ -271,6 +272,10 @@ impl ScalarUDFImpl for ErrorWhen {
 
     fn return_type(&self, arg_types: &[DataType]) -> Result<DataType> {
         Ok(arg_types[1].clone())
+    }
+
+    fn return_field_from_args(&self, args: ReturnFieldArgs) -> Result<FieldRef> {
+        Ok(Arc::clone(&args.arg_fields[1]))
     }
 
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {

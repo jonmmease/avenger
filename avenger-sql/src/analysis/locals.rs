@@ -86,7 +86,8 @@ fn fits_state(actual: &library::Ty, expr: Option<&Expr>, target: &library::Ty) -
                 .equals_datatype(&b.generalize().arrow())
                 && fits_state(a, None, b)
         }
-        _ => library::form::coercion(actual, matches!(expr, Some(Expr::Literal(..))), target)
+        _ => library::inference::Input::new(actual.clone(), expr)
+            .cost(target)
             .is_some(),
     }
 }
@@ -101,14 +102,21 @@ enum LambdaResult {
 
 #[derive(Clone)]
 enum Binding {
-    With(Expr),
+    With(Expr, Field),
     Parameter(Expr),
 }
 
 impl Local {
     fn expr(&self) -> Option<Expr> {
         Some(match &self.kind {
-            Binding::With(_) => variable(&self.id, self.column.ty.clone()?),
+            Binding::With(_, field) => {
+                let var = variable(&self.id, field.data_type().clone());
+                if crate::types::has_extension(field) {
+                    crate::library::form::cast_to_field(var, field)
+                } else {
+                    var
+                }
+            }
             Binding::Parameter(value) => value.clone(),
         })
     }
@@ -220,6 +228,15 @@ impl Pass<'_> {
     /// The input is evaluated even when the lambda ignores it, and remains inside
     /// the surrounding CASE branch. A later binding can close over earlier slots.
     pub(super) fn with_expr(&mut self, w: &ast::WithExpr, scope: Scope) -> Option<Expr> {
+        self.with_expr_typed(w, None, scope)
+    }
+
+    pub(super) fn with_expr_typed(
+        &mut self,
+        w: &ast::WithExpr,
+        expected: Option<&library::Ty>,
+        scope: Scope,
+    ) -> Option<Expr> {
         use datafusion::common::tree_node::TreeNode;
         let frame = self.locals.len();
         let result = (|| {
@@ -227,24 +244,26 @@ impl Pass<'_> {
                 let name = binding.name()?;
                 let at = name.syntax().text_range();
                 let value = self.child(binding.expr(), scope)?;
+                let value_field = self.field_of(&value, scope)?;
                 let column = model::Column {
                     name: name.text()?,
                     qualifiers: vec![],
                     definition: Some(at),
-                    ty: Some(self.type_of(&value, scope)?),
+                    ty: Some(value_field.data_type().clone()),
                     description: None,
                 };
                 self.use_name(at, Definition::Column(column.clone()));
                 self.locals.push(Local {
                     column,
                     id: format!("$with_{}_{}", usize::from(at.start()), self.locals.len()),
-                    kind: Binding::With(value),
+                    kind: Binding::With(value, value_field),
                     frame,
                     bodies: self.bodies,
                     depth: self.outers.len(),
                 });
             }
-            let mut body = self.child(w.expr(), scope)?;
+            let mut body = w.expr().and_then(|e| self.typed_child(&e, expected, scope))?;
+            let body_field = self.field_of(&body, scope);
             while self.locals.len() > frame {
                 let local = self.locals.pop().expect("binding of this WITH");
                 let illegal = body
@@ -264,10 +283,13 @@ impl Pass<'_> {
                     self.error(w.syntax().text_range(), message);
                     return None;
                 }
-                let Binding::With(value) = local.kind else {
+                let Binding::With(value, _) = local.kind else {
                     unreachable!("WITH bindings only")
                 };
                 body = bind(local.id, value, body);
+            }
+            if let Some(bf) = body_field.filter(crate::types::has_extension) {
+                body = crate::library::form::cast_to_field(body, &bf);
             }
             Some(body)
         })();
@@ -703,7 +725,11 @@ impl Pass<'_> {
             self.place(body_range, model::PlaceKind::Argument, &body_scope, None);
             let syntax = lambda.expr()?;
             let at = syntax.syntax().text_range();
-            let mut body = self.expr(&syntax, body_scope)?;
+            let expected_target = match result_type {
+                LambdaResult::State { .. } => Ty::of_field(field),
+                _ => None,
+            };
+            let mut body = self.typed_child(&syntax, expected_target.as_ref(), body_scope)?;
             let (_, out) = body
                 .to_field(scope.schema?)
                 .map_err(|e| self.datafusion_error(at, e))
@@ -1019,6 +1045,7 @@ impl Pass<'_> {
         &mut self,
         call: &ast::CallExpr,
         safe: bool,
+        expected: Option<&library::Ty>,
         scope: Scope,
     ) -> Option<Expr> {
         use crate::types::googlesql_name as ty;
@@ -1072,13 +1099,21 @@ impl Pass<'_> {
         self.streams.used_reduce = true;
         let (array, element_field) = self.stream_rows_struct_array(rows, src_arg.range())?;
 
-        // Initial value fixes the state type.
-        let init_expr = self.child(init_arg.expr(), scope)?;
+        // Initial value fixes the state type, unless there is no finisher lambda and a
+        // contextual target union type (e.g. from DECLARE/SET) widens the initial variant.
+        let state_hint = tail
+            .is_empty()
+            .then_some(expected)
+            .flatten()
+            .filter(|t| matches!(t, Ty::Union(_) | Ty::StringLiteral(_)));
+        let init_expr = init_arg
+            .expr()
+            .and_then(|e| self.typed_child(&e, state_hint, scope))?;
         let (_, init_field) = init_expr
             .to_field(scope.schema?)
             .map_err(|e| self.datafusion_error(init_arg.range(), e))
             .ok()?;
-        let Some(state_ty) = library::observed_field(&init_expr, &init_field)
+        let Some(init_ty) = library::observed_field(&init_expr, &init_field)
             .filter(|_| !library::array::contains_chart(&init_field))
         else {
             self.error(
@@ -1086,6 +1121,16 @@ impl Pass<'_> {
                 "Unsupported STREAM_REDUCE initial value type",
             );
             return None;
+        };
+        let state_ty = match state_hint {
+            Some(hint)
+                if library::inference::Input::new(init_ty.clone(), Some(&init_expr))
+                    .cost(hint)
+                    .is_some() =>
+            {
+                hint.clone()
+            }
+            _ => init_ty,
         };
         if state_ty == Ty::Null || matches!(&state_ty, Ty::Array(x) if **x == Ty::Null) {
             self.error(
@@ -1126,7 +1171,7 @@ impl Pass<'_> {
                 let (ids, body, out, _) = self.lambda_body(
                     f,
                     "STREAM_REDUCE",
-                    &[state_field],
+                    &[state_field.clone()],
                     LambdaResult::Finish,
                     safe,
                     scope,
@@ -1143,6 +1188,11 @@ impl Pass<'_> {
         let (ids, body, _, _) = reducer?;
         let reducer = Expr::Lambda(Lambda::new(ids, body));
         let value = fold::call(array, Some(seed), reducer, finish, lit(false), safe);
+        let value = if tail.is_empty() && crate::types::has_extension(&state_field) {
+            crate::library::form::cast_to_field(value, &state_field)
+        } else {
+            value
+        };
         let out = value
             .get_type(scope.schema?)
             .map_err(|e| self.datafusion_error(range, e))
