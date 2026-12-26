@@ -3104,9 +3104,9 @@ pub(crate) struct Pass<'a> {
     /// The input plan of the enclosing pipe `AGGREGATE` while planning its items, for `rasterize`
     /// to auto-fit omitted axis domains against the pre-aggregate rows.
     aggregate_input: Option<LogicalPlan>,
-    /// Cached auto-fit axis domain expressions within the enclosing pipe `AGGREGATE`, so multiple
-    /// `rasterize(...)` calls over the same axis and scale share a single domain subquery.
-    raster_domains: Vec<(transforms::RasterDomainKey, Expr)>,
+    /// Pending auto-fit axis domains within the enclosing pipe `AGGREGATE`, hoisted into a single
+    /// shared 1-row aggregate and cross-joined onto the aggregate's input and output.
+    raster_domains: Vec<transforms::PendingRasterDomain>,
     /// Key qualifiers remain visible through arguments when a function hides the caller's frames.
     caller_group_keys: Vec<String>,
     /// A hash of the text of the script, which the names of its pipe `CASE`s hold: the plan of a
