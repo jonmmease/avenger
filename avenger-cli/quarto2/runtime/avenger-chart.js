@@ -113,7 +113,7 @@ let graphless = false;
  *   order, then the page's own; a URL that ends in `.gz` is gzip.
  * - `imageBaseUrl`: directory URL for relative image paths. The `image-base-url` attribute
  *   overrides it for one element.
- * - `styles`: the project's stylesheets, `{ entry, files }`, or none.
+ * - `styles`: the project's stylesheets, `{ entry, components?, files }`, or none.
  * - `colorSchemes`: `["light"]`, `["dark"]`, or `["light", "dark"]`. With one scheme, a chart
  *   draws in it on its background. With two, it draws on a transparent canvas and follows the
  *   `quarto-light` and `quarto-dark` classes of `body`, as Quarto's light and dark themes switch.
