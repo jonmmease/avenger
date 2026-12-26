@@ -333,7 +333,7 @@ impl Document {
         if let Some(token) = before.as_ref() {
             if matches!(token.kind(), SyntaxKind::L_BRACE | SyntaxKind::COMMA) {
                 if let Some(fields) = token.parent().and_then(ast::BracedFields::cast) {
-                    if let Some(shape) = constructor_shape(&fields, model) {
+                    if let Some(shape) = constructor_shape(&fields, model, start) {
                         let used: HashSet<_> = fields
                             .braced_fields()
                             .filter_map(|f| f.name())
@@ -3460,8 +3460,8 @@ impl AliasContext {
         if let Some(t) = template {
             match (self, &t.body) {
                 (_, Ty::Var(_)) => return true,
-                (Self::Constructor, Ty::Struct(fields)) => {
-                    return valid_fields(fields.iter().map(|(k, _)| k));
+                (Self::Constructor, body) => {
+                    return constructible_ty(body);
                 }
                 (Self::GuardCast, Ty::String | Ty::Int64 | Ty::Float64 | Ty::Bool) => return true,
                 _ => {}
@@ -3499,11 +3499,24 @@ fn struct_field_list(field: &Field) -> Option<&datafusion::arrow::datatypes::Fie
     }
 }
 
+fn constructible_ty(ty: &Ty) -> bool {
+    match ty {
+        Ty::Struct(fields) => valid_fields(fields.iter().map(|(k, _)| k)),
+        Ty::Union(variants) => variants.iter().any(|v| {
+            matches!(v, Ty::Struct(fields) if valid_fields(fields.iter().map(|(k, _)| k)))
+        }),
+        _ => false,
+    }
+}
+
 fn constructible(ty: Option<&Field>) -> bool {
-    let Some(fields) = ty.and_then(struct_field_list) else {
+    let Some(field) = ty else {
         return false;
     };
-    valid_fields(fields.iter().map(|f| f.name()))
+    if avenger_sql::types::is_union(field) {
+        return Ty::of_field(field).is_some_and(|t| constructible_ty(&t));
+    }
+    struct_field_list(field).is_some_and(|fields| valid_fields(fields.iter().map(|f| f.name())))
 }
 
 fn valid_fields<'a>(names: impl Iterator<Item = &'a String>) -> bool {
@@ -3517,9 +3530,98 @@ fn valid_fields<'a>(names: impl Iterator<Item = &'a String>) -> bool {
     !seen.is_empty()
 }
 
+fn filter_union_struct_variants<'a>(
+    variants: &'a [Ty],
+    fields: &ast::BracedFields,
+    exclude_offset: Option<Offset>,
+) -> Vec<&'a [(String, Ty)]> {
+    let structs: Vec<&[(String, Ty)]> = variants
+        .iter()
+        .filter_map(|v| match v {
+            Ty::Struct(fs) if valid_fields(fs.iter().map(|(k, _)| k)) => Some(fs.as_slice()),
+            _ => None,
+        })
+        .collect();
+    if structs.is_empty() {
+        return Vec::new();
+    }
+    let written: Vec<(String, Option<String>)> = fields
+        .braced_fields()
+        .filter_map(|f| {
+            let key = f.name()?;
+            if exclude_offset.is_some_and(|at| key.range().contains_inclusive(at)) {
+                return None;
+            }
+            let name = key.text()?.to_ascii_lowercase();
+            let lit = f.expr().and_then(|e| match e {
+                ast::Expr::Literal(l) => Some(l.decoded_string()?.text),
+                _ => None,
+            });
+            Some((name, lit))
+        })
+        .collect();
+    if written.is_empty() {
+        return structs;
+    }
+    let matching: Vec<&[(String, Ty)]> = structs
+        .iter()
+        .copied()
+        .filter(|fs| {
+            written.iter().all(|(wname, wlit)| {
+                let Some((_, fty)) = fs.iter().find(|(k, _)| k.eq_ignore_ascii_case(wname)) else {
+                    return false;
+                };
+                match (fty, wlit) {
+                    (Ty::StringLiteral(expected), Some(actual)) => actual == expected,
+                    _ => true,
+                }
+            })
+        })
+        .collect();
+    if matching.is_empty() {
+        structs
+    } else {
+        matching
+    }
+}
+
+fn union_constructor_fields(
+    variants: &[Ty],
+    fields: &ast::BracedFields,
+    start: Offset,
+) -> Option<Vec<(String, String, bool)>> {
+    let matching = filter_union_struct_variants(variants, fields, Some(start));
+    if matching.is_empty() {
+        return None;
+    }
+    let mut order: Vec<String> = Vec::new();
+    let mut types_by_field: Vec<Vec<String>> = Vec::new();
+    for fs in matching {
+        for (name, ty) in fs {
+            let ty_str = ty.to_string();
+            if let Some(pos) = order.iter().position(|n| n.eq_ignore_ascii_case(name)) {
+                if !types_by_field[pos].contains(&ty_str) {
+                    types_by_field[pos].push(ty_str);
+                }
+            } else {
+                order.push(name.clone());
+                types_by_field.push(vec![ty_str]);
+            }
+        }
+    }
+    Some(
+        order
+            .into_iter()
+            .zip(types_by_field)
+            .map(|(name, tys)| (name, tys.join(" | "), false))
+            .collect(),
+    )
+}
+
 fn constructor_shape(
     fields: &ast::BracedFields,
     model: &avenger_sql::analysis::Model,
+    start: Offset,
 ) -> Option<Vec<(String, String, bool)>> {
     enum Shape {
         Fields(Vec<ast::StructEntry>),
@@ -3542,7 +3644,7 @@ fn constructor_shape(
         _ => None,
     };
     let mut node = fields.syntax().parent()?;
-    let mut path = Vec::new();
+    let mut path: Vec<(String, ast::BracedFields)> = Vec::new();
     let mut shape = loop {
         if let Some(s) = ast::StructExpr::cast(node.clone()) {
             s.lt()?;
@@ -3554,7 +3656,8 @@ fn constructor_shape(
         }
         let parent = node.parent()?;
         if let Some(field) = ast::BracedField::cast(parent.clone()) {
-            path.push(field.name()?.text()?);
+            let outer_fields = ast::BracedFields::cast(parent.parent()?)?;
+            path.push((field.name()?.text()?, outer_fields));
             node = parent.parent()?.parent()?;
         } else if matches!(
             parent.kind(),
@@ -3565,8 +3668,29 @@ fn constructor_shape(
             return None;
         }
     };
-    for name in path.into_iter().rev() {
+    for (name, outer_fields) in path.into_iter().rev() {
         shape = match shape {
+            Shape::Data(field) if avenger_sql::types::is_union(&field) => {
+                let Ty::Union(vs) = Ty::of_field(&field)? else {
+                    return None;
+                };
+                let matching = filter_union_struct_variants(&vs, &outer_fields, None);
+                let inner = matching.into_iter().find_map(|fs| {
+                    fs.iter()
+                        .find(|(key, _)| key.eq_ignore_ascii_case(&name))
+                        .map(|(_, t)| t.clone())
+                })?;
+                Shape::Pattern(inner)
+            }
+            Shape::Pattern(Ty::Union(vs)) => {
+                let matching = filter_union_struct_variants(&vs, &outer_fields, None);
+                let inner = matching.into_iter().find_map(|fs| {
+                    fs.iter()
+                        .find(|(key, _)| key.eq_ignore_ascii_case(&name))
+                        .map(|(_, t)| t.clone())
+                })?;
+                Shape::Pattern(inner)
+            }
             Shape::Pattern(Ty::Struct(fs)) => Shape::Pattern(
                 fs.into_iter()
                     .find(|(key, _)| key.eq_ignore_ascii_case(&name))?
@@ -3630,6 +3754,12 @@ fn constructor_shape(
         };
     }
     let data_constructor_fields = |field: &Field| -> Option<Vec<(String, String, bool)>> {
+        if avenger_sql::types::is_union(field) {
+            let Ty::Union(vs) = Ty::of_field(field)? else {
+                return None;
+            };
+            return union_constructor_fields(&vs, fields, start);
+        }
         let fs = struct_field_list(field)?;
         valid_fields(fs.iter().map(|f| f.name())).then(|| {
             fs.iter()
@@ -3700,6 +3830,7 @@ fn constructor_shape(
         Shape::Pattern(Ty::Struct(fs)) => {
             valid_fields(fs.iter().map(|(k, _)| k)).then(|| pattern_constructor_fields(fs))
         }
+        Shape::Pattern(Ty::Union(vs)) => union_constructor_fields(&vs, fields, start),
         Shape::Pattern(_) => None,
         Shape::Data(ty) => data_constructor_fields(&ty),
     }
