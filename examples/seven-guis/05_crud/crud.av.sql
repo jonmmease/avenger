@@ -10,11 +10,11 @@ IMPORT MODULE avenger.controls.text_input;
 -- 1. Model & Domain Entity Table
 -- ============================================================================
 
-CREATE TYPE OpNone AS STRUCT<kind 'none'>;
-CREATE TYPE OpCreate AS STRUCT<kind 'create', id INT64>;
-CREATE TYPE OpUpdate AS STRUCT<kind 'update', id INT64>;
-CREATE TYPE OpDelete AS STRUCT<kind 'delete', id INT64>;
-CREATE TYPE PendingOp AS OpNone | OpCreate | OpUpdate | OpDelete;
+CREATE TYPE PendingOp AS
+    STRUCT<kind 'none'>
+    | STRUCT<kind 'create', id INT64>
+    | STRUCT<kind 'update', id INT64>
+    | STRUCT<kind 'delete', id INT64>;
 
 CREATE TYPE Model AS STRUCT<prefix STRING, selected_id INT64, name STRING, surname STRING, next_id INT64, op PendingOp, op_seq INT64,>;
 
@@ -24,7 +24,7 @@ DECLARE model Model DEFAULT NEW Model {
     name: '',
     surname: '',
     next_id: 4,
-    op: NEW OpNone {},
+    op: { kind: 'none' },
     op_seq: 0,
 };
 
@@ -36,14 +36,14 @@ DECLARE started BOOL DEFAULT FALSE;
 
 CREATE TYPE CrudAction AS 'create' | 'update' | 'delete';
 
-CREATE TYPE SetPrefix AS STRUCT<kind 'set_prefix', text STRING>;
-CREATE TYPE SetName AS STRUCT<kind 'set_name', text STRING>;
-CREATE TYPE SetSurname AS STRUCT<kind 'set_surname', text STRING>;
-CREATE TYPE SelectPerson AS STRUCT<kind 'select', id INT64>;
-CREATE TYPE CreatePerson AS STRUCT<kind 'create'>;
-CREATE TYPE UpdatePerson AS STRUCT<kind 'update'>;
-CREATE TYPE DeletePerson AS STRUCT<kind 'delete'>;
-CREATE TYPE Intent AS SetPrefix | SetName | SetSurname | SelectPerson | CreatePerson | UpdatePerson | DeletePerson;
+CREATE TYPE Intent AS
+    STRUCT<kind 'set_prefix', text STRING>
+    | STRUCT<kind 'set_name', text STRING>
+    | STRUCT<kind 'set_surname', text STRING>
+    | STRUCT<kind 'select', id INT64>
+    | STRUCT<kind 'create'>
+    | STRUCT<kind 'update'>
+    | STRUCT<kind 'delete'>;
 
 CREATE STREAM prefix_edits (value STRING);
 CREATE STREAM name_edits (value STRING);
@@ -55,26 +55,26 @@ CREATE STREAM intents AS (
     FROM stream_merge(
         (
             FROM prefix_edits
-            |> SELECT CAST(NEW SetPrefix { text: value } AS Intent) AS intent
+            |> SELECT NEW Intent { kind: 'set_prefix', text: value } AS intent
         ),
         (
             FROM name_edits
-            |> SELECT CAST(NEW SetName { text: value } AS Intent) AS intent
+            |> SELECT NEW Intent { kind: 'set_name', text: value } AS intent
         ),
         (
             FROM surname_edits
-            |> SELECT CAST(NEW SetSurname { text: value } AS Intent) AS intent
+            |> SELECT NEW Intent { kind: 'set_surname', text: value } AS intent
         ),
         (
             FROM selected_changes
-            |> SELECT CAST(NEW SelectPerson { id: value } AS Intent) AS intent
+            |> SELECT NEW Intent { kind: 'select', id: value } AS intent
         ),
         (
             FROM crud_actions
             |> SELECT CASE value
-                WHEN 'create' THEN CAST(NEW CreatePerson {} AS Intent)
-                WHEN 'update' THEN CAST(NEW UpdatePerson {} AS Intent)
-                ELSE CAST(NEW DeletePerson {} AS Intent)
+                WHEN 'create' THEN NEW Intent { kind: 'create' }
+                WHEN 'update' THEN NEW Intent { kind: 'update' }
+                ELSE NEW Intent { kind: 'delete' }
                END AS intent
         ),
     )
@@ -88,7 +88,7 @@ CREATE STREAM model_updates (next_model Model);
 
 INSERT INTO model_updates
 FROM stream_new(intents) AS ev
-|> LEFT JOIN avenger.previous.people AS p ON ev.intent IS SelectPerson AND p.id = ev.intent.id
+|> LEFT JOIN avenger.previous.people AS p ON ev.intent.kind = 'select' AND p.id = ev.intent.id
 |> AGGREGATE array_agg(
     STRUCT(ev.intent, p.id AS pid, p.name AS pname, p.surname AS psurname),
     ORDER BY ev.seq
@@ -98,61 +98,61 @@ FROM stream_new(intents) AS ev
     .array_reduce(
         avenger.previous.model,
         (s, e) ->
-            CASE
-                WHEN e.intent IS SetPrefix THEN replace_fields(
+            CASE e.intent.kind
+                WHEN 'set_prefix' THEN replace_fields(
                     s,
                     e.intent.text AS prefix,
-                    NEW OpNone {} AS op,
+                    { kind: 'none' } AS op,
                 )
-                WHEN e.intent IS SetName THEN replace_fields(
+                WHEN 'set_name' THEN replace_fields(
                     s,
                     e.intent.text AS name,
-                    NEW OpNone {} AS op,
+                    { kind: 'none' } AS op,
                 )
-                WHEN e.intent IS SetSurname THEN replace_fields(
+                WHEN 'set_surname' THEN replace_fields(
                     s,
                     e.intent.text AS surname,
-                    NEW OpNone {} AS op,
+                    { kind: 'none' } AS op,
                 )
-                WHEN e.intent IS SelectPerson THEN if(
+                WHEN 'select' THEN if(
                     e.pid IS NOT NULL,
                     replace_fields(
                         s,
                         e.pid AS selected_id,
                         e.pname AS name,
                         e.psurname AS surname,
-                        NEW OpNone {} AS op,
+                        { kind: 'none' } AS op,
                     ),
                     s,
                 )
-                WHEN e.intent IS CreatePerson THEN if(
+                WHEN 'create' THEN if(
                     trim(s.name) != '' AND trim(s.surname) != '',
                     replace_fields(
                         s,
                         s.next_id AS selected_id,
                         s.next_id + 1 AS next_id,
-                        NEW OpCreate { id: s.next_id } AS op,
+                        { kind: 'create', id: s.next_id } AS op,
                         s.op_seq + 1 AS op_seq,
                     ),
                     s,
                 )
-                WHEN e.intent IS UpdatePerson THEN if(
+                WHEN 'update' THEN if(
                     s.selected_id IS NOT NULL AND trim(s.name) != '' AND trim(s.surname) != '',
                     replace_fields(
                         s,
-                        NEW OpUpdate { id: s.selected_id } AS op,
+                        { kind: 'update', id: s.selected_id } AS op,
                         s.op_seq + 1 AS op_seq,
                     ),
                     s,
                 )
-                WHEN e.intent IS DeletePerson THEN if(
+                WHEN 'delete' THEN if(
                     s.selected_id IS NOT NULL,
                     replace_fields(
                         s,
                         CAST(NULL AS INT64) AS selected_id,
                         '' AS name,
                         '' AS surname,
-                        NEW OpDelete { id: s.selected_id } AS op,
+                        { kind: 'delete', id: s.selected_id } AS op,
                         s.op_seq + 1 AS op_seq,
                     ),
                     s,
@@ -166,20 +166,20 @@ SET model = stream_reduce(model_updates, avenger.previous.model, (_, u) -> u.nex
 CREATE TABLE people (id INT64, name STRING, surname STRING) AS (
     FROM avenger.previous.people AS p
     |> WHERE NOT (model.op_seq > avenger.previous.model.op_seq
-        AND model.op IS OpDelete
+        AND model.op.kind = 'delete'
         AND p.id = model.op.id)
     |> SELECT
         p.id,
         if(
             model.op_seq > avenger.previous.model.op_seq
-                AND model.op IS OpUpdate
+                AND model.op.kind = 'update'
                 AND p.id = model.op.id,
             trim(model.name),
             p.name,
         ) AS name,
         if(
             model.op_seq > avenger.previous.model.op_seq
-                AND model.op IS OpUpdate
+                AND model.op.kind = 'update'
                 AND p.id = model.op.id,
             trim(model.surname),
             p.surname,
@@ -187,7 +187,7 @@ CREATE TABLE people (id INT64, name STRING, surname STRING) AS (
     |> UNION ALL (
         FROM one_row
         |> CASE
-            WHEN model.op_seq > avenger.previous.model.op_seq AND model.op IS OpCreate THEN (
+            WHEN model.op_seq > avenger.previous.model.op_seq AND model.op.kind = 'create' THEN (
                 |> SELECT
                     model.op.id AS id,
                     trim(model.name) AS name,

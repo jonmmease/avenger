@@ -7,11 +7,11 @@ Each task follows MVI with closed discriminated unions and string-literal enums:
 ## Tasks
 
 1. **Counter** ([01_counter/counter.av.sql](01_counter/counter.av.sql)) — button click counter with singleton `'increment'` intent stream
-2. **Temperature Converter** ([02_temperature_converter/temperature_converter.av.sql](02_temperature_converter/temperature_converter.av.sql)) — bidirectional Celsius and Fahrenheit conversion with closed `SetCelsius | SetFahrenheit` intent union
+2. **Temperature Converter** ([02_temperature_converter/temperature_converter.av.sql](02_temperature_converter/temperature_converter.av.sql)) — bidirectional Celsius and Fahrenheit conversion with closed `'celsius' | 'fahrenheit'` intent union
 3. **Flight Booker** ([03_flight_booker/flight_booker.av.sql](03_flight_booker/flight_booker.av.sql)) — end-to-end typed `FlightKind` enum through `dropdown<FlightKind>`, date validation, and closed `Intent` union
-4. **Timer** ([04_timer/timer.av.sql](04_timer/timer.av.sql)) — elapsed time gauge, duration slider, and reset over `TickIntent | SetDuration | ResetIntent`
+4. **Timer** ([04_timer/timer.av.sql](04_timer/timer.av.sql)) — elapsed time gauge, duration slider, and reset over `'tick' | 'set_duration' | 'reset'` intent union
 5. **CRUD** ([05_crud/crud.av.sql](05_crud/crud.av.sql)) — prefix-filtered list with closed `Intent` union (`JOIN ON` narrowing), `CrudAction` enum, and tagged `PendingOp` mutations
-6. **Circle Drawer** ([06_circle_drawer/circle_drawer.av.sql](06_circle_drawer/circle_drawer.av.sql)) — interactive canvas with closed `Overlay` (`OverlayNone | OverlayMenu | OverlayAdjust`), tagged `HistoryEntry` (`HistoryAdd | HistoryResize`) undo/redo log, and typed `Intent` union
+6. **Circle Drawer** ([06_circle_drawer/circle_drawer.av.sql](06_circle_drawer/circle_drawer.av.sql)) — interactive canvas with closed `Overlay` (`'none' | 'menu' | 'adjust'`), tagged `HistoryEntry` (`'add' | 'resize'`) undo/redo log, and typed `Intent` union
 7. **Cells** ([07_cells/cells.av.sql](07_cells/cells.av.sql)) — reactive spreadsheet grid with pure-SQL `parse_formulas` / `eval_formulas` over closed `NodeState`, `OpFrame`, `ParseState`, `EditState`, and `Intent` unions plus `CellErr` / `BinaryOp` / `AggOp` enum narrowing
 
 ## Running

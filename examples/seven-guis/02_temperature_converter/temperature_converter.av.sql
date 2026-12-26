@@ -36,9 +36,9 @@ DECLARE model Model DEFAULT NEW Model { celsius: '', fahrenheit: '' };
 -- 3. Intent (Component Output Streams -> Typed Union `STREAM_MERGE`)
 -- ============================================================================
 
-CREATE TYPE SetCelsius AS STRUCT<kind 'celsius', text STRING>;
-CREATE TYPE SetFahrenheit AS STRUCT<kind 'fahrenheit', text STRING>;
-CREATE TYPE Intent AS SetCelsius | SetFahrenheit;
+CREATE TYPE Intent AS
+    STRUCT<kind 'celsius', text STRING>
+    | STRUCT<kind 'fahrenheit', text STRING>;
 
 CREATE STREAM celsius_edits (value STRING);
 CREATE STREAM fahrenheit_edits (value STRING);
@@ -47,11 +47,11 @@ CREATE STREAM intents AS (
     FROM stream_merge(
         (
             FROM celsius_edits
-            |> SELECT CAST(NEW SetCelsius { text: value } AS Intent) AS intent
+            |> SELECT NEW Intent { kind: 'celsius', text: value } AS intent
         ),
         (
             FROM fahrenheit_edits
-            |> SELECT CAST(NEW SetFahrenheit { text: value } AS Intent) AS intent
+            |> SELECT NEW Intent { kind: 'fahrenheit', text: value } AS intent
         ),
     )
 );
@@ -64,8 +64,8 @@ SET model = stream_reduce(
     intents,
     avenger.previous.model,
     (s, e) ->
-        CASE
-            WHEN e.intent IS SetCelsius THEN NEW Model {
+        CASE e.intent.kind
+            WHEN 'celsius' THEN NEW Model {
                 celsius: e.intent.text,
                 fahrenheit: coalesce(
                     format_temp(parse_temp(e.intent.text) * 9.0 / 5.0 + 32.0),

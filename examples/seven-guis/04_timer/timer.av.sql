@@ -43,10 +43,10 @@ FROM one_row
 |> WHERE tick.dt > 0.0
 |> SELECT tick.dt AS dt;
 
-CREATE TYPE TickIntent AS STRUCT<kind 'tick', dt FLOAT64>;
-CREATE TYPE SetDuration AS STRUCT<kind 'set_duration', duration FLOAT64>;
-CREATE TYPE ResetIntent AS STRUCT<kind 'reset'>;
-CREATE TYPE Intent AS TickIntent | SetDuration | ResetIntent;
+CREATE TYPE Intent AS
+    STRUCT<kind 'tick', dt FLOAT64>
+    | STRUCT<kind 'set_duration', duration FLOAT64>
+    | STRUCT<kind 'reset'>;
 
 CREATE STREAM duration_changes (value FLOAT64);
 CREATE STREAM resets (value BOOL);
@@ -55,15 +55,15 @@ CREATE STREAM intents AS (
     FROM stream_merge(
         (
             FROM ticks
-            |> SELECT CAST(NEW TickIntent { dt: dt } AS Intent) AS intent
+            |> SELECT NEW Intent { kind: 'tick', dt: dt } AS intent
         ),
         (
             FROM duration_changes
-            |> SELECT CAST(NEW SetDuration { duration: value } AS Intent) AS intent
+            |> SELECT NEW Intent { kind: 'set_duration', duration: value } AS intent
         ),
         (
             FROM resets
-            |> SELECT CAST(NEW ResetIntent {} AS Intent) AS intent
+            |> SELECT NEW Intent { kind: 'reset' } AS intent
         ),
     )
 );
@@ -76,8 +76,8 @@ SET model = stream_reduce(
     intents,
     avenger.previous.model,
     (s, e) ->
-        CASE
-            WHEN e.intent IS TickIntent THEN replace_fields(
+        CASE e.intent.kind
+            WHEN 'tick' THEN replace_fields(
                 s,
                 if(
                     s.elapsed < s.duration,
@@ -85,11 +85,11 @@ SET model = stream_reduce(
                     s.elapsed,
                 ) AS elapsed,
             )
-            WHEN e.intent IS SetDuration THEN replace_fields(
+            WHEN 'set_duration' THEN replace_fields(
                 s,
                 greatest(0.0, e.intent.duration) AS duration,
             )
-            WHEN e.intent IS ResetIntent THEN replace_fields(s, 0.0 AS elapsed)
+            WHEN 'reset' THEN replace_fields(s, 0.0 AS elapsed)
             ELSE s
         END,
 );

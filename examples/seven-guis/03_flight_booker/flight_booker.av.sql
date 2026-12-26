@@ -35,11 +35,11 @@ DECLARE model Model DEFAULT NEW Model {
 -- 3. Intent (Component Output Streams -> Typed Union `STREAM_MERGE`)
 -- ============================================================================
 
-CREATE TYPE SetKind AS STRUCT<kind 'set_kind', flight_kind FlightKind>;
-CREATE TYPE SetStart AS STRUCT<kind 'set_start', text STRING>;
-CREATE TYPE SetReturn AS STRUCT<kind 'set_return', text STRING>;
-CREATE TYPE Book AS STRUCT<kind 'book'>;
-CREATE TYPE Intent AS SetKind | SetStart | SetReturn | Book;
+CREATE TYPE Intent AS
+    STRUCT<kind 'set_kind', flight_kind FlightKind>
+    | STRUCT<kind 'set_start', text STRING>
+    | STRUCT<kind 'set_return', text STRING>
+    | STRUCT<kind 'book'>;
 
 CREATE STREAM flight_kind_changes (value FlightKind);
 CREATE STREAM start_edits (value STRING);
@@ -50,19 +50,19 @@ CREATE STREAM intents AS (
     FROM stream_merge(
         (
             FROM flight_kind_changes
-            |> SELECT CAST(NEW SetKind { flight_kind: value } AS Intent) AS intent
+            |> SELECT NEW Intent { kind: 'set_kind', flight_kind: value } AS intent
         ),
         (
             FROM start_edits
-            |> SELECT CAST(NEW SetStart { text: value } AS Intent) AS intent
+            |> SELECT NEW Intent { kind: 'set_start', text: value } AS intent
         ),
         (
             FROM return_edits
-            |> SELECT CAST(NEW SetReturn { text: value } AS Intent) AS intent
+            |> SELECT NEW Intent { kind: 'set_return', text: value } AS intent
         ),
         (
             FROM book_clicks
-            |> SELECT CAST(NEW Book {} AS Intent) AS intent
+            |> SELECT NEW Intent { kind: 'book' } AS intent
         ),
     )
 );
@@ -75,23 +75,23 @@ SET model = stream_reduce(
     intents,
     avenger.previous.model,
     (s, e) ->
-        CASE
-            WHEN e.intent IS SetKind THEN replace_fields(
+        CASE e.intent.kind
+            WHEN 'set_kind' THEN replace_fields(
                 s,
                 coalesce(e.intent.flight_kind, s.flight_kind) AS flight_kind,
                 '' AS booked_message,
             )
-            WHEN e.intent IS SetStart THEN replace_fields(
+            WHEN 'set_start' THEN replace_fields(
                 s,
                 e.intent.text AS start_text,
                 '' AS booked_message,
             )
-            WHEN e.intent IS SetReturn THEN replace_fields(
+            WHEN 'set_return' THEN replace_fields(
                 s,
                 e.intent.text AS return_text,
                 '' AS booked_message,
             )
-            WHEN e.intent IS Book THEN if(
+            WHEN 'book' THEN if(
                 parse_flight_date(s.start_text) IS NOT NULL
                     AND (s.flight_kind != 'return flight'
                         OR (parse_flight_date(s.return_text) IS NOT NULL
