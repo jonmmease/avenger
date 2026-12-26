@@ -419,6 +419,10 @@ fn reference(create: &ast::CreateFunctionStmt, family: Family, name: &str) -> Op
             .unwrap_or_default();
         let ty = match parameter.param_type()? {
             ast::ParamType::Type(ty) => type_text(ty.syntax()),
+            ast::ParamType::AggregateType(agg) => match agg.ty() {
+                Some(ty) => format!("AGGREGATE<{}>", type_text(ty.syntax())),
+                None => "AGGREGATE<ANY>".to_string(),
+            },
             _ => "ANY".to_string(),
         };
         let accept = match values.is_empty() {
@@ -485,7 +489,7 @@ fn component_reference(create: &ast::CreateComponentStmt, name: &str) -> Option<
         .param_list()
         .iter()
         .flat_map(|list| list.parameters())
-        .any(|param| param.reads_rows());
+        .any(|param| param.reads_rows() || param.is_aggregate_param());
     let family = match create.is_tool() {
         true => Family::Tool,
         false => Family::Component,
@@ -528,6 +532,10 @@ fn component_reference(create: &ast::CreateComponentStmt, name: &str) -> Option<
         let is_any = matches!(param_type, ast::ParamType::AnyType(_));
         let ty = match param_type {
             ast::ParamType::Type(ty) => type_text(ty.syntax()),
+            ast::ParamType::AggregateType(agg) => match agg.ty() {
+                Some(ty) => format!("AGGREGATE<{}>", type_text(ty.syntax())),
+                None => "AGGREGATE<ANY>".to_string(),
+            },
             _ => "ANY".to_string(),
         };
         let accept = match values.is_empty() {

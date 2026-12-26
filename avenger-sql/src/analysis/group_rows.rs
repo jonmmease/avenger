@@ -73,11 +73,14 @@ pub(super) struct Frame {
 }
 
 /// The `GROUP ROWS` of the body of a SQL aggregate function: a column for each aggregate
-/// parameter, named after it, whose value is the argument of the call.
+/// parameter, named after it, whose value is the argument of the call, plus optional hygienic
+/// hidden columns captured from `AGGREGATE<T>` parameters.
 #[derive(Clone)]
 struct Body {
-    /// The parameters' names.
+    /// The visible parameters' names.
     params: Vec<String>,
+    /// Hygienic hidden column names appended after `params` in `columns`.
+    hidden: Vec<String>,
     /// The arguments, each under the name of its parameter, over the input of the caller.
     columns: Vec<Expr>,
     /// The schema of the input of the caller, or `None` after an error.
@@ -320,8 +323,9 @@ impl Pass<'_> {
         range: TextRange,
     ) -> Rows {
         let body = self.group_rows[index].body.as_ref().expect("a body");
-        let (params, columns, schema) = (
+        let (params, hidden, columns, schema) = (
             body.params.clone(),
+            body.hidden.clone(),
             body.columns.clone(),
             body.schema.clone(),
         );
@@ -343,6 +347,9 @@ impl Pass<'_> {
                 let cols = (params.iter())
                     .map(|name| col(name, Column::new(Some(leaf.clone()), name)))
                     .collect();
+                let hidden_cols = (hidden.iter())
+                    .map(|name| Column::new(Some(leaf.clone()), name))
+                    .collect();
                 if let Some(outer) = self.outers.last_mut() {
                     outer.group_rows = Some(Read {
                         frame: index,
@@ -350,7 +357,10 @@ impl Pass<'_> {
                         columns,
                     });
                 }
-                Rows::new(scan, cols, Vec::new())
+                Rows {
+                    hidden: hidden_cols,
+                    ..Rows::new(scan, cols, Vec::new())
+                }
             }
             Some(Err(error)) => {
                 self.datafusion_error(range, error);
@@ -375,6 +385,7 @@ impl Pass<'_> {
         &mut self,
         reads: bool,
         params: Vec<(String, Expr)>,
+        hidden: Vec<(String, Expr)>,
         scope: super::expr::Scope,
         check: Option<&str>,
     ) -> Option<BodyRows> {
@@ -386,9 +397,14 @@ impl Pass<'_> {
             .then(|| (self.group_rows.iter()).rposition(|frame| frame.depth == depth))
             .flatten();
         let runs = caller.is_some() || Some(scope.clause) == check;
-        let (names, columns) = (params.into_iter())
+        let (names, mut columns): (Vec<String>, Vec<Expr>) = (params.into_iter())
             .map(|(name, arg)| (name.clone(), arg.alias(name)))
             .unzip();
+        let mut hidden_names = Vec::with_capacity(hidden.len());
+        for (name, arg) in hidden {
+            hidden_names.push(name.clone());
+            columns.push(arg.alias(name));
+        }
         let frame = Frame {
             depth: 0,
             input: Rows::failed(Vec::new(), Vec::new()),
@@ -399,6 +415,7 @@ impl Pass<'_> {
             field_only_calls: Vec::new(),
             body: Some(Body {
                 params: names,
+                hidden: hidden_names,
                 columns,
                 schema: scope.schema.cloned(),
                 clause: scope.clause,

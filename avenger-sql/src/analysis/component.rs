@@ -81,6 +81,10 @@ pub(crate) struct ComponentParam {
     /// Whether the parameter is a column of the rows of the call, an `IN` parameter without
     /// `NOT AGGREGATE`, which the view reads through `GROUP ROWS`.
     pub row: bool,
+    /// Whether the parameter is an `AGGREGATE<T>` parameter.
+    pub aggregate: bool,
+    /// Default for an `AGGREGATE<T>` parameter (`NULL` or closed aggregate expression).
+    pub aggregate_default: Option<super::aggregate_params::AggregateDefault>,
     /// A `COLUMN` row parameter keeps the caller's field name and type.
     pub column: bool,
     /// Whether the parameter is a selection target, `INOUT name SELECTION`, which names a
@@ -111,7 +115,7 @@ impl ComponentParam {
             Role::Target
         } else if self.column {
             Role::Column
-        } else if self.row {
+        } else if self.row || self.aggregate {
             Role::Value
         } else {
             Role::Constant
@@ -119,7 +123,7 @@ impl ComponentParam {
         Slot::declared(
             &self.name,
             role,
-            self.default.is_some() || self.mode == Mode::Out,
+            self.default.is_some() || self.aggregate_default.is_some() || self.mode == Mode::Out,
         )
     }
 }
@@ -859,6 +863,8 @@ pub(crate) struct Bindings {
     pub in_streams: Vec<InStreamBinding>,
     /// Bound `OUT` stream parameters of this instance.
     pub out_streams: Vec<OutStreamBinding>,
+    /// Bound `AGGREGATE<T>` parameters of this instance.
+    pub(super) aggregate_params: Vec<super::aggregate_params::BoundAggregateParam>,
     /// Row arguments before coercion. A forwarded argument keeps the original
     /// column through its record. Ordinary row parameters carry no source field.
     pub fields: Vec<RowField>,
@@ -1214,8 +1220,36 @@ impl super::Pass<'_> {
             let mut pattern = None;
             let mut open_bound = None;
             let mut stream_param = None;
+            let mut aggregate = false;
+            let mut aggregate_default = None;
             let selection = parameter.param_type().is_some_and(|ty| ty.is_selection());
             let ty = match parameter.param_type() {
+                Some(ast::ParamType::AggregateType(agg_ty)) => {
+                    aggregate = true;
+                    match agg_ty.ty() {
+                        Some(ty) => {
+                            let Some(resolved) = generics.pattern(self, &ty) else {
+                                valid = false;
+                                continue;
+                            };
+                            if generic::has_chart(&resolved) || resolved.contains_open_struct() {
+                                self.error(
+                                    ty.range(),
+                                    "an AGGREGATE<T> parameter cannot hold a chart or open struct",
+                                );
+                                valid = false;
+                                continue;
+                            }
+                            if generic::symbolic(&resolved) {
+                                pattern = Some(resolved);
+                                None
+                            } else {
+                                Some(resolved.field(""))
+                            }
+                        }
+                        None => None,
+                    }
+                }
                 // The validation reports an `OUT` selection, and a selection without a mode is a
                 // target too, which the caller's selection holds.
                 Some(ast::ParamType::Type(_)) if selection && mode == Mode::In => {
@@ -1351,8 +1385,9 @@ impl super::Pass<'_> {
                 _ => return,
             };
             // An `IN` parameter without `NOT AGGREGATE` is a column of the rows of the call,
-            // which the view reads through `GROUP ROWS`. Stream parameters are never row params.
-            let row = stream_param.is_none() && parameter.reads_rows();
+            // which the view reads through `GROUP ROWS`. Stream and `AGGREGATE<T>` parameters are
+            // never plain row params.
+            let row = stream_param.is_none() && !aggregate && parameter.reads_rows();
             if let Some(default) = parameter.expr().filter(|expr| {
                 row && (parameter.column_kw().is_some()
                     || !matches!(expr, ast::Expr::Literal(lit) if lit.kind() == Some(ast::LiteralKind::Null)))
@@ -1377,6 +1412,26 @@ impl super::Pass<'_> {
             }
             let default = if stream_param.is_some() {
                 None
+            } else if aggregate {
+                if let Some(default_expr) = parameter.expr() {
+                    let want_ty = match &ty {
+                        Some(f) => Ty::of_field(f),
+                        None => pattern.clone(),
+                    };
+                    match self.check_aggregate_default(&param_name, &default_expr, want_ty.as_ref())
+                    {
+                        Some(def) => {
+                            aggregate_default = Some(def);
+                            None
+                        }
+                        None => {
+                            valid = false;
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                }
             } else if selection {
                 match parameter.expr() {
                     Some(ast::Expr::Literal(lit)) if lit.kind() == Some(ast::LiteralKind::Null) => {
@@ -1437,6 +1492,8 @@ impl super::Pass<'_> {
                 name: param_name,
                 mode,
                 row,
+                aggregate,
+                aggregate_default,
                 column: parameter.column_kw().is_some(),
                 selection,
                 stream: stream_param,
@@ -1466,7 +1523,9 @@ impl super::Pass<'_> {
                     return;
                 };
                 let Some(index) = params.iter().position(|p| {
-                    p.name.eq_ignore_ascii_case(&name) && p.mode == Mode::In && p.default.is_some()
+                    p.name.eq_ignore_ascii_case(&name)
+                        && p.mode == Mode::In
+                        && (p.default.is_some() || p.aggregate_default.is_some())
                 }) else {
                     self.error(expr.range(), format!("`at_least_one_of` requires an optional input parameter, found `{name}`"));
                     return;
@@ -1699,7 +1758,7 @@ impl super::Pass<'_> {
         // Selection fields and argument titles can use a row formal without a scan.
         let row = params.iter().enumerate().find_map(|(i, p)| {
             let named = component.title_params.iter().any(|(_, index)| *index == i);
-            (p.row && (input.is_some() || (!p.column && !named))).then_some(p)
+            ((p.row && (input.is_some() || (!p.column && !named))) || p.aggregate).then_some(p)
         });
         match (row, input) {
             (Some(param), None) => {
@@ -1747,6 +1806,7 @@ impl super::Pass<'_> {
         }
         let params = std::mem::take(&mut self.params);
         let param_bounds = std::mem::take(&mut self.param_bounds);
+        let aggregate_params = std::mem::take(&mut self.aggregate_params);
         let origins = std::mem::take(&mut self.static_args);
         let result = self.inlined(&format!("In {}: ", component.name), at, |pass| {
             for stmt in split_view(&component.body).0 {
@@ -1760,6 +1820,7 @@ impl super::Pass<'_> {
         });
         self.params = params;
         self.param_bounds = param_bounds;
+        self.aggregate_params = aggregate_params;
         self.static_args = origins;
         if component.module.is_some() {
             self.module_context.pop();
@@ -1874,8 +1935,12 @@ impl super::Pass<'_> {
     }
 
     pub(super) fn is_aggregate_component(&self, call: &ast::CallExpr) -> bool {
-        self.resolved_component(call)
-            .is_some_and(|component| component.params.iter().any(|param| param.row))
+        self.resolved_component(call).is_some_and(|component| {
+            component
+                .params
+                .iter()
+                .any(|param| param.row || param.aggregate)
+        })
     }
 
     /// Whether `call` calls a component or tool (including a forward call to one defined or
@@ -2629,6 +2694,7 @@ impl super::Pass<'_> {
                             && p.stream.is_none()
                             && a.is_none()
                             && p.default.is_none()
+                            && p.aggregate_default.is_none()
                     }) {
                         self.error(
                             range,
@@ -2651,7 +2717,7 @@ impl super::Pass<'_> {
             {
                 return Vec::new();
             }
-            let complete = !component.params.iter().any(|p| p.row);
+            let complete = !component.params.iter().any(|p| p.row || p.aggregate);
             if self
                 .specialized_inputs(&mut component, complete, range)
                 .is_none()
@@ -2995,7 +3061,7 @@ impl super::Pass<'_> {
                         self.column_argument_error(&param.name, value.syntax().text_range());
                     }
                 }
-                if arg.is_none() && param.default.is_none() {
+                if arg.is_none() && param.default.is_none() && param.aggregate_default.is_none() {
                     self.error(
                         range,
                         format!(
@@ -3261,7 +3327,7 @@ impl super::Pass<'_> {
             .iter()
             .zip(&args)
             .map(|(param, arg)| {
-                if param.row {
+                if param.row || param.aggregate {
                     return None;
                 }
                 let (value, _) = arg.as_ref()?;
@@ -3273,7 +3339,7 @@ impl super::Pass<'_> {
             let empty = datafusion::common::DFSchema::empty();
             let arg_scope = super::expr::Scope::constant(&empty, "a NOT AGGREGATE argument");
             for (param, arg) in component.params.iter().zip(&args) {
-                if param.mode != Mode::In || param.row {
+                if param.mode != Mode::In || param.row || param.aggregate {
                     continue;
                 }
                 if let Some(bound) = &param.open_bound {
@@ -3288,6 +3354,32 @@ impl super::Pass<'_> {
                 }
             }
         }
+        let early_aggs = component
+            .params
+            .iter()
+            .zip(&args)
+            .filter(|(param, _)| param.aggregate)
+            .map(|(param, arg)| {
+                let is_present = match arg {
+                    Some((ast::Expr::Literal(lit), _))
+                        if lit.kind() == Some(ast::LiteralKind::Null) =>
+                    {
+                        false
+                    }
+                    Some(_) => true,
+                    None => matches!(
+                        param.aggregate_default,
+                        Some(super::aggregate_params::AggregateDefault::Expr(_))
+                    ),
+                };
+                super::aggregate_params::BoundAggregateParam {
+                    name: param.name.clone(),
+                    expr: is_present
+                        .then(|| super::aggregate_params::placeholder_aggregate_expr(None)),
+                    hidden_cols: Vec::new(),
+                }
+            })
+            .collect();
         self.bindings[instance] = Some(Bindings {
             titles,
             options,
@@ -3301,6 +3393,7 @@ impl super::Pass<'_> {
             param_previous,
             in_streams,
             out_streams,
+            aggregate_params: early_aggs,
         });
         plans
     }
@@ -3392,7 +3485,7 @@ impl super::Pass<'_> {
         let mut params = Vec::new();
         let mut ok = true;
         for (param, arg) in component.params.iter().zip(args) {
-            if param.mode != Mode::In || param.row || param.stream.is_some() {
+            if param.mode != Mode::In || param.row || param.aggregate || param.stream.is_some() {
                 continue;
             }
             let value = match arg {
@@ -4072,7 +4165,9 @@ impl super::Pass<'_> {
                 }
             }
         }
-        if !definition.conditional_types() || !definition.params.iter().any(|p| p.row) {
+        if !definition.conditional_types()
+            || !definition.params.iter().any(|p| p.row || p.aggregate)
+        {
             self.check_self_filter(&definition, &args, call);
         }
         let bound = self.bindings[instance].as_ref()?.params.clone();
@@ -4089,7 +4184,11 @@ impl super::Pass<'_> {
         self.owner_id(call.arg_list().as_ref(), Some(&local), owner, range);
         let saved_guide = self.in_guide;
         self.in_guide |= guide;
-        let value = if definition.params.iter().any(|param| param.row) {
+        let value = if definition
+            .params
+            .iter()
+            .any(|param| param.row || param.aggregate)
+        {
             self.row_view(&definition, &args, instance, bound, scope, range)
         } else {
             self.scalar_view(&definition, instance, bound, range)
@@ -4141,10 +4240,15 @@ impl super::Pass<'_> {
             .as_ref()
             .map(|b| b.param_bounds.clone())
             .unwrap_or_default();
+        let bound_aggs = self.bindings[instance]
+            .as_ref()
+            .map(|b| b.aggregate_params.clone())
+            .unwrap_or_default();
         let saved_instance = self.instance.replace(instance);
         let saved_origins = std::mem::take(&mut self.static_args);
         let saved_params = std::mem::replace(&mut self.params, bound);
         let saved_bounds = std::mem::replace(&mut self.param_bounds, param_bounds);
+        let saved_aggs = std::mem::replace(&mut self.aggregate_params, bound_aggs);
         let saved_outers = std::mem::take(&mut self.outers);
         let saved_with = std::mem::take(&mut self.with_names);
         let saved_groups = std::mem::take(&mut self.group_rows);
@@ -4159,6 +4263,7 @@ impl super::Pass<'_> {
         self.group_rows = saved_groups;
         self.with_names = saved_with;
         self.outers = saved_outers;
+        self.aggregate_params = saved_aggs;
         self.param_bounds = saved_bounds;
         self.params = saved_params;
         self.static_args = saved_origins;
@@ -4263,7 +4368,21 @@ impl super::Pass<'_> {
         // The arguments of the row parameters, over the rows of the caller, before the pass
         // leaves the caller's scope.
         let arg_scope = scope.arguments();
+        let agg_scope = super::expr::Scope {
+            windows: false,
+            groups: None,
+            having_inputs: None,
+            marked: false,
+            raster_cell: true,
+            ..scope.aggregates()
+        };
         let mut columns = Vec::new();
+        let mut hidden_columns: Vec<(String, datafusion::logical_expr::Expr)> = Vec::new();
+        let mut bound_aggs: Vec<(
+            usize,
+            super::aggregate_params::BoundAggregateParam,
+            Option<Ty>,
+        )> = Vec::new();
         // The record of each row argument, which carries its title, its options, and its field
         // to the marks of the view, as the arguments of a SQL function's call do.
         let mut records = Vec::new();
@@ -4272,6 +4391,29 @@ impl super::Pass<'_> {
         let mut row_bounds: Vec<(String, Ty)> = Vec::new();
         let mut evidence = Evidence::fixed(&definition.types);
         for (index, (param, arg)) in definition.params.iter().zip(args).enumerate() {
+            if param.aggregate {
+                let want_ty = match &param.ty {
+                    Some(f) => Ty::of_field(f),
+                    None => param.pattern.clone(),
+                };
+                let (bound_agg, extracted, found_ty) = self.bind_aggregate_param(
+                    &param.name,
+                    index,
+                    arg.as_ref().map(|(v, _)| v),
+                    param.aggregate_default.as_ref(),
+                    agg_scope,
+                    want_ty.as_ref(),
+                    param.pattern.is_some(),
+                    true,
+                )?;
+                let ev_at = arg.as_ref().map_or(range, |(v, _)| v.range());
+                if let (Some(pattern), Some(found)) = (&param.pattern, &found_ty) {
+                    evidence.observe(self, pattern, found, None, false, ev_at)?;
+                }
+                hidden_columns.extend(extracted);
+                bound_aggs.push((index, bound_agg, found_ty));
+                continue;
+            }
             if !param.row {
                 if let (Some(pattern), Some((syntax, _))) = (&param.pattern, arg) {
                     if param.mode == Mode::In && param.ty.is_none() {
@@ -4437,6 +4579,21 @@ impl super::Pass<'_> {
                     row_bounds.push((p.name.clone(), target));
                 }
             }
+            for (p_index, bound_agg, found_ty) in &mut bound_aggs {
+                let p = &definition.params[*p_index];
+                let Some(pattern) = &p.pattern else {
+                    continue;
+                };
+                let target = generic::concrete(self, pattern, &types, range)?;
+                if let Some(expr) = bound_agg.expr.take() {
+                    let coerced = if found_ty.as_ref() != Some(&target) {
+                        self.coerce_to(expr, &target, agg_scope)?
+                    } else {
+                        expr
+                    };
+                    bound_agg.expr = Some(coerced);
+                }
+            }
             let mut specialized = definition.clone();
             specialized.types = types;
             self.specialized_inputs(&mut specialized, true, range)?;
@@ -4448,6 +4605,9 @@ impl super::Pass<'_> {
         let current = self.instances[instance].definition.clone();
         let definition = current.as_ref().unwrap_or(definition);
         let binding = self.bindings[instance].as_mut()?;
+        let bound_aggs: Vec<super::aggregate_params::BoundAggregateParam> =
+            bound_aggs.into_iter().map(|(_, b, _)| b).collect();
+        binding.aggregate_params = bound_aggs.clone();
         binding.fields = fields;
         for (name, bound) in row_bounds {
             if let Some(existing) = binding
@@ -4477,8 +4637,16 @@ impl super::Pass<'_> {
         if !definition.state_rows {
             self.resume_deferred(instance);
         }
+        if columns.is_empty() && hidden_columns.is_empty() && !bound_aggs.is_empty() {
+            hidden_columns.push((
+                "__agg_dummy".to_string(),
+                datafusion::logical_expr::lit(1i64),
+            ));
+        }
         if definition.nested_rows || self.projects_input(instance) {
-            self.project_input(instance, columns, &records, range)?;
+            let mut all_columns = columns;
+            all_columns.extend(hidden_columns);
+            self.project_input(instance, all_columns, &records, range)?;
             if !definition.is_tool {
                 self.group_rows.last_mut()?.field_only_calls.push(range);
             }
@@ -4498,12 +4666,14 @@ impl super::Pass<'_> {
             self.check_records(&made);
             return value;
         }
-        let rows = self.begin_body_rows(definition.reads_rows, columns, scope, None)?;
+        let rows =
+            self.begin_body_rows(definition.reads_rows, columns, hidden_columns, scope, None)?;
         let (prefix, at) = (format!("In {}: ", definition.name), range);
         let saved_instance = self.instance.replace(instance);
         let saved_origins = std::mem::take(&mut self.static_args);
         let saved_params = std::mem::replace(&mut self.params, bound);
         let saved_bounds = std::mem::replace(&mut self.param_bounds, all_bounds);
+        let saved_aggs = std::mem::replace(&mut self.aggregate_params, bound_aggs);
         let saved_records = std::mem::replace(&mut self.param_records, records);
         let saved_outers = std::mem::take(&mut self.outers);
         let saved_with = std::mem::take(&mut self.with_names);
@@ -4544,6 +4714,7 @@ impl super::Pass<'_> {
         self.with_names = saved_with;
         self.outers = saved_outers;
         self.param_records = saved_records;
+        self.aggregate_params = saved_aggs;
         self.param_bounds = saved_bounds;
         self.params = saved_params;
         self.static_args = saved_origins;

@@ -623,7 +623,11 @@ impl Pass<'_> {
         let range = expr.syntax().text_range();
         if scope.clause == "Pipe IF condition" {
             if let ast::Expr::IsExpr(is) = expr {
-                if let Some(present) = self.table_columns.presence(is) {
+                if let Some(present) = self
+                    .table_columns
+                    .presence(is)
+                    .or_else(|| self.aggregate_param_presence(is))
+                {
                     return Some(datafusion::logical_expr::lit(present));
                 }
             }
@@ -714,6 +718,9 @@ impl Pass<'_> {
             ast::Expr::BinExpr(bin) => self.binary(bin, scope),
             ast::Expr::TypeTestExpr(test) => self.type_test(test),
             ast::Expr::IsExpr(is) => {
+                if let Some(present) = self.aggregate_param_presence(is) {
+                    return Some(datafusion::logical_expr::lit(present));
+                }
                 let value = self.child(is.expr(), scope);
                 let operand = is.expr()?.syntax().text_range();
                 let value = value?;
@@ -1784,6 +1791,11 @@ impl Pass<'_> {
         let first = names.first()?.clone();
         if let Some(value) = self.local_path(&names, &refs, scope) {
             return value;
+        }
+        if let [name] = names.as_slice() {
+            if self.aggregate_param(name).is_some() {
+                return self.resolve_aggregate_param(name, path.syntax().text_range(), scope);
+            }
         }
         // A parameter of the body of a function that the pass inlines. Inside a subquery over the
         // body's `GROUP ROWS`, an aggregate parameter is a column of the rows.

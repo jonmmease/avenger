@@ -1605,6 +1605,19 @@ impl Parser<'_> {
             self.bump_keyword();
             self.column_list();
             stream.complete(self, STREAM_TYPE);
+        } else if self.keyword_at(0, "AGGREGATE") && self.nth(1) == LT {
+            let agg = self.start();
+            self.bump_keyword();
+            self.bump();
+            if self.at_keywords(&["ANY", "TYPE"]) {
+                let any = self.start();
+                self.eat_keywords(&["ANY", "TYPE"]);
+                any.complete(self, ANY_TYPE);
+            } else {
+                self.ty();
+            }
+            self.expect(GT, "`>`");
+            agg.complete(self, AGGREGATE_TYPE);
         } else if self.keyword_at(0, "TABLE") && self.nth(1) == LT {
             self.error(
                 DiagnosticCode::Unsupported,

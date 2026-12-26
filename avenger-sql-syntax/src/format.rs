@@ -162,6 +162,7 @@ const ANGLES: &[SyntaxKind] = &[
     K::ALIAS_PARAM_LIST,
     K::TYPE_ARGS,
     K::ARRAY_TYPE,
+    K::AGGREGATE_TYPE,
     K::STRUCT_TYPE,
     K::RANGE_TYPE,
     K::TABLE_TYPE,
