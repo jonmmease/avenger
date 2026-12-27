@@ -489,6 +489,34 @@ fn extract_path_and_string_literal(lhs: &ast::Expr, rhs: &ast::Expr) -> Option<(
     extract_path_and_string_literal_ast(lhs, rhs).map(|(_, p, s)| (p, s))
 }
 
+fn is_classifier_call(expr: &ast::Expr) -> bool {
+    let Some(ast::Expr::CallExpr(call)) = unparen(expr.clone()) else {
+        return false;
+    };
+    if call.receiver().is_some() {
+        return false;
+    }
+    let has_args = call
+        .arg_list()
+        .is_some_and(|list| list.arguments().next().is_some());
+    if has_args {
+        return false;
+    }
+    call.path()
+        .and_then(|p| p.names())
+        .is_some_and(|names| names.len() == 1 && names[0].eq_ignore_ascii_case("CLASSIFIER"))
+}
+
+fn extract_classifier_and_string_literal(lhs: &ast::Expr, rhs: &ast::Expr) -> Option<String> {
+    if is_classifier_call(lhs) {
+        extract_ast_string_literal(rhs)
+    } else if is_classifier_call(rhs) {
+        extract_ast_string_literal(lhs)
+    } else {
+        None
+    }
+}
+
 impl Pass<'_> {
     /// Run `f` in a scope with `effective` narrowings stripped at and below `prefix`, saving and
     /// restoring `self.narrowing_stack` around the call.
@@ -700,6 +728,53 @@ impl Pass<'_> {
         )
     }
 
+    fn extract_classifier_narrowing(
+        &self,
+        target_strs: &BTreeSet<String>,
+        all_items_literal: bool,
+        negated: bool,
+    ) -> (Narrowings, Narrowings) {
+        let Some(frame) = self.mr_frame() else {
+            return (Narrowings::default(), Narrowings::default());
+        };
+        if frame.clause != super::match_recognize::Clause::Measures
+            || frame.var_narrowings.is_empty()
+        {
+            return (Narrowings::default(), Narrowings::default());
+        }
+        let mut matched = Vec::new();
+        let mut unmatched = Vec::new();
+        for (i, (name, _)) in frame.variables.iter().enumerate() {
+            if target_strs.contains(name) {
+                matched.push(i);
+            } else {
+                unmatched.push(i);
+            }
+        }
+        let combine = |indices: &[usize]| -> Narrowings {
+            let Some((&first, rest)) = indices.split_first() else {
+                return Narrowings::default();
+            };
+            let mut acc = frame.var_narrowings.get(first).cloned().unwrap_or_default();
+            for &idx in rest {
+                let next = frame.var_narrowings.get(idx).cloned().unwrap_or_default();
+                acc = Narrowings::union(&acc, &next);
+            }
+            acc
+        };
+        let positive = if all_items_literal {
+            combine(&matched)
+        } else {
+            Narrowings::default()
+        };
+        let negative = combine(&unmatched);
+        if negated {
+            (negative, positive)
+        } else {
+            (positive, negative)
+        }
+    }
+
     fn extract_eq_narrowing(
         &mut self,
         lhs: &ast::Expr,
@@ -707,6 +782,11 @@ impl Pass<'_> {
         negated: bool,
         scope: Scope,
     ) -> (Narrowings, Narrowings) {
+        if let Some(literal) = extract_classifier_and_string_literal(lhs, rhs) {
+            let mut set = BTreeSet::new();
+            set.insert(literal);
+            return self.extract_classifier_narrowing(&set, true, negated);
+        }
         let Some((path, literal)) = extract_path_and_string_literal(lhs, rhs) else {
             return (Narrowings::default(), Narrowings::default());
         };
@@ -721,9 +801,6 @@ impl Pass<'_> {
         scope: Scope,
     ) -> (Narrowings, Narrowings) {
         let Some(lhs) = in_expr.expr() else {
-            return (Narrowings::default(), Narrowings::default());
-        };
-        let Some(path) = extract_path(&lhs) else {
             return (Narrowings::default(), Narrowings::default());
         };
         let Some(ast::InSet::InList(list)) = in_expr.in_set() else {
@@ -741,6 +818,16 @@ impl Pass<'_> {
         if literals.is_empty() {
             return (Narrowings::default(), Narrowings::default());
         }
+        if is_classifier_call(&lhs) {
+            return self.extract_classifier_narrowing(
+                &literals,
+                all_literals,
+                in_expr.not_kw().is_some(),
+            );
+        }
+        let Some(path) = extract_path(&lhs) else {
+            return (Narrowings::default(), Narrowings::default());
+        };
         self.narrow_path_by_string_set(
             &path,
             &literals,
@@ -1028,6 +1115,20 @@ impl Pass<'_> {
                 matched_tags.push(i);
             }
         }
+        let inner_path_ast = unparen(path_ast.clone());
+        let field_range = match &inner_path_ast {
+            Some(ast::Expr::FieldExpr(f)) => f.name_ref().map(|n| n.syntax().text_range()),
+            Some(ast::Expr::PathExpr(p)) => p
+                .path()
+                .and_then(|p_node| p_node.name_refs().last())
+                .map(|r| r.syntax().text_range()),
+            _ => None,
+        };
+        if let Some(field_range) = field_range {
+            let enum_ty = Ty::union(all_lit_vals.iter().cloned().map(Ty::StringLiteral).collect())
+                .unwrap_or(Ty::String);
+            self.record_field_use(field_range, display_name, &enum_ty);
+        }
         // Check zero-overlap error just like normal enum comparison!
         if matched_tags.is_empty() {
             let allowed = all_lit_vals
@@ -1044,43 +1145,28 @@ impl Pass<'_> {
         }
         // Resolve the live parent union expression (without narrowing `parent` itself).
         let effective = self.effective_narrowings(scope).unwrap_or_default();
-        let inner_path_ast = unparen(path_ast.clone());
-        let (parent_expr, field_range) =
-            self.with_narrowings_below(&effective, &parent, scope, |pass, s| {
-                let (expr, fr) = match inner_path_ast {
-                    Some(ast::Expr::FieldExpr(f)) => {
-                        let fr = f.name_ref().map(|n| n.syntax().text_range());
-                        (pass.child(f.expr(), s), fr)
+        let parent_expr = self.with_narrowings_below(&effective, &parent, scope, |pass, s| {
+            match inner_path_ast {
+                Some(ast::Expr::FieldExpr(f)) => pass.child(f.expr(), s),
+                Some(ast::Expr::PathExpr(p)) => {
+                    let p_node = p.path()?;
+                    let refs: Vec<ast::NameRef> = p_node.name_refs().collect();
+                    let names: Vec<String> =
+                        refs.iter().map(|n| n.text()).collect::<Option<_>>()?;
+                    if refs.len() >= 2 {
+                        pass.path_with_narrowings(
+                            &names[..names.len() - 1],
+                            &refs[..refs.len() - 1],
+                            p_node.syntax().text_range(),
+                            s,
+                        )
+                    } else {
+                        pass.resolve_narrow_path_expr(&parent, s)
                     }
-                    Some(ast::Expr::PathExpr(p)) => {
-                        let p_node = p.path()?;
-                        let refs: Vec<ast::NameRef> = p_node.name_refs().collect();
-                        let names: Vec<String> =
-                            refs.iter().map(|n| n.text()).collect::<Option<_>>()?;
-                        if refs.len() >= 2 {
-                            let fr = Some(refs[refs.len() - 1].syntax().text_range());
-                            (
-                                pass.path_with_narrowings(
-                                    &names[..names.len() - 1],
-                                    &refs[..refs.len() - 1],
-                                    p_node.syntax().text_range(),
-                                    s,
-                                ),
-                                fr,
-                            )
-                        } else {
-                            (pass.resolve_narrow_path_expr(&parent, s), None)
-                        }
-                    }
-                    _ => (pass.resolve_narrow_path_expr(&parent, s), None),
-                };
-                Some((expr?, fr))
-            })?;
-        if let Some(field_range) = field_range {
-            let enum_ty = Ty::union(all_lit_vals.into_iter().map(Ty::StringLiteral).collect())
-                .unwrap_or(Ty::String);
-            self.record_field_use(field_range, display_name, &enum_ty);
-        }
+                }
+                _ => pass.resolve_narrow_path_expr(&parent, s),
+            }
+        })?;
         let origin_field = origin_ty.field("");
         let cond = union::bind_once("$u_tag", parent_expr, &origin_field, |u| {
             let tag_match = if matched_tags.len() == 1 {

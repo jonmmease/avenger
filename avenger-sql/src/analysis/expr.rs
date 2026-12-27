@@ -337,6 +337,11 @@ impl<'r> Scope<'r> {
             aggregates: false,
             windows: self.marked,
             raster_cell: false,
+            narrowings: if self.clause == super::match_recognize::MEASURES_CLAUSE {
+                None
+            } else {
+                self.narrowings
+            },
             ..self
         }
     }
@@ -3004,7 +3009,7 @@ impl Pass<'_> {
         );
     }
 
-    fn union_shared_field(
+    pub(super) fn union_shared_field(
         &mut self,
         base: Expr,
         union_ty: &Ty,
@@ -3939,6 +3944,16 @@ impl Pass<'_> {
             .as_ref()
             .map(|operand| (self.expr(operand, scope), operand.syntax().text_range()));
         let mut else_narrow = scope.narrowings.cloned().unwrap_or_default();
+        let initially_empty: std::collections::BTreeSet<super::narrow::NarrowPath> = self
+            .effective_narrowings(scope)
+            .into_iter()
+            .flat_map(|n| {
+                n.iter()
+                    .filter(|(_, entry)| entry.variants.is_empty())
+                    .map(|(p, _)| p.clone())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
         let mut origin_candidates: Vec<Ty> = Vec::new();
         let mut whens: Vec<(Option<Expr>, TextRange, Option<Expr>)> = Vec::new();
         for when in case.when_clauses() {
@@ -3962,6 +3977,20 @@ impl Pass<'_> {
                 ),
             };
             let then_narrow = super::narrow::Narrowings::intersect(&else_narrow, &t_narrow);
+            if condition.is_some()
+                && !t_narrow.is_empty()
+                && then_narrow.iter().any(|(p, n)| {
+                    n.variants.is_empty()
+                        && t_narrow.get(p).is_some()
+                        && else_narrow.get(p).is_some()
+                        && !initially_empty.contains(p)
+                })
+            {
+                self.warnings.push(super::Diagnostic::new(
+                    when.syntax().text_range(),
+                    "Unreachable WHEN branch: earlier clauses already cover all matching variants",
+                ));
+            }
             let then_scope = Scope {
                 narrowings: (!then_narrow.is_empty()).then_some(&then_narrow),
                 ..scope

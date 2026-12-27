@@ -1449,3 +1449,227 @@ async fn grouped_discriminant_narrowing_and_complement() {
         );
     }
 }
+
+#[tokio::test]
+async fn match_recognize_narrowing_and_case_unreachable_warnings() {
+    let header = "
+        CREATE TYPE Input AS
+            STRUCT<kind 'down' | 'up' | 'click', button 'left' | 'right', x FLOAT64>
+            | STRUCT<kind 'key_press', key STRING>
+            | STRUCT<kind 'reload'>;
+        CREATE TABLE inputs (seq INT64, item Input) AS (
+            FROM UNNEST([
+                STRUCT(1 AS seq, NEW Input { kind: 'down', button: 'left', x: 10.0 } AS item),
+                STRUCT(2 AS seq, NEW Input { kind: 'click', button: 'left', x: 25.0 } AS item),
+                STRUCT(3 AS seq, NEW Input { kind: 'key_press', key: 'Escape' } AS item)
+            ]) AS s
+            |> SELECT s.seq, s.item
+        );
+    ";
+    // Batch MATCH_RECOGNIZE: MEASURES inherit DEFINE narrowings for `<var>.<col>`.
+    let batch_sql = format!(
+        "{header}
+        FROM inputs
+        |> MATCH_RECOGNIZE(
+            ORDER BY seq
+            MEASURES
+                FIRST(press.item.x) AS start_x,
+                FIRST(press.item.button) AS start_btn,
+                LAST(move.item.x) AS end_x,
+                COUNTIF(abort.item.key = 'Escape') > 0 AS canceled
+            PATTERN (press move* abort)
+            DEFINE
+                press AS item.kind = 'down' AND item.button = 'left',
+                move AS item.kind = 'click',
+                abort AS item.kind = 'key_press' AND item.key = 'Escape'
+        );
+        "
+    );
+    let batches = pass::run(&batch_sql)
+        .await
+        .expect("MATCH_RECOGNIZE DEFINE -> MEASURES narrowing succeeds");
+    assert_eq!(batches[0].num_rows(), 1);
+    assert_eq!(
+        batches[0]
+            .column(0)
+            .as_primitive::<arrow::datatypes::Float64Type>()
+            .value(0),
+        10.0
+    );
+    assert_eq!(batches[0].column(1).as_string_view().value(0), "left");
+    assert_eq!(
+        batches[0]
+            .column(2)
+            .as_primitive::<arrow::datatypes::Float64Type>()
+            .value(0),
+        25.0
+    );
+    assert!(batches[0].column(3).as_boolean().value(0));
+
+    // Accessing a non-shared field on a 2-variant narrowed pattern variable emits the union error
+    // rather than falling back to "Unrecognized name: a".
+    let bad_mr = format!(
+        "{header}
+        FROM inputs
+        |> MATCH_RECOGNIZE(
+            ORDER BY seq
+            MEASURES FIRST(a.item.x) AS bad_x
+            PATTERN (a)
+            DEFINE a AS item.kind IN ('down', 'key_press')
+        );"
+    );
+    let bad_mr_errs = pass::errors(&bad_mr);
+    assert!(
+        bad_mr_errs
+            .iter()
+            .any(|(m, _)| m.contains("x") && !m.contains("Unrecognized name")),
+        "expected union field error on a.item.x, got {bad_mr_errs:?}"
+    );
+
+    // Live (ALL ROWS PER MATCH) stream MATCH_RECOGNIZE: row-local CLASSIFIER() inside aggregate
+    // narrows `item`; outer CLASSIFIER() does NOT leak into match-wide aggregates.
+    let live_sql = format!(
+        "{header}
+        CREATE STREAM raw_s (item Input);
+        CREATE STREAM live_s AS (
+            FROM raw_s
+            |> MATCH_RECOGNIZE(
+                MEASURES
+                    SUM(CASE CLASSIFIER()
+                        WHEN 'press' THEN item.x
+                        WHEN 'abort' THEN 0.0
+                    END) AS pos
+                ALL ROWS PER MATCH
+                PATTERN (press | abort)
+                DEFINE
+                    press AS item.kind = 'down' AND item.button = 'left',
+                    abort AS item.kind = 'key_press' AND item.key = 'Escape'
+            )
+        );
+        DECLARE last_pos FLOAT64;
+        SET last_pos = STREAM_REDUCE(live_s, 0.0, (_, e) -> e.pos);
+        FROM one_row |> SELECT last_pos;
+        "
+    );
+    let live_analysis = pass::analysis(&live_sql);
+    assert!(
+        live_analysis.diagnostics.is_empty(),
+        "live CLASSIFIER() narrowing failed: {:?}",
+        live_analysis.diagnostics
+    );
+
+    let leak_sql = format!(
+        "{header}
+        CREATE STREAM raw_s (item Input);
+        CREATE STREAM leak_s AS (
+            FROM raw_s
+            |> MATCH_RECOGNIZE(
+                MEASURES
+                    CASE CLASSIFIER()
+                        WHEN 'press' THEN FIRST(item.x)
+                        ELSE 0.0
+                    END AS pos
+                ALL ROWS PER MATCH
+                PATTERN (press | abort)
+                DEFINE
+                    press AS item.kind = 'down' AND item.button = 'left',
+                    abort AS item.kind = 'key_press' AND item.key = 'Escape'
+            )
+        );"
+    );
+    assert!(
+        !pass::errors(&leak_sql).is_empty(),
+        "outer CLASSIFIER() narrowing must not leak into FIRST(item.x)"
+    );
+
+    // CLASSIFIER() matching is case-sensitive: 'press' must not exclude `Press` from ELSE.
+    let case_sql = format!(
+        "{header}
+        CREATE STREAM raw_s2 (item Input);
+        CREATE STREAM case_s AS (
+            FROM raw_s2
+            |> MATCH_RECOGNIZE(
+                MEASURES
+                    SUM(CASE CLASSIFIER()
+                        WHEN 'press' THEN 0.0
+                        ELSE item.x
+                    END) AS pos
+                ALL ROWS PER MATCH
+                PATTERN (Press | Abort)
+                DEFINE
+                    Press AS item.kind = 'down',
+                    Abort AS item.kind = 'key_press'
+            )
+        );"
+    );
+    assert!(
+        !pass::errors(&case_sql).is_empty(),
+        "case-mismatched 'press' must not narrow ELSE to exclude Press"
+    );
+
+    // Closed-union CASE: unreachable WHEN emits a warning; partial CASE emits none.
+    let warn_sql = format!(
+        "{header}
+        FROM inputs
+        |> SELECT CASE item.kind
+            WHEN 'click' THEN 1
+            WHEN 'click' THEN 2
+            ELSE 0
+        END AS dup;
+        "
+    );
+    let warn_analysis = pass::analysis(&warn_sql);
+    assert!(warn_analysis.diagnostics.is_empty(), "{:?}", warn_analysis.diagnostics);
+    assert!(
+        warn_analysis
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("Unreachable WHEN")),
+        "expected unreachable WHEN warning, got {:?}",
+        warn_analysis.warnings
+    );
+
+    let partial_sql = format!(
+        "{header}
+        FROM inputs
+        |> SELECT CASE item.kind
+            WHEN 'click' THEN 1
+            WHEN 'down' THEN 2
+        END AS partial;
+        "
+    );
+    let partial_analysis = pass::analysis(&partial_sql);
+    assert!(
+        partial_analysis.diagnostics.is_empty(),
+        "{:?}",
+        partial_analysis.diagnostics
+    );
+    assert!(
+        partial_analysis.warnings.is_empty(),
+        "partial CASE should not warn: {:?}",
+        partial_analysis.warnings
+    );
+
+    // No false unreachable warning when an earlier path is exhausted and a later WHEN checks a
+    // different column (or NULL).
+    let disjoint_when = "
+        DECLARE a 'x' | 'y' DEFAULT 'x';
+        DECLARE b 'p' | 'q' DEFAULT 'p';
+        FROM one_row |> SELECT CASE
+            WHEN a = 'x' THEN 1
+            WHEN a = 'y' THEN 2
+            WHEN a IS NULL AND b = 'p' THEN 3
+            ELSE 0
+        END AS v;
+    ";
+    let dw_analysis = pass::analysis(disjoint_when);
+    assert!(dw_analysis.diagnostics.is_empty(), "{:?}", dw_analysis.diagnostics);
+    assert!(dw_analysis.warnings.is_empty(), "false warning: {:?}", dw_analysis.warnings);
+
+    // First-branch invalid literal emits zero-overlap error without misleading "earlier clauses" warning.
+    let first_bogus = pass::analysis(&format!(
+        "{header} FROM inputs |> SELECT CASE item.kind WHEN 'bogus' THEN 1 END;"
+    ));
+    assert!(!first_bogus.diagnostics.is_empty());
+    assert!(first_bogus.warnings.is_empty(), "{:?}", first_bogus.warnings);
+}

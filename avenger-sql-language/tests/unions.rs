@@ -241,3 +241,58 @@ fn new_constructor_completions_support_struct_unions_and_mark_auto_filled_litera
         fields[1]
     );
 }
+
+#[test]
+fn comparison_enum_completions_and_pipe_where_dot_completion() {
+    let header = "
+        CREATE TYPE Input AS
+            STRUCT<kind 'down' | 'up' | 'click', button 'left' | 'right', x FLOAT64>
+            | STRUCT<kind 'key_press', key STRING>
+            | STRUCT<kind 'reload'>;
+        DECLARE item Input;
+    ";
+    let all = vec!["'click'", "'down'", "'key_press'", "'reload'", "'up'"];
+    for query in [
+        "FROM one_row |> WHERE item.kind = '$0'",
+        "FROM one_row |> WHERE item.kind = $0",
+        "FROM one_row |> WHERE item.kind IN ('$0')",
+        "FROM one_row |> WHERE item.kind IN ('click', $0)",
+        "FROM one_row |> SELECT CASE item.kind WHEN '$0' THEN 1 END",
+        "FROM one_row |> SELECT CASE item.kind WHEN $0",
+    ] {
+        let c = complete(&format!("{header} {query}"));
+        assert_eq!(labels(&c, CompletionKind::EnumValue), all, "{query}");
+    }
+
+    // After `|> WHERE item.kind IN ('down', 'click')`, only the narrowed literals are offered.
+    let c = complete(&format!(
+        "{header} FROM one_row |> WHERE item.kind IN ('down', 'click') |> WHERE item.kind = '$0'"
+    ));
+    assert_eq!(
+        labels(&c, CompletionKind::EnumValue),
+        vec!["'click'", "'down'"]
+    );
+
+    // After `|> WHERE item.kind = 'key_press'`, dot completion offers only `key` and `kind`.
+    let c = complete(&format!(
+        "{header} FROM one_row |> WHERE item.kind = 'key_press' |> SELECT item.$0"
+    ));
+    let mut fields = labels(&c, CompletionKind::Field);
+    fields.sort();
+    assert_eq!(fields, vec!["key", "kind"]);
+
+    // Standard non-grouped tagged union offers discriminant completions even on partial/empty literals.
+    let simple = "
+        CREATE TYPE Shape AS STRUCT<kind 'circle', r FLOAT64> | STRUCT<kind 'rect', w FLOAT64>;
+        DECLARE s Shape;
+    ";
+    for query in [
+        "FROM one_row |> WHERE s.kind = '$0'",
+        "FROM one_row |> WHERE s.kind = 'cir$0'",
+        "FROM one_row |> WHERE s.kind != '$0'",
+        "FROM one_row |> WHERE s.kind <> $0",
+    ] {
+        let c = complete(&format!("{simple} {query}"));
+        assert_eq!(labels(&c, CompletionKind::EnumValue), vec!["'circle'", "'rect'"], "{query}");
+    }
+}

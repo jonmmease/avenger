@@ -789,6 +789,7 @@ impl Document {
                     type_test_items(self, before, &mut items);
                 }
                 self.argument_values(&root, start, place, before, calls, &mut items);
+                self.comparison_enum_values_after(before, &mut items);
             }
             if let Some(scope) = scope.filter(|_| place.is_none_or(Place::takes_columns)) {
                 let expected = place.and_then(|place| place.expected.as_ref());
@@ -2286,8 +2287,14 @@ impl Document {
     }
 
     /// In the string literal `string`, an argument of a call of a temporary function or of the
-    /// library, the values of the set that its parameter takes.
+    /// library, or a comparison operand against a string-enum or tagged-union discriminant, the
+    /// values of the set that its parameter or peer expression takes.
     fn enum_values(&self, string: &SyntaxToken, items: &mut Items) {
+        if let Some(peer) = comparison_peer_for_node(&string.parent().unwrap_or_else(|| self.root())) {
+            if self.push_expr_enum_values(&peer, items) {
+                return;
+            }
+        }
         let Some(argument) = string
             .parent_ancestors()
             .find(|node| matches!(node.kind(), SyntaxKind::ARG | SyntaxKind::NAMED_ARG))
@@ -2323,6 +2330,94 @@ impl Document {
         if let Some(param) = param {
             push_values(function, &param, items);
         }
+    }
+
+    /// Push string-literal enum completions when `before` starts a comparison RHS, `IN` element,
+    /// or simple `CASE ... WHEN` branch over a string-enum or discriminant expression.
+    fn comparison_enum_values_after(&self, before: &SyntaxToken, items: &mut Items) {
+        let peer = match before.kind() {
+            SyntaxKind::EQ | SyntaxKind::NEQ | SyntaxKind::GT => before
+                .parent()
+                .and_then(ast::BinExpr::cast)
+                .filter(|bin| {
+                    matches!(
+                        bin.operator(),
+                        Some(ast::BinaryOp::Eq | ast::BinaryOp::NotEq)
+                    )
+                })
+                .and_then(|bin| bin.lhs()),
+            SyntaxKind::FROM_KW => before
+                .parent()
+                .and_then(ast::IsDistinctExpr::cast)
+                .and_then(|is| is.lhs()),
+            SyntaxKind::L_PAREN | SyntaxKind::COMMA => before
+                .parent()
+                .and_then(ast::InList::cast)
+                .and_then(|list| list.syntax().parent())
+                .and_then(ast::InExpr::cast)
+                .and_then(|in_expr| in_expr.expr()),
+            SyntaxKind::WHEN_KW => before
+                .parent()
+                .and_then(ast::WhenClause::cast)
+                .and_then(|when| when.syntax().parent())
+                .and_then(ast::CaseExpr::cast)
+                .and_then(|case| case.operand()),
+            _ => None,
+        };
+        if let Some(peer) = peer {
+            self.push_expr_enum_values(&peer, items);
+        }
+    }
+
+    fn expr_string_enum(&self, expr: &ast::Expr) -> Option<Vec<String>> {
+        let mut current = expr.clone();
+        while let ast::Expr::ParenExpr(p) = current {
+            current = p.expr()?;
+        }
+        let model = self.model();
+        let name_ref = match &current {
+            ast::Expr::PathExpr(p) => p.path()?.name_refs().last(),
+            ast::Expr::FieldExpr(f) => f.name_ref(),
+            _ => return None,
+        }?;
+        let field = model
+            .name_at(name_ref.range().start())
+            .and_then(|usage| match &usage.definition {
+                Definition::Column(col) => col.ty.as_ref(),
+                Definition::Variable { ty, .. }
+                | Definition::Field { ty, .. }
+                | Definition::Constant { ty, .. } => ty.as_ref(),
+                _ => None,
+            });
+        if let Some(ty) = field.and_then(Ty::of_field) {
+            if let Some(values) = string_enum_values(&ty) {
+                return Some(values);
+            }
+        }
+        if let ast::Expr::FieldExpr(f) = &current {
+            let base = f.expr()?;
+            let field_name = name_ref.text()?;
+            let base_field = model.field_base_at(base.syntax().text_range().end())?;
+            let base_ty = Ty::of_field(base_field)?;
+            let fields = match &base_ty {
+                Ty::Struct(fs) => Some(fs.clone()),
+                Ty::Union(_) => base_ty.shared_fields(),
+                _ => None,
+            }?;
+            let (_, f_ty) = fields
+                .into_iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case(&field_name))?;
+            return string_enum_values(&f_ty);
+        }
+        None
+    }
+
+    fn push_expr_enum_values(&self, expr: &ast::Expr, items: &mut Items) -> bool {
+        let Some(values) = self.expr_string_enum(expr) else {
+            return false;
+        };
+        push_enum_items(values, "a valid value".into(), None, items);
+        true
     }
 
     /// The parameters of a temporary function called by `call` at `at`, skipping the table
@@ -2416,18 +2511,7 @@ impl Document {
         };
         let name = (parameter.name().and_then(|name| name.text())).unwrap_or_default();
         let documentation = parameter.options().as_ref().and_then(options_description);
-        for value in values {
-            let literal = format!("'{}'", escape_string(&value, '\''));
-            items.push(CompletionItem {
-                filter: None,
-                sort: sort(rank::ARGUMENT, &value),
-                insert: literal.clone(),
-                label: literal,
-                kind: CompletionKind::EnumValue,
-                detail: Some(format!("a value of `{name}`")),
-                documentation: documentation.clone(),
-            });
-        }
+        push_enum_items(values, format!("a value of `{name}`"), documentation, items);
     }
 
     /// The argument list that holds `before` directly, not in a subquery, a window, or an array of
@@ -2824,6 +2908,87 @@ fn push_option_values(option: &FileOption, in_string: bool, items: &mut Items) {
                 rank::KEYWORD,
             );
         }
+    }
+}
+
+/// Find the peer expression being compared against `node` inside `=`, `!=`, `<>`,
+/// `IS [NOT] DISTINCT FROM`, `IN (...)`, or simple `CASE <operand> WHEN ...`.
+fn comparison_peer_for_node(node: &SyntaxNode) -> Option<ast::Expr> {
+    let mut cur = node.clone();
+    loop {
+        let parent = cur.parent()?;
+        match parent.kind() {
+            SyntaxKind::BIN_EXPR => {
+                let bin = ast::BinExpr::cast(parent)?;
+                if matches!(
+                    bin.operator(),
+                    Some(ast::BinaryOp::Eq | ast::BinaryOp::NotEq)
+                ) {
+                    let lhs = bin.lhs()?;
+                    let rhs = bin.rhs()?;
+                    if rhs.syntax().text_range().contains_range(node.text_range()) {
+                        return Some(lhs);
+                    }
+                    if lhs.syntax().text_range().contains_range(node.text_range()) {
+                        return Some(rhs);
+                    }
+                }
+                return None;
+            }
+            SyntaxKind::IS_DISTINCT_EXPR => {
+                let is = ast::IsDistinctExpr::cast(parent)?;
+                let lhs = is.lhs()?;
+                let rhs = is.rhs()?;
+                if rhs.syntax().text_range().contains_range(node.text_range()) {
+                    return Some(lhs);
+                }
+                if lhs.syntax().text_range().contains_range(node.text_range()) {
+                    return Some(rhs);
+                }
+                return None;
+            }
+            SyntaxKind::IN_EXPR => {
+                let in_expr = ast::InExpr::cast(parent)?;
+                let set = in_expr.in_set()?;
+                if !set.syntax().text_range().contains_range(node.text_range()) {
+                    return None;
+                }
+                return in_expr.expr();
+            }
+            SyntaxKind::WHEN_CLAUSE => {
+                let when = ast::WhenClause::cast(parent)?;
+                let cond = when.condition()?;
+                if !cond.syntax().text_range().contains_range(node.text_range()) {
+                    return None;
+                }
+                let case = ast::CaseExpr::cast(when.syntax().parent()?)?;
+                return case.operand();
+            }
+            SyntaxKind::PAREN_EXPR | SyntaxKind::LITERAL | SyntaxKind::IN_LIST => {
+                cur = parent;
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn push_enum_items(
+    values: Vec<String>,
+    detail: String,
+    documentation: Option<String>,
+    items: &mut Items,
+) {
+    for value in values {
+        let literal = avenger_sql::types::format_string_literal(&value);
+        items.push(CompletionItem {
+            filter: None,
+            sort: sort(rank::ARGUMENT, &value),
+            insert: literal.clone(),
+            label: literal,
+            kind: CompletionKind::EnumValue,
+            detail: Some(detail.clone()),
+            documentation: documentation.clone(),
+        });
     }
 }
 
