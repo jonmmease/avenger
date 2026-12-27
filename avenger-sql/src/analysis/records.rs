@@ -60,7 +60,7 @@ pub(crate) struct Record {
     /// Whether a mark's channel took the options.
     taken: bool,
     /// Whether the argument is `NULL`, which leaves unset each mark channel that shows it.
-    null: bool,
+    pub(super) null: bool,
     /// The errors of the options that a mark's channel does not take, with their helps, which
     /// the call reports at the argument after its body.
     misfits: Vec<(String, String)>,

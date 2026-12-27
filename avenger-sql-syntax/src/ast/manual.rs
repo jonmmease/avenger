@@ -350,16 +350,59 @@ impl CreateStmt for CreateExternalTableStmt {}
 impl CreateStmt for CreateViewStmt {}
 impl CreateStmt for CreateSchemaStmt {}
 
-impl CreateComponentStmt {
-    /// Whether this statement defines a tool (`CREATE ... TOOL`) rather than a component
-    /// (`CREATE ... COMPONENT`).
-    pub fn is_tool(&self) -> bool {
-        self.tool_kw().is_some()
+/// The kind of stateful view that a [`CreateComponentStmt`] creates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ComponentKind {
+    Component,
+    Tool,
+    Mark,
+}
+
+impl ComponentKind {
+    pub fn noun(self) -> &'static str {
+        match self {
+            ComponentKind::Component => "component",
+            ComponentKind::Tool => "tool",
+            ComponentKind::Mark => "mark",
+        }
     }
 
-    /// The `COMPONENT` or `TOOL` keyword token of the statement.
+    pub fn title(self) -> &'static str {
+        match self {
+            ComponentKind::Component => "Component",
+            ComponentKind::Tool => "Tool",
+            ComponentKind::Mark => "Mark",
+        }
+    }
+}
+
+impl CreateComponentStmt {
+    /// Whether this statement defines a component, tool, or mark.
+    pub fn kind(&self) -> ComponentKind {
+        if self.tool_kw().is_some() {
+            ComponentKind::Tool
+        } else if self.mark_kw().is_some() {
+            ComponentKind::Mark
+        } else {
+            ComponentKind::Component
+        }
+    }
+
+    /// Whether this statement defines a tool (`CREATE ... TOOL`).
+    pub fn is_tool(&self) -> bool {
+        self.kind() == ComponentKind::Tool
+    }
+
+    /// Whether this statement defines a mark (`CREATE ... MARK`).
+    pub fn is_mark(&self) -> bool {
+        self.kind() == ComponentKind::Mark
+    }
+
+    /// The `COMPONENT`, `TOOL`, or `MARK` keyword token of the statement.
     pub fn kind_kw(&self) -> Option<SyntaxToken> {
-        self.component_kw().or_else(|| self.tool_kw())
+        self.component_kw()
+            .or_else(|| self.tool_kw())
+            .or_else(|| self.mark_kw())
     }
 }
 

@@ -171,10 +171,18 @@ impl Document {
             Definition::Module { .. } => "A module has no rename",
             Definition::Field { .. } => "A field of a struct has no rename",
             Definition::Function { .. } => "A function of the library or of a module has no rename",
-            Definition::Component { is_tool: true, .. } => "A tool of a module renames in its module",
-            Definition::Component { is_tool: false, .. } => {
-                "A component of a module renames in its module"
-            }
+            Definition::Component {
+                kind: avenger_sql_syntax::ast::ComponentKind::Tool,
+                ..
+            } => "A tool of a module renames in its module",
+            Definition::Component {
+                kind: avenger_sql_syntax::ast::ComponentKind::Mark,
+                ..
+            } => "A mark of a module renames in its module",
+            Definition::Component {
+                kind: avenger_sql_syntax::ast::ComponentKind::Component,
+                ..
+            } => "A component of a module renames in its module",
             _ => "The name has no definition in the script",
         }
         .to_string())

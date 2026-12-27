@@ -22,6 +22,7 @@ pub mod proto {
     pub enum ScopeKind {
         Component,
         Tool,
+        Mark,
     }
 
     /// The encoded `FileDescriptorSet` of the format's `.proto` files, with their comments, behind
