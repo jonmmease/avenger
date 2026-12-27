@@ -512,6 +512,7 @@ impl Lowering<'_> {
             guides: self.guides,
             geo_plots: self.geo_plots,
             floors: &held_strips(&ids.slabs, &ids.strips, &ids.contents, self.floors),
+            colorbars: &held_colorbars(&ids.slabs, &ids.strips, &ids.contents, self.floors),
             raised: false,
         };
         let natural = control

@@ -322,7 +322,7 @@ impl Document {
             }
             Definition::Component {
                 name: component_name,
-                is_tool,
+                kind,
                 definition,
                 description,
                 ..
@@ -343,7 +343,7 @@ impl Document {
                     .unwrap_or_else(|| component_name.clone());
                 let mut markdown = format!("```googlesql\n{header}\n```");
                 describe(&mut markdown, description.as_deref());
-                let kind = if *is_tool { "tool" } else { "component" };
+                let kind = kind.noun();
                 let where_from = if definition.is_some() {
                     "the script"
                 } else {

@@ -11,7 +11,7 @@ use std::{collections::HashSet, num::NonZeroUsize, sync::Arc};
 
 use avenger_common::value::ScalarOrArray;
 
-pub use colorbar::{Colorbar, ColorbarConfig, ColorbarOutput};
+pub use colorbar::{Colorbar, ColorbarConfig, ColorbarFloor, ColorbarOutput};
 pub use line::LineSwatches;
 pub use prepared::Legend;
 pub use symbol::SymbolSwatches;

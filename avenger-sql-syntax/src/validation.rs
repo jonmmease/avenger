@@ -62,11 +62,17 @@ const COMPONENT_FORMS: &str =
 const TOOL_FORMS: &str =
     "`CREATE TOOL` keeps a tool in a chart script or a cell, and a module shares tools with `CREATE PUBLIC TOOL`";
 
-/// The help of a statement that a component's or a tool's body does not hold, also in the parser.
-pub(crate) fn body_holds(tool: bool) -> &'static str {
-    match tool {
-        true => "a tool's body holds DECLARE, SET, INSERT INTO, CREATE STREAM, CREATE TABLE, CREATE VIEW and CREATE FUNCTION statements, ending with one query, its view",
-        false => "a component's body holds DECLARE, SET, INSERT INTO, CREATE STREAM, CREATE TABLE, CREATE VIEW and CREATE FUNCTION statements, ending with one query, its view",
+/// The forms of a mark by the file that defines it.
+const MARK_FORMS: &str =
+    "`CREATE MARK` keeps a mark in a chart script or a cell, and a module shares marks with `CREATE PUBLIC MARK`";
+
+/// The help of a statement that a component's, tool's, or mark's body does not hold, also in the
+/// parser.
+pub(crate) fn body_holds(kind: ast::ComponentKind) -> &'static str {
+    match kind {
+        ast::ComponentKind::Tool => "a tool's body holds DECLARE, SET, INSERT INTO, CREATE STREAM, CREATE TABLE, CREATE VIEW and CREATE FUNCTION statements, ending with one query, its view",
+        ast::ComponentKind::Mark => "a mark's body holds DECLARE, SET, INSERT INTO, CREATE STREAM, CREATE TABLE, CREATE VIEW and CREATE FUNCTION statements, ending with one query, its view",
+        ast::ComponentKind::Component => "a component's body holds DECLARE, SET, INSERT INTO, CREATE STREAM, CREATE TABLE, CREATE VIEW and CREATE FUNCTION statements, ending with one query, its view",
     }
 }
 
@@ -628,11 +634,14 @@ impl Validator {
     /// in their order: `DECLARE` statements, then `SET`, `CREATE TABLE` and `CREATE TEMP
     /// FUNCTION` statements, then one query, its view.
     fn create_component(&mut self, statement: ast::CreateComponentStmt) {
-        let tool = statement.is_tool();
-        let holds = body_holds(tool);
-        let (kw, noun, _plural, _forms) = match tool {
-            true => (TOOL_KW, "tool", "tools", TOOL_FORMS),
-            false => (COMPONENT_KW, "component", "components", COMPONENT_FORMS),
+        let kind = statement.kind();
+        let holds = body_holds(kind);
+        let (kw, noun, _plural, _forms) = match kind {
+            ast::ComponentKind::Tool => (TOOL_KW, "tool", "tools", TOOL_FORMS),
+            ast::ComponentKind::Mark => (MARK_KW, "mark", "marks", MARK_FORMS),
+            ast::ComponentKind::Component => {
+                (COMPONENT_KW, "component", "components", COMPONENT_FORMS)
+            }
         };
         self.create(&statement, &[kw]);
         let Some(body) = statement.component_body() else {
@@ -809,8 +818,8 @@ impl Validator {
         }
         let Some(function) = ast::CreateFunctionStmt::cast(owner.clone()) else {
             let noun = match ast::CreateComponentStmt::cast(owner) {
-                Some(component) if component.is_tool() => "Tool",
-                _ => "Component",
+                Some(component) => component.kind().title(),
+                None => "Component",
             };
             self.component_parameter(&parameter);
             self.parameter_defaults(&parameter, noun);

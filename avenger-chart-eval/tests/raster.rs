@@ -669,3 +669,125 @@ fn faceted_rasters_share_colorbar_and_categorical_legend() {
     );
     assert_eq!(colorbar_groups(&eval).len(), 1);
 }
+
+#[test]
+fn pan_zoom_reuses_cached_raster_arc_and_updates_bounds() {
+    let image_arc_and_rect =
+        |eval: &avenger_chart_eval::EvaluatedChart| -> (Arc<avenger_image::RgbaImage>, [f32; 4]) {
+            let imgs = find_images(&eval.scene);
+            assert_eq!(imgs.len(), 1);
+            let SceneImageSource::Inline(rgba) = imgs[0].image.as_vec(1, None)[0].clone() else {
+                panic!("expected inline RGBA image");
+            };
+            let rect = [
+                imgs[0].x.as_vec(1, None)[0],
+                imgs[0].y.as_vec(1, None)[0],
+                imgs[0].width.as_vec(1, None)[0],
+                imgs[0].height.as_vec(1, None)[0],
+            ];
+            (rgba, rect)
+        };
+
+    // Continuous symlog raster: pan/zoom must reuse exact Arc<RgbaImage> and move screen bounds.
+    let r = raster_2d(
+        vec![Some(4)],
+        vec![Some(2)],
+        list_f64(&[&[0.0, 4.0]]),
+        list_f64(&[&[0.0, 2.0]]),
+        list_f64(&[&[0.0, 1.0, 5.0, 20.0, 2.0, 0.0, 10.0, 50.0]]),
+        "linear",
+    );
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![Field::new(
+            "r",
+            r.data_type().clone(),
+            true,
+        )])),
+        vec![r],
+    )
+    .unwrap();
+    let layer = CartesianLayer::raster(
+        batch,
+        RasterMark::builder()
+            .raster("r")
+            .zero_transparent(true)
+            .fill(Encoding::scaled_field("r").scale(
+                Scale::symlog(SymlogScale::default()).values(vec!["#000000", "#00ff00", "#ff0000"]),
+            )),
+    );
+    let chart = Chart::builder(Plot::cartesian([layer])).build().unwrap();
+    let mut eval = ChartEvaluator::new(chart, cascade(), engine(), Registry::new()).unwrap();
+    let host = HostInputs::sized(400.0, 300.0);
+    let first = eval.evaluate(&host).unwrap();
+    let (img1, rect1) = image_arc_and_rect(&first);
+
+    {
+        let x_view = eval.scale_view_mut(0, Channel::X).expect("x view");
+        *x_view = x_view.clone().pan(25.0).unwrap().zoom(1.0, 2.0).unwrap();
+    }
+    {
+        let y_view = eval.scale_view_mut(0, Channel::Y).expect("y view");
+        *y_view = y_view.clone().pan(-15.0).unwrap();
+    }
+    let second = eval.evaluate(&host).unwrap();
+    let (img2, rect2) = image_arc_and_rect(&second);
+    assert!(
+        Arc::ptr_eq(&img1, &img2),
+        "pan/zoom must reuse cached Arc<RgbaImage>"
+    );
+    assert_ne!(rect1, rect2, "pan/zoom must update raster screen rect");
+
+    // Clearing/updating selections invalidates the cache and preserves identical pixels.
+    eval.set_selections(Default::default());
+    let third = eval.evaluate(&host).unwrap();
+    let (img3, rect3) = image_arc_and_rect(&third);
+    assert_eq!(rect3, rect2);
+    assert_eq!(img3.data, img1.data);
+
+    // Categorical Oklab raster: pan/zoom must also reuse exact Arc<RgbaImage> and move bounds.
+    let rc = raster_2d(
+        vec![Some(3), Some(3)],
+        vec![Some(1), Some(1)],
+        list_f64(&[&[0.0, 3.0], &[0.0, 3.0]]),
+        list_f64(&[&[0.0, 1.0], &[0.0, 1.0]]),
+        list_f64(&[&[1.0, 2.0, 0.0], &[1.0, 2.0, 0.0]]),
+        "linear",
+    );
+    let cat: ArrayRef = Arc::new(StringArray::from(vec!["a", "b"]));
+    let cat_batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("r", rc.data_type().clone(), true),
+            Field::new("cat", DataType::Utf8, true),
+        ])),
+        vec![rc, cat],
+    )
+    .unwrap();
+    let cat_layer = CartesianLayer::raster(
+        cat_batch,
+        RasterMark::builder().raster("r").fill(
+            Encoding::scaled_field("cat")
+                .scale(Scale::builder().values(vec!["#ff0000", "#0000ff"])),
+        ),
+    );
+    let cat_chart = Chart::builder(Plot::cartesian([cat_layer]))
+        .build()
+        .unwrap();
+    let mut cat_eval =
+        ChartEvaluator::new(cat_chart, cascade(), engine(), Registry::new()).unwrap();
+    let cat_first = cat_eval.evaluate(&host).unwrap();
+    let (cat1, cat_rect1) = image_arc_and_rect(&cat_first);
+    {
+        let x_view = cat_eval.scale_view_mut(0, Channel::X).expect("x view");
+        *x_view = x_view.clone().pan(20.0).unwrap();
+    }
+    let cat_second = cat_eval.evaluate(&host).unwrap();
+    let (cat2, cat_rect2) = image_arc_and_rect(&cat_second);
+    assert!(
+        Arc::ptr_eq(&cat1, &cat2),
+        "categorical pan/zoom must reuse cached Arc<RgbaImage>"
+    );
+    assert_ne!(
+        cat_rect1, cat_rect2,
+        "categorical pan/zoom must update raster screen rect"
+    );
+}

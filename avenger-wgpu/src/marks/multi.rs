@@ -60,6 +60,7 @@ pub const GRADIENT_TEXTURE_CODE: f32 = -1.0;
 pub const IMAGE_TEXTURE_CODE: f32 = -2.0;
 pub const TEXT_TEXTURE_CODE: f32 = -3.0;
 pub const TEXT_TEXTURE_NEAREST_CODE: f32 = -4.0;
+pub const IMAGE_TEXTURE_CRISP_CODE: f32 = -5.0;
 
 const NORMALIZED_SYMBOL_STROKE_WIDTH: f32 = 0.1;
 const STENCIL_ATTACHMENT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Stencil8;
@@ -495,13 +496,18 @@ impl MultiMarkRenderer {
                 .map(|image| self.texture_arrays.assign(image))
                 .transpose()?;
             let layer = slot.map_or(0.0, |slot| slot.layer as f32);
+            let image_code = if mark.smooth {
+                IMAGE_TEXTURE_CODE
+            } else {
+                IMAGE_TEXTURE_CRISP_CODE
+            };
             let verts = instance
                 .positions
                 .iter()
                 .zip(&instance.uvs)
                 .map(|(position, uv)| MultiVertex {
                     color: [
-                        IMAGE_TEXTURE_CODE,
+                        image_code,
                         uv[0].clamp(0.0, 1.0),
                         uv[1].clamp(0.0, 1.0),
                         layer,
@@ -528,7 +534,7 @@ impl MultiMarkRenderer {
                     clip: clip.maybe_clip(mark.clip),
                     clip_indices_range: clip_indices_range.clone(),
                     image_layer: Some(slot.map_or(ImageLayer::Waiting, ImageLayer::Assigned)),
-                    image_smooth: mark.smooth,
+                    image_smooth: true,
                     gradient_atlas_index: None,
                     text_atlas_index: None,
                 });
@@ -554,7 +560,7 @@ impl MultiMarkRenderer {
                         clip: clip.maybe_clip(mark.clip),
                         clip_indices_range: clip_indices_range.clone(),
                         image_layer: Some(ImageLayer::Assigned(slot)),
-                        image_smooth: mark.smooth,
+                        image_smooth: true,
                         gradient_atlas_index: None,
                         text_atlas_index: None,
                     });
@@ -594,8 +600,13 @@ impl MultiMarkRenderer {
             let [left, top, right, bottom] = [bbox.min.x, bbox.min.y, bbox.max.x, bbox.max.y];
             let top_left = [top, left];
             let bottom_right = [bottom, right];
+            let image_code = if mark.smooth {
+                IMAGE_TEXTURE_CODE
+            } else {
+                IMAGE_TEXTURE_CRISP_CODE
+            };
             let vertex = |position: [f32; 2], u: f32, v: f32| MultiVertex {
-                color: [IMAGE_TEXTURE_CODE, u, v, layer],
+                color: [image_code, u, v, layer],
                 position,
                 top_left,
                 bottom_right,
@@ -631,7 +642,7 @@ impl MultiMarkRenderer {
                         clip: clip.maybe_clip(mark.clip),
                         clip_indices_range: clip_indices_range.clone().flatten(),
                         image_layer: Some(ImageLayer::Assigned(slot)),
-                        image_smooth: mark.smooth,
+                        image_smooth: true,
                         gradient_atlas_index: None,
                         text_atlas_index: None,
                     });

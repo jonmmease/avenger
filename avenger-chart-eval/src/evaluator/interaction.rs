@@ -207,6 +207,9 @@ impl InteractionScene {
         order: usize,
         drawn: &[Drawn],
     ) -> Result<()> {
+        if rows.mark.mark_type() == avenger_chart::layer::MarkType::Raster {
+            return Ok(());
+        }
         let channels = Arc::new(PaintChannels::new(rows)?);
         // A hidden stroke has zero geometric width. Only the painted scene
         // needs its CSS width when an interaction reveals it.

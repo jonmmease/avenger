@@ -341,18 +341,17 @@ pub enum Definition {
         /// The module that defines it, for a function of an imported module.
         item: Option<ModuleItem>,
     },
-    /// A component or a tool of the script or of a module, whose call shows an instance of it.
+    /// A component, tool, or mark of the script or of a module, whose call shows an instance of it.
     Component {
         name: String,
-        /// Whether this definition is a tool (`CREATE ... TOOL`) rather than a component
-        /// (`CREATE ... COMPONENT`).
-        is_tool: bool,
-        /// The range of the name that the `CREATE COMPONENT` or `CREATE TOOL` of the
-        /// script writes. One of a module has none in the script's text.
+        /// Whether this definition is a component, tool, or mark.
+        kind: avenger_sql_syntax::ast::ComponentKind,
+        /// The range of the name that the `CREATE COMPONENT`, `CREATE TOOL`, or `CREATE MARK`
+        /// of the script writes. One of a module has none in the script's text.
         definition: Option<TextRange>,
         /// The `description` of the `OPTIONS` of its `CREATE`.
         description: Option<String>,
-        /// The module that defines it, for a component or tool of an imported module.
+        /// The module that defines it, for a component, tool, or mark of an imported module.
         item: Option<ModuleItem>,
     },
 }

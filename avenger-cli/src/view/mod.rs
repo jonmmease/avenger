@@ -700,8 +700,12 @@ impl Drop for Window {
 /// its files, sending each outcome to the window and waking it, until the window closes.
 fn follow(chart: String, sink: Sink) {
     let send = |message: Message| sink.send(message);
-    // A loaded project's futures are not `Send`, so they run on this thread.
-    let Ok(runtime) = tokio::runtime::Builder::new_current_thread().build() else {
+    // `block_on` keeps the non-`Send` session futures on this thread while spawned DataFusion and
+    // query-graph partition tasks run in parallel across worker threads.
+    let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    else {
         send(Message::Opened(Err(
             "the session's runtime does not start".into()
         )));

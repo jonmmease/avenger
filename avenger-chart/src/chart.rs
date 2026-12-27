@@ -306,7 +306,7 @@ impl Chart {
         )
     }
 
-    /// Apply one component or tool occurrence to the view and its layers.
+    /// Apply one component, tool, or mark occurrence to the view and its layers.
     pub fn with_instance_scope(mut self, kind: proto::ScopeKind, scope: &proto::Scope) -> Self {
         if kind == proto::ScopeKind::Component {
             let mut child = self.message.root.take().expect("valid root");

@@ -242,6 +242,7 @@ node_kinds! { syntax_kinds! {
         LANGUAGE_KW = "LANGUAGE",
         LAST_KW = "LAST",
         LOAD_KW = "LOAD",
+        MARK_KW = "MARK",
         MATCH_KW = "MATCH",
         MAX_KW = "MAX",
         STREAM_KW = "STREAM",
