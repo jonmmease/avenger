@@ -296,3 +296,79 @@ fn comparison_enum_completions_and_pipe_where_dot_completion() {
         assert_eq!(labels(&c, CompletionKind::EnumValue), vec!["'circle'", "'rect'"], "{query}");
     }
 }
+
+#[test]
+fn match_pattern_completions_and_binding_hover() {
+    let header = "
+        CREATE TYPE Click AS STRUCT<kind 'click', x INT64, y INT64>;
+        CREATE TYPE Key AS STRUCT<kind 'key', code STRING>;
+        CREATE TYPE Input AS Click | Key;
+        DECLARE item Input;
+    ";
+
+    // Field completions inside `{ $0 }` offer all fields across union variants.
+    let c = complete(&format!(
+        "{header} FROM one_row |> SELECT MATCH item WHEN {{ $0 }} THEN 1 ELSE 0 END"
+    ));
+    let mut fields = labels(&c, CompletionKind::Field);
+    fields.sort();
+    assert_eq!(fields, vec!["code", "kind", "x", "y"]);
+
+    // Top-level string-enum MATCH arm offers enum values.
+    let c = complete(
+        "CREATE TYPE Align AS 'left' | 'right';
+         DECLARE align Align;
+         FROM one_row |> SELECT MATCH align WHEN '$0' THEN 1 END",
+    );
+    assert_eq!(labels(&c, CompletionKind::EnumValue), vec!["'left'", "'right'"]);
+
+    // Narrowed by literal discriminant: `{ kind: 'click', $0 }` offers only `x` and `y`.
+    let c = complete(&format!(
+        "{header} FROM one_row |> SELECT MATCH item WHEN {{ kind: 'click', $0 }} THEN 1 ELSE 0 END"
+    ));
+    let mut fields = labels(&c, CompletionKind::Field);
+    fields.sort();
+    assert_eq!(fields, vec!["x", "y"]);
+
+    // Field completions inside named-type pattern `Click { $0 }` narrow to `Click`.
+    let c = complete(&format!(
+        "{header} FROM one_row |> SELECT MATCH item WHEN Click {{ $0 }} THEN 1 ELSE 0 END"
+    ));
+    let mut fields = labels(&c, CompletionKind::Field);
+    fields.sort();
+    assert_eq!(fields, vec!["kind", "x", "y"]);
+
+    // Value completions after `kind:` (bare and quoted).
+    for q in [
+        "FROM one_row |> SELECT MATCH item WHEN { kind: $0 } THEN 1 ELSE 0 END",
+        "FROM one_row |> SELECT MATCH item WHEN { kind: '$0' } THEN 1 ELSE 0 END",
+    ] {
+        let c = complete(&format!("{header} {q}"));
+        assert_eq!(labels(&c, CompletionKind::EnumValue), vec!["'click'", "'key'"], "{q}");
+    }
+
+    // Hover on destructured binding `x` and `AS` alias `ev` resolves their exact types.
+    let sql = format!(
+        "{header} FROM one_row |> SELECT MATCH item WHEN Click {{ x, ... }} AS ev THEN x ELSE 0 END, MATCH item WHEN Click {{ x, ... }} AS ev THEN ev.x ELSE 0 END"
+    );
+    let doc = document(&sql);
+    let h_x = doc
+        .hover(avenger_sql_syntax::Offset::from(
+            (sql.find("THEN x").unwrap() + 5) as u32,
+        ))
+        .map(|h| h.markdown);
+    assert!(
+        h_x.as_ref().is_some_and(|h| h.contains("INT64")),
+        "unexpected hover for x: {h_x:?}"
+    );
+    let h_ev = doc
+        .hover(avenger_sql_syntax::Offset::from(
+            (sql.find("THEN ev.x").unwrap() + 5) as u32,
+        ))
+        .map(|h| h.markdown);
+    assert!(
+        h_ev.as_ref()
+            .is_some_and(|h| h.contains("click") || h.contains("STRUCT")),
+        "unexpected hover for ev: {h_ev:?}"
+    );
+}

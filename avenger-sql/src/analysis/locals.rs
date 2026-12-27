@@ -131,6 +131,32 @@ pub(super) struct Local {
 }
 
 impl Pass<'_> {
+    pub(super) fn push_match_local(
+        &mut self,
+        name: String,
+        at: TextRange,
+        expr: Expr,
+        field: Field,
+        frame: usize,
+    ) {
+        let column = model::Column {
+            name,
+            qualifiers: vec![],
+            definition: Some(at),
+            ty: Some(field),
+            description: None,
+        };
+        self.use_name(at, Definition::Column(column.clone()));
+        self.locals.push(Local {
+            column,
+            id: format!("$match_{}_{}", usize::from(at.start()), self.locals.len()),
+            kind: Binding::Parameter(expr),
+            frame,
+            bodies: self.bodies,
+            depth: self.outers.len(),
+        });
+    }
+
     pub(super) fn unexpected_lambda(&mut self, arg: &ast::LambdaArg) {
         let at = arg
             .thin_arrow()
@@ -981,7 +1007,7 @@ impl Pass<'_> {
                 t,
             )
         };
-        let state_field = FieldRef::new(Field::new("state", state.arrow(), true));
+        let state_field = FieldRef::new(state.field("state"));
         let element = if seed.is_some() {
             child
         } else {

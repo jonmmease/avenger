@@ -81,7 +81,7 @@ fn coerce_variant(expr: Expr, from_ty: &Ty, to_ty: &Ty) -> Expr {
 }
 
 /// Whether `expr` is cheap and side-effect-free to reference more than once.
-fn is_simple(expr: &Expr) -> bool {
+pub(crate) fn is_simple(expr: &Expr) -> bool {
     matches!(
         expr,
         Expr::Column(_) | Expr::Placeholder(_) | Expr::Literal(..) | Expr::LambdaVariable(_)

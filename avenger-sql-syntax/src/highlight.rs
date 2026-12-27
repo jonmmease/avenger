@@ -225,7 +225,13 @@ fn name_role(name: &SyntaxNode) -> (NameRole, bool) {
     };
     if name.kind() == NAME {
         let role = match parent.kind() {
-            ALIAS | PIPE_AS | RENAME_ITEM | WITH_BINDING => NameRole::Alias,
+            ALIAS | PIPE_AS | RENAME_ITEM | WITH_BINDING | AS_PATTERN => NameRole::Alias,
+            STRUCT_PATTERN_FIELD => {
+                let defines = parent
+                    .children()
+                    .all(|c| !ast::Pattern::can_cast(c.kind()) && !ast::Alias::can_cast(c.kind()));
+                return (NameRole::Field, defines);
+            }
             REPLACE_ITEM | COLUMN_DEF => NameRole::Column,
             STRUCT_FIELD => match parent.parent().map(|node| node.kind()) {
                 Some(TABLE_TYPE) => NameRole::Column,

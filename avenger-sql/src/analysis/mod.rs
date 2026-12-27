@@ -38,6 +38,7 @@ mod module;
 mod narrow;
 mod nested;
 mod panels;
+mod pattern;
 mod pipe_case;
 mod pipe_if;
 mod print;

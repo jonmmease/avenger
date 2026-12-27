@@ -125,7 +125,7 @@ impl Ty {
     }
 
     /// Whether this type is a pure union of string literals (`'a' | 'b'`), stored as `Utf8View`.
-    pub(crate) fn is_string_enum(&self) -> bool {
+    pub fn is_string_enum(&self) -> bool {
         matches!(
             self,
             Ty::Union(variants)

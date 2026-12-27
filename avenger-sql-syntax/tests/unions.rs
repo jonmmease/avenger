@@ -96,3 +96,72 @@ fn union_precedence_literal_escapes_and_null_diagnostic() {
         );
     }
 }
+
+#[test]
+fn match_and_pipe_match_parse_and_format_stably() {
+    for sql in [
+        "FROM t |> SELECT MATCH x WHEN 'a' | 'b' THEN 1 WHEN -1 THEN 2 WHEN NULL THEN 3 WHEN _ THEN 4 END;",
+        "FROM t |> SELECT MATCH x WHEN { kind: 'click', x, y AS py, ... } AS ev WHERE x > 0 THEN py WHEN Ready { n } THEN n WHEN MouseDown | MouseUp THEN 0 WHEN Rect AS r THEN r.w WHEN Idle THEN 1 WHEN _ AS other THEN 2 END;",
+        "FROM t |> SELECT MATCH (s, e) WHEN ('idle', { kind: 'key', key: 'Enter' | 'Space' }) THEN 'start' WHEN (Playing { score, ... } AS p, _) THEN 'play' ELSE 'other' END;",
+        "FROM t |> MATCH item WHEN { kind: 'click', x, ... } WHERE x > 0 THEN (|> SELECT x) WHEN Ready { n } THEN (|> SELECT n) ELSE (|> WHERE FALSE) END;",
+        "FROM t |> SELECT match, match(x);",
+    ] {
+        let parsed = parse(sql);
+        assert!(
+            parsed.diagnostics().is_empty(),
+            "{sql}: {:?}",
+            parsed.diagnostics()
+        );
+        let formatted = format(sql, Role::Script);
+        assert!(
+            parse(&formatted).diagnostics().is_empty(),
+            "{formatted}: {:?}",
+            parse(&formatted).diagnostics()
+        );
+        assert_eq!(format(&formatted, Role::Script), formatted);
+    }
+
+    let bad_rest = parse("FROM t |> SELECT MATCH x WHEN { ..., a } THEN 1 END;");
+    assert!(
+        bad_rest
+            .diagnostics()
+            .iter()
+            .any(|d| d.message.contains("`...`")),
+        "{:?}",
+        bad_rest.diagnostics()
+    );
+
+    for bad_pat in [
+        "FROM t |> SELECT MATCH x WHEN r: Rect THEN r.w END;",
+        "FROM t |> SELECT MATCH x WHEN IS Rect THEN 1 END;",
+    ] {
+        let parsed = parse(bad_pat);
+        assert!(
+            !parsed.diagnostics().is_empty(),
+            "expected removed pattern syntax to fail parsing: {bad_pat}"
+        );
+    }
+
+    let dup_bind = parse("FROM t |> SELECT MATCH x WHEN { a AS v, b AS v } THEN v END;");
+    assert!(
+        dup_bind
+            .diagnostics()
+            .iter()
+            .any(|d| d.message.contains("Duplicate binding")),
+        "{:?}",
+        dup_bind.diagnostics()
+    );
+
+    // Parser edge cases: `match` as column alias, unary/postfix scrutinees, missing WHEN in |> MATCH.
+    for ok_sql in [
+        "FROM t |> SELECT match m;",
+        "FROM t |> SELECT MATCH -1 WHEN -1 THEN 1 ELSE 0 END;",
+        "FROM t |> SELECT MATCH NOT flag WHEN TRUE THEN 1 ELSE 0 END;",
+        "FROM t |> SELECT MATCH (a).x WHEN 1 THEN 1 ELSE 0 END;",
+    ] {
+        let parsed = parse(ok_sql);
+        assert!(parsed.diagnostics().is_empty(), "{ok_sql}: {:?}", parsed.diagnostics());
+    }
+    let missing_when = parse("FROM t |> MATCH x END;");
+    assert!(!missing_when.diagnostics().is_empty(), "expected missing WHEN error");
+}

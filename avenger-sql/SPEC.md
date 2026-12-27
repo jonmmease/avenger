@@ -200,7 +200,7 @@ FROM orders AS o JOIN customers AS c USING (customer_id)
 |> LIMIT 10
 ```
 
-- Pipe operators: `WHERE`, `SELECT`, `EXTEND`, `SET`, `DROP`, `RENAME`, `AS`, `AGGREGATE ... [GROUP [AND ORDER] BY ...]` (with `GROUPING SETS`, `ROLLUP`, `CUBE`), `ORDER BY`, `LIMIT ... [OFFSET ...]`, `DISTINCT`, `JOIN` and its kinds, `UNION`/`INTERSECT`/`EXCEPT` (with `BY NAME` or `CORRESPONDING`), `RECURSIVE UNION`, `IF`, `PIVOT`, `UNPIVOT`, `TABLESAMPLE`, `MATCH_RECOGNIZE`, `WITH` and `WITH RECURSIVE`, and `CALL` of a table function.
+- Pipe operators: `WHERE`, `SELECT`, `EXTEND`, `SET`, `DROP`, `RENAME`, `AS`, `AGGREGATE ... [GROUP [AND ORDER] BY ...]` (with `GROUPING SETS`, `ROLLUP`, `CUBE`), `ORDER BY`, `LIMIT ... [OFFSET ...]`, `DISTINCT`, `JOIN` and its kinds, `UNION`/`INTERSECT`/`EXCEPT` (with `BY NAME` or `CORRESPONDING`), `RECURSIVE UNION`, `IF`, `CASE`, `MATCH`, `PIVOT`, `UNPIVOT`, `TABLESAMPLE`, `MATCH_RECOGNIZE`, `WITH` and `WITH RECURSIVE`, and `CALL` of a table function.
 - A SQL table function infers its output from the query for each call. An explicit `RETURNS TABLE<name type, ...>` requires the same columns in order, matching names case-insensitively. The declaration sets the output spelling and types. Assignment conversions apply even when the query returns no rows.
 - In `FROM`: tables, `(query)`, joins in parentheses, `UNNEST(...)`, table function calls such as `f(TABLE t, 3)`, `LATERAL`, and `WITH OFFSET`.
 - `WITH(dx AS x - cx, dy AS y - cy, dx * dx + dy * dy)` names values inside one expression. Each binding runs once per row in declaration order, including unused bindings. A skipped branch skips the scalar bindings of its `WITH`. Subqueries inside those bindings may still run. A local name shadows an outer name only after its initializer. Reading two bindings of the same name in one list is ambiguous. A local can occur in the final projection of an otherwise uncorrelated scalar subquery. It cannot be captured by an aggregate or window argument. An entire `WITH` can be an argument, as in `SUM(WITH(x AS n + 1, x * x))`.
@@ -1773,7 +1773,7 @@ The built-in stream `avenger.events` supplies pointer, keyboard, focus, popup, t
 
 Avenger supports three kinds of streams, all living in the relation namespace (disjoint from tables and views, and independent of variables):
 
-- **Derived streams**: `CREATE STREAM name AS (query)` transforms `avenger.events` or earlier streams with streaming `WHERE`, `EXTEND`, `SELECT`, `STREAM_MERGE`, and `MATCH_RECOGNIZE`.
+- **Derived streams**: `CREATE STREAM name AS (query)` transforms `avenger.events` or earlier streams with streaming `WHERE`, `EXTEND`, `SELECT`, `DROP`, `RENAME`, `CASE`, `IF`, `MATCH`, `STREAM_MERGE`, and `MATCH_RECOGNIZE`. Stateless `|> CASE`, `|> IF`, and `|> MATCH` lower to one order-preserving `Filter` and one `Projection` so arrival order and `seq` provenance remain intact. `STREAM_MERGE`, `UNION ALL`, and `|> CASE` widen distinct string-literal columns to a string-enum union and widen compatible tagged structs or sub-unions to a deduplicated closed union; mixing a string literal with plain `STRING` widens to `STRING`. Standard-library modules can also export `CREATE PUBLIC TYPE` aliases, surfaced in `ModuleReference`, `avenger docs`, and prelude completions.
 - **Writable streams**: `CREATE STREAM name (col TYPE, ...)` accepts bounded per-tick appends from any number of `INSERT INTO name ...` statements and component `OUT` stream bindings, ordered deterministically by event provenance `(tick_id, pos)`.
 - **Change streams**: `STREAM_CHANGES(expr)` emits `(seq INT64, value T)` whenever `expr` changes (`IS DISTINCT FROM` its previous-tick value).
 
@@ -2225,16 +2225,37 @@ binding takes precedence.
 
 Flow-sensitive narrowing refines the static type of a union or string-enum path (`s`,
 `t.s`, `model.overlay`) inside searched `CASE`, simple `CASE`, pipe `CASE`, `IF`, `AND`,
-and `OR` (including `WHERE` and `JOIN ON`). Narrowing triggers on `p IS [NOT] Type`,
-discriminant checks (`p.kind = 'x'`, `!=`, `<>`, `IN`, `NOT IN`, `IS [NOT] DISTINCT FROM`),
-and pure string-enum checks (`align = 'left'`, `op IN ('add', 'sub')`), composing through
-`AND`, `OR`, `NOT`, and sequential `WHEN`/`ELSE` branches. Narrowing to a sub-union
-exposes fields shared by the remaining variants; eliminating all variants narrows to
-`NULL`. Inside `CASE` and `IF`, when branches evaluate a narrowed value (or
-`REPLACE_FIELDS` of one) and produce distinct variants of its origin union, the branches
-re-unify to the minimal sub-union of that origin union. Narrowing does not alter table
-schemas past `|> WHERE`, and is shadowed inside lambdas, subqueries, and pipe `CASE`
-operators that overwrite, drop, rename, or replace a column.
+`OR` (including `WHERE` and `JOIN ON`), downstream stages after `|> WHERE` (migrating across
+`|> RENAME` and materializing narrowed column types at `CREATE STREAM`, CTE, and subquery
+exits), and `MATCH_RECOGNIZE` `MEASURES` (from `DEFINE` predicates and live `CLASSIFIER()`
+checks). Narrowing triggers on `p IS [NOT] Type`, discriminant checks (`p.kind = 'x'`, `!=`,
+`<>`, `IN`, `NOT IN`, `IS [NOT] DISTINCT FROM`), and pure string-enum checks (`align = 'left'`,
+`op IN ('add', 'sub')`), composing through `AND`, `OR`, `NOT`, and sequential `WHEN`/`ELSE`
+branches. For grouped multi-literal discriminants (`STRUCT<kind 'press' | 'release', ...>`),
+checking `e.kind = 'press'` narrows both `e` and `e.kind` (and subtracts covered literals in
+`ELSE`). Narrowing to a sub-union exposes fields shared by the remaining variants; eliminating
+all variants narrows to `NULL`. Closed-union `CASE` emits a warning on statically unreachable
+`WHEN` branches while keeping partial `CASE` without `ELSE` valid. Inside `CASE` and `IF`, when
+branches evaluate a narrowed value (or `REPLACE_FIELDS` of one) and produce distinct variants
+of its origin union, the branches re-unify to the minimal sub-union of that origin union.
+Narrowing is shadowed inside lambdas, subqueries, and pipe operators that overwrite, drop,
+rename, or replace a column.
+
+### Value pattern matching (`MATCH` and `|> MATCH`)
+
+`MATCH <expr> WHEN <pattern> [WHERE <guard>] THEN <result> ... [ELSE <result>] END` and
+`|> MATCH <expr> WHEN <pattern> [WHERE <guard>] THEN (<subpipeline>) ... [ELSE (<subpipeline>)] END`
+match closed unions, string enums, structs, tuples (`MATCH (s, e)`), and primitives.
+Struct patterns (`{ kind: 'click', x, y AS py, ... }`) are closed by default and require a
+trailing `...` to ignore remaining fields; named-type patterns (`Ready { n }`) implicitly
+satisfy singleton string-literal fields fixed by the alias while requiring `...` for omitted
+payload fields. Value patterns also support bare types (`Ready`, `Ready AS r`, `INT64 AS n`),
+`<pattern> AS <name>`, nested `|` or-patterns (requiring identical bound variable sets),
+`WHERE <guard>` guards (which do not subtract from exhaustiveness), `NULL`, `_`, and `_ AS <name>`.
+Scalar `MATCH` is exhaustive by default over non-null variants with SQL `NULL` propagation
+unless `WHEN NULL`, `WHEN _`, or `ELSE` matches `NULL`. `|> MATCH` introduces destructured
+bindings as arm-scoped lexical locals (leaving `SELECT *` unchanged), drops unmatched rows
+when no `ELSE` arm is present, and runs inside `CREATE STREAM` in strict arrival order.
 
 ### Type bounds
 

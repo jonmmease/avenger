@@ -10,6 +10,7 @@
 
 mod build;
 mod expr;
+mod pattern;
 mod query;
 pub use query::PIPE_OPERATORS;
 mod script;

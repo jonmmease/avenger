@@ -736,7 +736,7 @@ impl Parser<'_> {
 
     /// Adjacent string literals, or adjacent bytes literals, as one literal. As in GoogleSQL,
     /// whitespace or a comment separates them.
-    fn string_literal(&mut self) {
+    pub(super) fn string_literal(&mut self) {
         self.bump();
         while matches!(self.current(), STRING | BYTES) {
             if self.touches_previous() {
@@ -769,6 +769,10 @@ impl Parser<'_> {
             "CASE" => {
                 self.case();
                 CASE_EXPR
+            }
+            "MATCH" if self.match_expr_ahead() => {
+                self.match_expr();
+                MATCH_EXPR
             }
             "CAST" | "SAFE_CAST" if next == L_PAREN => {
                 self.cast();
@@ -1267,6 +1271,74 @@ impl Parser<'_> {
         self.expect_keyword("END");
     }
 
+    fn match_expr_ahead(&self) -> bool {
+        // Scan forward at nesting depth 0 for `WHEN` before expression/clause terminators so
+        // unary operators (`MATCH -1`, `MATCH NOT x`) and postfix expressions (`MATCH (a).f`)
+        // parse as `MATCH_EXPR`, while `SELECT match m FROM t` remains a column alias.
+        let mut i = 1;
+        let mut delim_depth: usize = 0;
+        let mut block_depth: usize = 0;
+        loop {
+            match self.nth(i) {
+                EOF | SEMICOLON => return false,
+                L_PAREN | L_BRACK | L_BRACE => delim_depth += 1,
+                R_PAREN | R_BRACK | R_BRACE => {
+                    if delim_depth == 0 {
+                        return false;
+                    }
+                    delim_depth -= 1;
+                }
+                COMMA if delim_depth == 0 && block_depth == 0 => return false,
+                PIPE if delim_depth == 0 && block_depth == 0 && self.nth(i + 1) == GT => {
+                    return false;
+                }
+                WORD if delim_depth == 0 => {
+                    let kw = self.nth_text(i).to_ascii_uppercase();
+                    match kw.as_str() {
+                        "WHEN" if block_depth == 0 => return i > 1,
+                        "CASE" | "MATCH" => block_depth += 1,
+                        "END" if block_depth > 0 => block_depth -= 1,
+                        "END" | "THEN" | "ELSE" | "FROM" | "WHERE" | "GROUP" | "ORDER"
+                        | "LIMIT" | "HAVING" | "WINDOW" | "UNION" | "INTERSECT" | "EXCEPT"
+                            if block_depth == 0 =>
+                        {
+                            return false;
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+
+    fn match_expr(&mut self) {
+        self.bump_keyword();
+        self.expr();
+        let mut whens = 0;
+        while self.at_keyword("WHEN") {
+            let marker = self.start();
+            self.bump_keyword();
+            self.pattern();
+            self.match_guard();
+            self.expect_keyword("THEN");
+            self.expr();
+            marker.complete(self, MATCH_ARM);
+            whens += 1;
+        }
+        if whens == 0 {
+            self.missing_match_when();
+        }
+        if self.at_keyword("ELSE") {
+            let marker = self.start();
+            self.bump_keyword();
+            self.expr();
+            marker.complete(self, ELSE_CLAUSE);
+        }
+        self.expect_keyword("END");
+    }
+
     /// `CAST(expr AS type [FORMAT format [AT TIME ZONE zone]])`, or `SAFE_CAST`.
     fn cast(&mut self) {
         self.bump_keyword();
@@ -1486,7 +1558,7 @@ impl Parser<'_> {
     }
 
     // Return whether a valid path can still take numeric parameters.
-    fn named_type_path(&mut self) -> bool {
+    pub(super) fn named_type_path(&mut self) -> bool {
         if !self.name_ref(NameRole::Type) {
             return false;
         }
