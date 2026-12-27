@@ -13,7 +13,6 @@
 mod build;
 mod javascript;
 pub use javascript::JavaScriptInputs;
-mod aggregate_params;
 mod argument_title;
 mod component;
 mod dag;
@@ -24,6 +23,7 @@ mod events;
 mod expr;
 mod formats;
 mod generic;
+mod measure_params;
 pub(crate) use generic::symbolic;
 mod group_rows;
 mod held;
@@ -3045,7 +3045,7 @@ pub(crate) struct Pass<'a> {
     params: Vec<(String, datafusion::logical_expr::Expr)>,
     /// Active `MEASURE<T>` parameters bound in the current component, tool, or aggregate
     /// function body.
-    aggregate_params: Vec<aggregate_params::BoundAggregateParam>,
+    measure_params: Vec<measure_params::BoundMeasureParam>,
     /// Open-struct bounds of inlined SQL function and component value parameters.
     param_bounds: Vec<(String, crate::library::Ty)>,
     /// Lexical bindings introduced by scalar WITH, in declaration order.
@@ -3246,7 +3246,7 @@ impl<'a> Pass<'a> {
             resolving: Vec::new(),
             resolved: script::Resolved::default(),
             params: Vec::new(),
-            aggregate_params: Vec::new(),
+            measure_params: Vec::new(),
             param_bounds: Vec::new(),
             locals: Vec::new(),
             param_records: Vec::new(),
@@ -3409,15 +3409,15 @@ impl Pass<'_> {
                             .map(|bindings| bindings.param_bounds.clone())
                             .unwrap_or_default();
                         let aggs = (pass.bindings[parent].as_ref())
-                            .map(|bindings| bindings.aggregate_params.clone())
+                            .map(|bindings| bindings.measure_params.clone())
                             .unwrap_or_default();
                         let saved = std::mem::replace(&mut pass.params, params);
                         let saved_bounds = std::mem::replace(&mut pass.param_bounds, bounds);
-                        let saved_aggs = std::mem::replace(&mut pass.aggregate_params, aggs);
+                        let saved_aggs = std::mem::replace(&mut pass.measure_params, aggs);
                         let planned = pass.in_component_scope(parent, |pass| {
                             pass.inlined(&prefix, at, |pass| pass.instance_head(*instance))
                         });
-                        pass.aggregate_params = saved_aggs;
+                        pass.measure_params = saved_aggs;
                         pass.param_bounds = saved_bounds;
                         pass.params = saved;
                         planned
@@ -3461,16 +3461,16 @@ impl Pass<'_> {
                     .map(|bindings| bindings.param_bounds.clone())
                     .unwrap_or_default();
                 let aggs = (pass.bindings[*instance].as_ref())
-                    .map(|bindings| bindings.aggregate_params.clone())
+                    .map(|bindings| bindings.measure_params.clone())
                     .unwrap_or_default();
                 let saved = std::mem::replace(&mut pass.params, params);
                 let saved_bounds = std::mem::replace(&mut pass.param_bounds, bounds);
-                let saved_aggs = std::mem::replace(&mut pass.aggregate_params, aggs);
+                let saved_aggs = std::mem::replace(&mut pass.measure_params, aggs);
 
                 let planned = pass.in_state_scope(*instance, |pass| {
                     pass.inlined(&prefix, at, |pass| pass.script_statement(stmt, data))
                 });
-                pass.aggregate_params = saved_aggs;
+                pass.measure_params = saved_aggs;
                 pass.param_bounds = saved_bounds;
                 pass.params = saved;
                 pass.check_input_read(*instance, stmt, &planned);

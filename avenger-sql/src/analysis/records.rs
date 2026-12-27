@@ -687,7 +687,7 @@ impl Pass<'_> {
                         return Some(rec);
                     }
                 }
-                if names.len() == 1 && self.aggregate_param(&names[0]).is_some() {
+                if names.len() == 1 && self.measure_param(&names[0]).is_some() {
                     return self.param_record(&names[0]);
                 }
                 None
