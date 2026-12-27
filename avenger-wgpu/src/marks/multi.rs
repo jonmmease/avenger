@@ -135,7 +135,6 @@ pub struct MultiMarkBatch {
     pub clip_indices_range: Option<Range<u32>>,
     /// The texture array layer of a batch of images. Other batches have none.
     pub(crate) image_layer: Option<ImageLayer>,
-    pub image_smooth: bool,
     pub gradient_atlas_index: Option<usize>,
     pub text_atlas_index: Option<usize>,
 }
@@ -534,7 +533,6 @@ impl MultiMarkRenderer {
                     clip: clip.maybe_clip(mark.clip),
                     clip_indices_range: clip_indices_range.clone(),
                     image_layer: Some(slot.map_or(ImageLayer::Waiting, ImageLayer::Assigned)),
-                    image_smooth: true,
                     gradient_atlas_index: None,
                     text_atlas_index: None,
                 });
@@ -560,7 +558,6 @@ impl MultiMarkRenderer {
                         clip: clip.maybe_clip(mark.clip),
                         clip_indices_range: clip_indices_range.clone(),
                         image_layer: Some(ImageLayer::Assigned(slot)),
-                        image_smooth: true,
                         gradient_atlas_index: None,
                         text_atlas_index: None,
                     });
@@ -642,7 +639,6 @@ impl MultiMarkRenderer {
                         clip: clip.maybe_clip(mark.clip),
                         clip_indices_range: clip_indices_range.clone().flatten(),
                         image_layer: Some(ImageLayer::Assigned(slot)),
-                        image_smooth: true,
                         gradient_atlas_index: None,
                         text_atlas_index: None,
                     });
@@ -912,7 +908,6 @@ impl MultiMarkRenderer {
             clip: clip.maybe_clip(mark.clip),
             clip_indices_range: self.add_clip_path(clip, mark.clip)?,
             image_layer: None,
-            image_smooth: true,
             gradient_atlas_index,
             text_atlas_index: None,
         };
@@ -1118,7 +1113,6 @@ impl MultiMarkRenderer {
             clip: clip.maybe_clip(mark.clip),
             clip_indices_range: self.add_clip_path(clip, mark.clip)?,
             image_layer: None,
-            image_smooth: true,
             gradient_atlas_index,
             text_atlas_index: None,
         };
@@ -1226,7 +1220,6 @@ impl MultiMarkRenderer {
             clip: clip.maybe_clip(mark.clip),
             clip_indices_range: self.add_clip_path(clip, mark.clip)?,
             image_layer: None,
-            image_smooth: true,
             gradient_atlas_index,
             text_atlas_index: None,
         };
@@ -1371,7 +1364,6 @@ impl MultiMarkRenderer {
             clip: clip.maybe_clip(mark.clip),
             clip_indices_range: self.add_clip_path(clip, mark.clip)?,
             image_layer: None,
-            image_smooth: true,
             gradient_atlas_index,
             text_atlas_index: None,
         };
@@ -1411,7 +1403,6 @@ impl MultiMarkRenderer {
             clip: clip.maybe_clip(mark.clip),
             clip_indices_range: self.add_clip_path(clip, mark.clip)?,
             image_layer: None,
-            image_smooth: true,
             gradient_atlas_index,
             text_atlas_index: None,
         };
@@ -1489,7 +1480,6 @@ impl MultiMarkRenderer {
             clip: clip.maybe_clip(mark.clip),
             clip_indices_range: self.add_clip_path(clip, mark.clip)?,
             image_layer: None,
-            image_smooth: true,
             gradient_atlas_index,
             text_atlas_index: None,
         };
@@ -1531,7 +1521,6 @@ impl MultiMarkRenderer {
             clip: clip.maybe_clip(mark.clip),
             clip_indices_range: self.add_clip_path(clip, mark.clip)?,
             image_layer: None,
-            image_smooth: true,
             gradient_atlas_index,
             text_atlas_index: None,
         };
@@ -1621,7 +1610,6 @@ impl MultiMarkRenderer {
             clip: clip.maybe_clip(mark.clip),
             clip_indices_range: self.add_clip_path(clip, mark.clip)?,
             image_layer: None,
-            image_smooth: true,
             gradient_atlas_index,
             text_atlas_index: None,
         };
@@ -1655,7 +1643,6 @@ impl MultiMarkRenderer {
             clip: clip.maybe_clip(mark_clip),
             clip_indices_range: self.add_clip_path(clip, mark_clip)?,
             image_layer: None,
-            image_smooth: true,
             gradient_atlas_index: None,
             text_atlas_index: None,
         };
@@ -1680,7 +1667,6 @@ impl MultiMarkRenderer {
                     clip: clip.maybe_clip(mark_clip),
                     clip_indices_range: self.add_clip_path(clip, mark_clip)?,
                     image_layer: None,
-                    image_smooth: true,
                     gradient_atlas_index: None,
                     text_atlas_index: Some(atlas_index),
                 };
@@ -1875,12 +1861,10 @@ impl MultiMarkRenderer {
             &[],
         );
         let images = match &batch.image_layer {
-            Some(ImageLayer::Assigned(slot)) => {
-                match self.texture_arrays.bind_group(slot, batch.image_smooth) {
-                    Some(bind_group) => bind_group,
-                    None => return false,
-                }
-            }
+            Some(ImageLayer::Assigned(slot)) => match self.texture_arrays.bind_group(slot) {
+                Some(bind_group) => bind_group,
+                None => return false,
+            },
             Some(ImageLayer::Waiting) => return false,
             None => &resources.no_images,
         };

@@ -203,13 +203,12 @@ impl Allocator {
     }
 }
 
-/// One texture array on the GPU, with a bind group for each filter.
+/// One texture array on the GPU, with its bind group.
 struct GpuArray {
     texture: wgpu::Texture,
     /// The layers of the texture, which can be fewer than the array's slots.
     layers: u32,
-    linear: BindGroup,
-    nearest: BindGroup,
+    bind_group: BindGroup,
 }
 
 /// The texture arrays of images and mesh images, kept across scenes by the renderer that draws
@@ -347,14 +346,10 @@ impl TextureArrays {
         }
     }
 
-    /// The bind group of a slot's array, with a linear or a nearest sampler.
-    pub(crate) fn bind_group(&self, slot: &ArraySlot, smooth: bool) -> Option<&BindGroup> {
+    /// The bind group of a slot's array.
+    pub(crate) fn bind_group(&self, slot: &ArraySlot) -> Option<&BindGroup> {
         let array = self.gpu.get(&slot.size)?.get(slot.array)?.as_ref()?;
-        Some(if smooth {
-            &array.linear
-        } else {
-            &array.nearest
-        })
+        Some(&array.bind_group)
     }
 
     /// The bytes uploaded since the last call.
@@ -387,33 +382,25 @@ fn premultiplied(data: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-/// The bind group layout of an image texture array and its sampler, with the two samplers that
-/// every array binds.
+/// The bind group layout of an image texture array and the linear sampler that every array binds.
 #[derive(Clone)]
 pub(crate) struct ArrayBinding {
     layout: BindGroupLayout,
-    linear: wgpu::Sampler,
-    nearest: wgpu::Sampler,
+    sampler: wgpu::Sampler,
 }
 
 impl ArrayBinding {
     pub(crate) fn new(device: &Device, layout: BindGroupLayout) -> Self {
-        let sampler = |filter: wgpu::FilterMode| {
-            device.create_sampler(&wgpu::SamplerDescriptor {
-                address_mode_u: wgpu::AddressMode::ClampToEdge,
-                address_mode_v: wgpu::AddressMode::ClampToEdge,
-                address_mode_w: wgpu::AddressMode::ClampToEdge,
-                mag_filter: filter,
-                min_filter: filter,
-                mipmap_filter: wgpu::FilterMode::Nearest,
-                ..Default::default()
-            })
-        };
-        Self {
-            linear: sampler(wgpu::FilterMode::Linear),
-            nearest: sampler(wgpu::FilterMode::Nearest),
-            layout,
-        }
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+        Self { sampler, layout }
     }
 
     pub(crate) fn layout(&self) -> &BindGroupLayout {
@@ -424,15 +411,10 @@ impl ArrayBinding {
     /// batch draws with the layout of the image pipelines.
     pub(crate) fn empty(&self, device: &Device) -> BindGroup {
         let texture = make_texture(device, [1, 1], MIN_LAYERS);
-        self.bind_group(device, &array_view(&texture), &self.linear)
+        self.bind_group(device, &array_view(&texture))
     }
 
-    fn bind_group(
-        &self,
-        device: &Device,
-        view: &wgpu::TextureView,
-        sampler: &wgpu::Sampler,
-    ) -> BindGroup {
+    fn bind_group(&self, device: &Device, view: &wgpu::TextureView) -> BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             layout: &self.layout,
             entries: &[
@@ -442,7 +424,7 @@ impl ArrayBinding {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(sampler),
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
                 },
             ],
             label: Some("image_array_bind_group"),
@@ -509,8 +491,7 @@ fn make_array(device: &Device, binding: &ArrayBinding, size: [u32; 2], layers: u
     let texture = make_texture(device, size, layers);
     let view = array_view(&texture);
     GpuArray {
-        linear: binding.bind_group(device, &view, &binding.linear),
-        nearest: binding.bind_group(device, &view, &binding.nearest),
+        bind_group: binding.bind_group(device, &view),
         texture,
         layers,
     }
