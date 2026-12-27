@@ -1274,3 +1274,192 @@ async fn union_streams_reduce_and_chart_graph_baking() {
         );
     }
 }
+
+#[tokio::test]
+async fn streaming_pipe_case_order_and_union_stream_merge() {
+    let sql = r#"
+        CREATE TYPE Click AS STRUCT<kind 'click', x INT64>;
+        CREATE TYPE Key AS STRUCT<kind 'key', code STRING>;
+        CREATE TYPE DropIt AS STRUCT<kind 'drop'>;
+        CREATE TYPE Input AS Click | Key | DropIt;
+
+        CREATE STREAM raw (item Input);
+        INSERT INTO raw
+        FROM STREAM_NEW(avenger.events)
+        |> WHERE type = 'activate'
+        |> SELECT
+             CASE mark_id
+               WHEN 'c0' THEN NEW Input { kind: 'click', x: 0 }
+               WHEN 'c1' THEN NEW Input { kind: 'click', x: 1 }
+               WHEN 'k1' THEN NEW Input { kind: 'key', code: 'a' }
+               WHEN 'd1' THEN NEW Input { kind: 'drop' }
+               WHEN 'c2' THEN NEW Input { kind: 'click', x: 2 }
+               ELSE NEW Input { kind: 'key', code: 'b' }
+             END AS item;
+
+        CREATE STREAM tagged AS (
+          FROM raw
+          |> CASE
+               WHEN item.kind = 'click' THEN (
+                 |> WHERE item.x > 0
+                 |> SELECT seq, FORMAT('click:%d', item.x) AS label
+               )
+               WHEN item.kind = 'key' THEN (
+                 |> SELECT seq, FORMAT('key:%s', item.code) AS label
+               )
+               ELSE (
+                 |> WHERE FALSE
+                 |> SELECT seq, '' AS label
+               )
+             END
+          |> IF TRUE THEN (
+               |> EXTEND '!' AS bang
+             )
+        );
+
+        DECLARE trace STRING DEFAULT '';
+        SET trace = STREAM_REDUCE(
+          tagged,
+          avenger.previous.trace,
+          (acc, row) -> IF(acc = '', CONCAT(row.label, row.bang), CONCAT(acc, ',', row.label, row.bang))
+        );
+
+        -- STREAM_MERGE widening distinct tagged structs into a closed union
+        CREATE STREAM clicks AS (
+          FROM raw
+          |> WHERE item.kind = 'click'
+          |> SELECT seq, item AS ev
+        );
+        CREATE STREAM keys AS (
+          FROM raw
+          |> WHERE item.kind = 'key'
+          |> SELECT seq, item AS ev
+        );
+        CREATE STREAM merged AS (
+          FROM STREAM_MERGE(clicks, keys)
+          |> SELECT seq, ev
+        );
+        DECLARE merged_count INT64 DEFAULT 0;
+        SET merged_count = STREAM_REDUCE(merged, avenger.previous.merged_count, (n, e) -> n + 1);
+
+        -- STREAM_MERGE widening overlapping sub-unions (A | B) + (B | C)
+        CREATE TYPE A AS STRUCT<kind 'a', v INT64>;
+        CREATE TYPE B AS STRUCT<kind 'b'>;
+        CREATE TYPE C AS STRUCT<kind 'c', s STRING>;
+        CREATE STREAM sa (ev A | B);
+        CREATE STREAM sb (ev B | C);
+        CREATE STREAM sab AS (FROM STREAM_MERGE(sa, sb) |> SELECT seq, ev);
+
+        -- UNION ALL widening pure string literals, preserving STRING and numeric rules
+        CREATE TABLE u_lits AS (
+          FROM one_row |> SELECT CAST('click' AS 'click') AS tag, 1 AS num
+          |> UNION ALL (FROM one_row |> SELECT CAST('key' AS 'key') AS tag, 2.5 AS num)
+        );
+        CREATE TABLE u_mixed_str AS (
+          FROM one_row |> SELECT CAST('click' AS 'click') AS tag
+          |> UNION ALL (FROM one_row |> SELECT 'other' AS tag)
+        );
+        CREATE TABLE u_structs AS (
+          FROM one_row |> SELECT NEW Click { x: 1 } AS ev
+          |> UNION ALL (FROM one_row |> SELECT NEW Key { code: 'z' } AS ev)
+        );
+
+        FROM one_row
+        |> SELECT
+             trace,
+             merged_count,
+             (FROM u_lits |> AGGREGATE COUNT(*) AS n) AS lit_rows,
+             (FROM u_mixed_str |> AGGREGATE COUNT(*) AS n) AS str_rows,
+             (FROM u_structs |> AGGREGATE COUNT(*) AS n) AS struct_rows;
+    "#;
+    let (_dir, live_graph) = run_graph(sql).await;
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let baked = live_graph.bake(&session.state()).await.unwrap();
+    let encoded = baked.encode().await.unwrap();
+    assert!(encoded.warnings.is_empty(), "{:?}", encoded.warnings);
+    let file = ChartGraphFile::from_bytes(&encoded.bytes).unwrap();
+    assert_eq!(file.version, 1);
+    let decoded = ChartGraph::decode(&encoded.bytes, &session.state()).unwrap();
+
+    for graph in [&live_graph, &decoded] {
+        let r1 = step(
+            graph,
+            &[
+                activate_event("c0"),
+                activate_event("c1"),
+                activate_event("k1"),
+                activate_event("d1"),
+                activate_event("c2"),
+                activate_event("k2"),
+            ],
+            1,
+        )
+        .await;
+        let trace = ScalarValue::try_from_array(r1[0][0].column(0), 0)
+            .unwrap()
+            .try_as_str()
+            .flatten()
+            .unwrap()
+            .to_owned();
+        assert_eq!(trace, "click:1!,key:a!,click:2!,key:b!");
+        assert_eq!(
+            ScalarValue::try_from_array(r1[0][0].column(1), 0).unwrap(),
+            ScalarValue::Int64(Some(5))
+        );
+        assert_eq!(
+            ScalarValue::try_from_array(r1[0][0].column(2), 0).unwrap(),
+            ScalarValue::Int64(Some(2))
+        );
+        assert_eq!(
+            ScalarValue::try_from_array(r1[0][0].column(3), 0).unwrap(),
+            ScalarValue::Int64(Some(2))
+        );
+        assert_eq!(
+            ScalarValue::try_from_array(r1[0][0].column(4), 0).unwrap(),
+            ScalarValue::Int64(Some(2))
+        );
+    }
+
+    // Verify widened string-literal UNION ALL preserves enum metadata (not plain STRING).
+    let lit_schema = run_graph(
+        "FROM one_row |> SELECT CAST('click' AS 'click') AS tag |> UNION ALL (FROM one_row |> SELECT CAST('key' AS 'key') AS tag)",
+    )
+    .await;
+    let lit_res = step(&lit_schema.1, &[], 1).await;
+    assert!(
+        avenger_sql::types::is_enum(lit_res[0][0].schema().field(0)),
+        "expected enum metadata on u_lits, got {:?}",
+        lit_res[0][0].schema().field(0)
+    );
+
+    // Verify unrelated mixed types are rejected in UNION ALL / STREAM_MERGE, sequential WHERE in
+    // streaming |> CASE evaluates lazily, and volatile WHEN is rejected even on identical branches.
+    for bad in [
+        "FROM one_row |> SELECT CAST('a' AS 'a' | 'b') AS v |> UNION ALL (FROM one_row |> SELECT 1 AS v)",
+        "CREATE TYPE Click AS STRUCT<kind 'click', x INT64>;
+         CREATE TYPE Key AS STRUCT<kind 'key', code STRING>;
+         FROM one_row |> SELECT CAST(NEW Click { x: 1 } AS Click | Key) AS v |> UNION ALL (FROM one_row |> SELECT 1 AS v)",
+        "FROM one_row |> SELECT STRUCT(1 AS a) AS v |> UNION ALL (FROM one_row |> SELECT STRUCT('x' AS a) AS v)",
+        "FROM one_row |> SELECT CAST('a' AS 'a') AS v |> UNION ALL (FROM one_row |> SELECT STRUCT(1 AS x) AS v)",
+        "CREATE STREAM s (x INT64);
+         CREATE STREAM out AS (
+           FROM s |> CASE WHEN RAND() > 0.5 THEN (|> SELECT seq, 1 AS v) ELSE (|> SELECT seq, 1 AS v) END
+         );",
+    ] {
+        let err = analyze_diagnostics(bad);
+        assert!(!err.is_empty(), "expected error for:\n{bad}");
+    }
+    let lazy_sql = r#"
+        CREATE STREAM s (x INT64);
+        CREATE STREAM pos AS (
+          FROM s |> CASE
+            WHEN x >= 0 THEN (|> WHERE x != 0 |> WHERE 100 / x > 5 |> SELECT seq, x)
+            ELSE (|> WHERE false |> SELECT seq, x)
+          END
+        );
+        DECLARE cnt INT64 DEFAULT 0;
+        SET cnt = STREAM_REDUCE(pos, avenger.previous.cnt, (n, e) -> n + 1);
+        FROM one_row |> SELECT cnt;
+    "#;
+    assert!(analyze_diagnostics(lazy_sql).is_empty());
+}

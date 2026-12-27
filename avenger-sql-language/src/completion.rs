@@ -1158,6 +1158,33 @@ impl Document {
                 }
             }
         }
+        for ty_ref in self.library.prelude_types() {
+            if shadows_type(before.as_ref(), &ty_ref.short_name) {
+                continue;
+            }
+            let fits = if ty_ref.parameters.is_empty() {
+                context.alias(ty_ref.field.as_ref(), None)
+            } else {
+                matches!(context, AliasContext::Any | AliasContext::Constructor)
+                    && (context != AliasContext::Constructor || ty_ref.expansion.contains("STRUCT<"))
+            };
+            if !fits {
+                continue;
+            }
+            items.push(CompletionItem {
+                filter: None,
+                sort: sort(rank::KEYWORD, &ty_ref.short_name),
+                insert: quote(&ty_ref.short_name),
+                label: quote(&ty_ref.short_name),
+                kind: CompletionKind::Type,
+                detail: Some(format!(
+                    "{}{} AS {}",
+                    ty_ref.short_name, ty_ref.parameters, ty_ref.expansion
+                )),
+                documentation: (!ty_ref.description.is_empty())
+                    .then(|| ty_ref.description.clone()),
+            });
+        }
     }
 
     /// After `name.`, the columns of the range variable `name`, or the fields of the struct

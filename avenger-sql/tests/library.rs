@@ -1141,3 +1141,59 @@ async fn guarded_trig_uses_one_draw_for_both_the_check_and_the_value() {
     let rows = pass::run(sql).await.unwrap();
     assert!(rows.iter().all(|batch| batch.num_rows() == 0));
 }
+
+#[tokio::test]
+async fn standard_module_public_types_reference_and_imports() {
+    use avenger_sql::library::standard;
+
+    let src = r#"
+        MODULE avenger.sample;
+        CREATE PRIVATE TYPE Hidden AS INT64;
+        CREATE PUBLIC TYPE Mode AS 'fast' | 'slow'
+          OPTIONS (description = 'Execution mode.');
+        CREATE PUBLIC TYPE Box<T> AS STRUCT<value T>
+          OPTIONS (description = 'Wrapped value.');
+        CREATE PUBLIC TYPE Action AS STRUCT<kind 'inc', n INT64> | STRUCT<kind 'reset'>;
+    "#;
+    let types = standard::module_types("avenger.sample", src);
+    assert_eq!(types.len(), 3, "{types:?}");
+    assert_eq!(types[0].short_name, "Mode");
+    assert_eq!(types[0].name, "avenger.sample.Mode");
+    assert_eq!(types[0].description, "Execution mode.");
+    assert!(types[0].field.as_ref().is_some_and(avenger_sql::types::is_enum));
+    assert_eq!(types[1].short_name, "Box");
+    assert_eq!(types[1].parameters, "<T>");
+    assert!(types[1].field.is_none());
+    assert_eq!(types[2].short_name, "Action");
+    assert!(types[2].field.as_ref().is_some_and(avenger_sql::types::is_union));
+
+    // End-to-end PUBLIC TYPE re-export via IMPORT PUBLIC MODULE works across DECLARE, CAST, IS, NEW.
+    let catalog = pass::catalog()
+        .with_module(
+            &["types_mod"],
+            r#"
+                MODULE types_mod;
+                CREATE PUBLIC TYPE Mode AS 'fast' | 'slow';
+                CREATE PUBLIC TYPE Action AS STRUCT<kind 'inc', n INT64> | STRUCT<kind 'reset'>;
+            "#,
+        )
+        .with_module(
+            &["reexport"],
+            r#"
+                MODULE reexport;
+                IMPORT PUBLIC MODULE types_mod.Mode;
+                IMPORT PUBLIC MODULE types_mod.Action;
+            "#,
+        );
+    let rows = rows_in(
+        &catalog,
+        r#"
+            IMPORT MODULE reexport.*;
+            DECLARE m Mode DEFAULT CAST('fast' AS Mode);
+            DECLARE a Action DEFAULT NEW Action { kind: 'inc', n: 3 };
+            FROM one |> SELECT m AS mode, a IS STRUCT<kind 'inc', n INT64> AS is_inc, IF(a IS STRUCT<kind 'inc', n INT64>, a.n, NULL) AS n
+        "#,
+    )
+    .await;
+    assert!(rows.iter().any(|r| r.contains("fast") && r.contains("true") && r.contains("3")), "{rows:?}");
+}

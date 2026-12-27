@@ -229,7 +229,7 @@ impl Pass<'_> {
         result
     }
 
-    fn choice(&mut self, op: &ast::PipeIf) -> Option<Option<ast::Subpipeline>> {
+    pub(super) fn choice(&mut self, op: &ast::PipeIf) -> Option<Option<ast::Subpipeline>> {
         let arms = std::iter::once((op.condition(), op.subpipeline()))
             .chain(op.if_else_ifs().map(|a| (a.condition(), a.subpipeline())));
         let empty = DFSchema::empty();
@@ -290,15 +290,19 @@ impl Pass<'_> {
         Some(op.if_else().and_then(|arm| arm.subpipeline()))
     }
 
+    pub(super) fn record_active_arm(&mut self, branch: &ast::Subpipeline) {
+        self.active_arms.push((
+            instance_path(&self.instances, self.instance),
+            branch.clone(),
+        ));
+    }
+
     pub(super) fn pipe_if(&mut self, rows: Rows, op: &ast::PipeIf, _range: TextRange) -> Rows {
         let Some(selected) = self.choice(op) else {
             return rows.fail();
         };
         let Some(branch) = selected else { return rows };
-        self.active_arms.push((
-            instance_path(&self.instances, self.instance),
-            branch.clone(),
-        ));
+        self.record_active_arm(&branch);
         let count = self.with_names.len();
         let result = self.operators(rows, branch.pipe_operators());
         self.with_names.truncate(count);

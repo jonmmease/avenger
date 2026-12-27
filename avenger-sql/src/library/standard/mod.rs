@@ -332,6 +332,23 @@ pub(super) fn functions() -> Vec<Function> {
     functions
 }
 
+/// The reference entry of a public type alias declared by a standard module.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TypeReference {
+    /// Qualified path of the type, as `avenger.controls.Action`.
+    pub name: String,
+    /// Unqualified name of the type, as `Action`.
+    pub short_name: String,
+    /// Generic parameter list, as `<T>`, or empty when non-generic.
+    pub parameters: String,
+    /// Description from `OPTIONS (description = '...')`, if any.
+    pub description: String,
+    /// Right-hand-side type text after `AS`.
+    pub expansion: String,
+    /// Resolved Arrow field for non-generic standalone types, if resolvable.
+    pub field: Option<datafusion::arrow::datatypes::Field>,
+}
+
 /// The reference of a standard module other than the prelude, for `avenger docs` and the search
 /// of the library: its path, its description, the names of its public items, and the
 /// reference entries of those that the prelude does not bind, each under its path, as
@@ -346,6 +363,109 @@ pub struct ModuleReference {
     pub names: Vec<String>,
     /// The entries of its public items that the prelude does not bind.
     pub functions: Vec<Function>,
+    /// Public type aliases declared by the module.
+    pub types: Vec<TypeReference>,
+}
+
+/// Extract a [`TypeReference`] from a `CREATE PUBLIC TYPE` statement.
+fn type_reference(
+    create: &ast::CreateTypeStmt,
+    qualified_name: String,
+    short_name: String,
+) -> Option<TypeReference> {
+    let parameters = create
+        .alias_param_list()
+        .map(|p| p.syntax().text().to_string())
+        .unwrap_or_default();
+    let description = create
+        .options()
+        .as_ref()
+        .and_then(crate::data::options_description)
+        .unwrap_or_default();
+    let ty_node = create.ty()?;
+    let expansion = ty_node.syntax().text().to_string();
+    let field = if parameters.is_empty() {
+        crate::types::field(&ty_node).ok()
+    } else {
+        None
+    };
+    Some(TypeReference {
+        name: qualified_name,
+        short_name,
+        parameters,
+        description,
+        expansion,
+        field,
+    })
+}
+
+/// Collect `CREATE PUBLIC TYPE` aliases declared in a standard module source string.
+pub fn module_types(path: &str, text: &str) -> Vec<TypeReference> {
+    let Some(root) = avenger_sql_syntax::parse_module(text).module() else {
+        return Vec::new();
+    };
+    module_types_in(path, &root)
+}
+
+fn module_types_in(path: &str, root: &ast::Module) -> Vec<TypeReference> {
+    let mut types = Vec::new();
+    for stmt in root.stmts() {
+        let ast::Stmt::CreateTypeStmt(create) = stmt else {
+            continue;
+        };
+        if create.scope_kind() != Some(Scope::Public) {
+            continue;
+        }
+        let Some(mut declared) = create.name_path().and_then(|p| p.names()) else {
+            continue;
+        };
+        let Some(short_name) = declared.pop().filter(|_| declared.is_empty()) else {
+            continue;
+        };
+        let qualified = format!("{path}.{short_name}");
+        if let Some(entry) = type_reference(&create, qualified, short_name) {
+            types.push(entry);
+        }
+    }
+    types
+}
+
+/// The reference entries of the public type aliases that the prelude binds.
+pub(super) fn prelude_types() -> Vec<TypeReference> {
+    let prelude: Vec<String> = PRELUDE.iter().map(|name| name.to_string()).collect();
+    let mut types = Vec::new();
+    for export in module_exports(&prelude, &text) {
+        if !export.is_type {
+            continue;
+        }
+        let Some(std_module) = module(&export.item.module) else {
+            continue;
+        };
+        let Some(root) = avenger_sql_syntax::parse_module(std_module.text).module() else {
+            continue;
+        };
+        let path = std_module.names().join(".");
+        let entry = root.stmts().find_map(|stmt| {
+            let ast::Stmt::CreateTypeStmt(create) = stmt else {
+                return None;
+            };
+            if create.scope_kind() != Some(Scope::Public) {
+                return None;
+            }
+            let names = create.name_path()?.names()?;
+            (names.len() == 1 && names[0].eq_ignore_ascii_case(&export.item.name))
+                .then(|| {
+                    type_reference(
+                        &create,
+                        format!("{path}.{}", export.item.name),
+                        export.name.clone(),
+                    )
+                })
+                .flatten()
+        });
+        types.extend(entry);
+    }
+    types
 }
 
 /// The references of the standard modules other than the prelude.
@@ -426,11 +546,13 @@ pub(super) fn module_references(
             }
             reference_names.push(name);
         }
+        let types = module_types_in(&path, &root);
         references.push(ModuleReference {
             path,
             description,
             names: reference_names,
             functions,
+            types,
         });
     }
     references

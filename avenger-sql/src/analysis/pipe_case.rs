@@ -49,7 +49,11 @@ use super::{
     rows::{Col, RangeVar, Rows},
     Diagnostic, Pass,
 };
-use crate::library::{structure::positional_supertype, Ty};
+use crate::library::{
+    form::{has_disjoint_literal_discriminant, union_widen},
+    structure::positional_supertype,
+    Ty,
+};
 
 /// The clause of a condition, as GoogleSQL's errors name it.
 pub(super) const CONDITION: &str = "Pipe CASE condition expression";
@@ -123,7 +127,200 @@ impl Pass<'_> {
             condition: None,
             body,
         });
+        if self.streams.in_stream_query {
+            return self.pipe_case_streaming(rows, cases, at, range, ok);
+        }
         self.runtime_choice(rows, cases, at, range, ok)
+    }
+
+    fn pipe_case_streaming(
+        &mut self,
+        rows: Rows,
+        cases: Vec<Case>,
+        at: TextRange,
+        range: TextRange,
+        mut ok: bool,
+    ) -> Rows {
+        let mut conditions = Vec::new();
+        let mut branch_narrowings = Vec::with_capacity(cases.len());
+        let mut else_narrow = super::narrow::Narrowings::default();
+        for case in &cases {
+            let Some(condition) = &case.condition else {
+                branch_narrowings.push(else_narrow.clone());
+                continue;
+            };
+            let condition_range = condition.syntax().text_range();
+            let scope = Scope {
+                narrowings: (!else_narrow.is_empty()).then_some(&else_narrow),
+                ..Scope::of(&rows, CONDITION)
+            };
+            self.place(condition_range, PlaceKind::Filter, &scope, None);
+            let planned = self.condition(condition, scope, CONDITION);
+            let (t_narrow, f_narrow) = self.extract_narrowings(condition, scope);
+            branch_narrowings.push(super::narrow::Narrowings::intersect(&else_narrow, &t_narrow));
+            else_narrow = super::narrow::Narrowings::intersect(&else_narrow, &f_narrow);
+            if let Some(planned) = planned {
+                if self.scalar(&planned, condition_range, rows.schema()).is_none() {
+                    ok = false;
+                }
+                conditions.push(planned);
+            } else {
+                ok = false;
+                conditions.push(lit(false));
+            }
+        }
+        let base_rows = match &rows.plan {
+            Some(input_plan) => Rows {
+                plan: Some(LogicalPlan::EmptyRelation(
+                    datafusion::logical_expr::EmptyRelation {
+                        produce_one_row: false,
+                        schema: Arc::clone(input_plan.schema()),
+                    },
+                )),
+                ..rows.clone()
+            },
+            None => rows.clone().fail(),
+        };
+        let mut branches = Vec::new();
+        for (index, case) in cases.iter().enumerate() {
+            let output = match &case.body {
+                Body::Pipeline(subpipeline) => {
+                    let with_names = self.with_names.len();
+                    let branch_frame = match self.narrowing_stack.last() {
+                        Some(top) => super::narrow::Narrowings::intersect(
+                            top,
+                            &branch_narrowings[index],
+                        ),
+                        None => branch_narrowings[index].clone(),
+                    };
+                    self.narrowing_stack.push(branch_frame);
+                    let mut dummy_rec = None;
+                    let mut dummy_part = None;
+                    let output = self
+                        .stream_pipe_operators(
+                            base_rows.clone(),
+                            subpipeline.pipe_operators(),
+                            false,
+                            &mut dummy_rec,
+                            &mut dummy_part,
+                        )
+                        .unwrap_or_else(|| base_rows.clone().fail());
+                    self.narrowing_stack.pop();
+                    self.with_names.truncate(with_names);
+                    output
+                }
+                Body::Identity(_) => base_rows.clone(),
+                Body::Missing => base_rows.clone().fail(),
+            };
+            let branch_at = match &case.body {
+                Body::Pipeline(branch) => branch.syntax().text_range(),
+                Body::Identity(end) => *end,
+                Body::Missing => range,
+            };
+            branches.push((output, branch_at));
+        }
+        let columns: Vec<Col> = branches[0].0.columns.clone();
+        let failed = || Rows::failed(columns.clone(), Vec::new());
+        let planned = branches.iter().all(|(branch, _)| branch.plan.is_some());
+        let (Some(input), true, true) = (rows.plan.clone(), planned, ok) else {
+            return failed();
+        };
+        // Validate WHEN conditions directly so disallowed volatile expressions (e.g. RAND()) are
+        // still rejected even when all branches fold to identical expressions.
+        for cond in &conditions {
+            if let Ok(check) = LogicalPlanBuilder::from(
+                base_rows.plan.clone().unwrap_or_else(|| input.clone()),
+            )
+            .filter(cond.clone())
+            .and_then(|b| b.build())
+            {
+                if let Err(reason) = super::streams::check_ops(&check) {
+                    self.error(at, reason);
+                    return failed();
+                }
+            }
+        }
+        let implicit = cases.last().and_then(|case| match case.body {
+            Body::Identity(end) => Some(end),
+            _ => None,
+        });
+        if !self.same_names(&branches, implicit) {
+            return failed();
+        }
+        let correlated = !input.all_out_ref_exprs().is_empty()
+            || (branches.iter()).any(|(branch, _)| {
+                (branch.plan.as_ref()).is_some_and(|plan| !plan.all_out_ref_exprs().is_empty())
+            });
+        if correlated {
+            self.error(at, ENCLOSING);
+            return failed();
+        }
+        let Some(types) = self.common_types(&branches, at, implicit) else {
+            return failed();
+        };
+        let name = self.qualifiers.fresh(&format!("if_{}", self.script));
+        let name = name.table().to_string();
+        let qualifier = TableReference::bare(name.clone());
+        let built = (|| -> Result<LogicalPlan> {
+            let mut branch_filters = Vec::with_capacity(branches.len());
+            let mut branch_exprs: Vec<Vec<Expr>> = Vec::with_capacity(branches.len());
+            for (branch, _) in &branches {
+                let conformed = self.conformed(branch, &types, false, &qualifier)?;
+                let (filter, exprs) = collapse_linear_branch(&conformed)?;
+                branch_filters.push(filter);
+                branch_exprs.push(exprs);
+            }
+            let mut plan = input;
+            if branch_filters.iter().any(Option::is_some) {
+                let filter_values = branch_filters
+                    .into_iter()
+                    .map(|f| match f {
+                        Some(p) => p.is_true(),
+                        None => lit(true),
+                    })
+                    .collect();
+                let combined_filter = lazy_bool_case(&conditions, filter_values)?;
+                plan = LogicalPlanBuilder::from(plan)
+                    .filter(combined_filter)?
+                    .build()?;
+            }
+            let mut proj_exprs = Vec::with_capacity(types.len());
+            for (col_idx, (ty, _)) in types.iter().enumerate() {
+                let col_values: Vec<Expr> = branch_exprs
+                    .iter()
+                    .map(|exprs| exprs[col_idx].clone())
+                    .collect();
+                let value = if col_values.iter().all(|e| e == &col_values[0]) {
+                    col_values[0].clone()
+                } else if *ty == Ty::Bool {
+                    lazy_bool_case(&conditions, col_values)?
+                } else {
+                    let mut values = col_values;
+                    let else_expr = values.pop().expect("the ELSE value");
+                    let when_then = conditions
+                        .iter()
+                        .zip(values)
+                        .map(|(cond, val)| (Box::new(cond.clone()), Box::new(val)))
+                        .collect();
+                    let case_expr = Expr::Case(datafusion::logical_expr::Case::new(
+                        None,
+                        when_then,
+                        Some(Box::new(else_expr)),
+                    ));
+                    crate::library::conditional::preserve_case_field(case_expr, ty, plan.schema())
+                };
+                proj_exprs.push(value.alias_qualified(Some(qualifier.clone()), output_name(col_idx)));
+            }
+            LogicalPlanBuilder::from(plan).project(proj_exprs)?.build()
+        })();
+        let plan = match built {
+            Ok(plan) => plan,
+            Err(error) => {
+                self.datafusion_error(range, error);
+                return failed();
+            }
+        };
+        self.finish_rows(plan, &rows, &branches, name, qualifier, false)
     }
 
     fn runtime_choice(
@@ -327,6 +524,19 @@ impl Pass<'_> {
                 return failed();
             }
         };
+        self.finish_rows(plan, &rows, &branches, name, qualifier, ordered)
+    }
+
+    fn finish_rows(
+        &mut self,
+        plan: LogicalPlan,
+        rows: &Rows,
+        branches: &[(Rows, TextRange)],
+        name: String,
+        qualifier: TableReference,
+        ordered: bool,
+    ) -> Rows {
+        let columns: Vec<Col> = branches[0].0.columns.clone();
         // A column keeps a description and a record that every branch gives it, as a set
         // operation's does.
         let description = |index: usize| {
@@ -603,14 +813,14 @@ impl Pass<'_> {
                     }
                 }
             }
-            match positional_supertype(&observed) {
+            match case_column_supertype(&observed) {
                 Some(ty) => {
                     let arrow = super::expr::common_arrow(&ty, &arrows);
                     types.push((ty, arrow));
                 }
                 None => {
                     if let Some(end) = implicit
-                        .filter(|_| positional_supertype(&observed[..observed.len() - 1]).is_some())
+                        .filter(|_| case_column_supertype(&observed[..observed.len() - 1]).is_some())
                     {
                         self.error(end, format!("Omitting ELSE passes through the input. Add an ELSE with a compatible type for {what}"));
                         return None;
@@ -871,6 +1081,109 @@ fn guard(
         .build()?;
     // A cross join holds its left input in memory, so the one row goes on the left.
     LogicalPlanBuilder::from(first).cross_join(plan)?.build()
+}
+
+/// Strip outer `Expr::Alias` wrappers before substituting an expression into another expression.
+fn strip_alias(mut expr: Expr) -> Expr {
+    while let Expr::Alias(alias) = expr {
+        expr = *alias.expr;
+    }
+    expr
+}
+
+/// Replace `Expr::Column` references with `child_exprs` from the input schema, leaving
+/// `Expr::LambdaVariable` untouched.
+fn substitute_columns(expr: Expr, child_exprs: &[Expr], schema: &DFSchema) -> Result<Expr> {
+    let transformed = expr.transform(|node| match node {
+        Expr::Column(column) => {
+            let index = schema.index_of_column(&column)?;
+            Ok(Transformed::yes(strip_alias(child_exprs[index].clone())))
+        }
+        other => Ok(Transformed::no(other)),
+    })?;
+    Ok(transformed.data)
+}
+
+/// Collapse a linear `EmptyRelation` -> (`Filter` | `Projection`)* branch plan into a single
+/// `(optional_filter, output_exprs)` pair expressed directly over the input row's columns.
+fn collapse_linear_branch(plan: &LogicalPlan) -> Result<(Option<Expr>, Vec<Expr>)> {
+    match plan {
+        LogicalPlan::EmptyRelation(empty) => {
+            let exprs = empty
+                .schema
+                .columns()
+                .into_iter()
+                .map(Expr::Column)
+                .collect();
+            Ok((None, exprs))
+        }
+        LogicalPlan::Filter(filter) => {
+            let (child_filter, child_exprs) = collapse_linear_branch(&filter.input)?;
+            let pred = substitute_columns(
+                filter.predicate.clone(),
+                &child_exprs,
+                filter.input.schema(),
+            )?;
+            let combined = match child_filter {
+                Some(prev) => Some(
+                    datafusion::logical_expr::case(prev)
+                        .when(lit(true), pred.is_true())
+                        .otherwise(lit(false))?,
+                ),
+                None => Some(pred),
+            };
+            Ok((combined, child_exprs))
+        }
+        LogicalPlan::Projection(proj) => {
+            let (child_filter, child_exprs) = collapse_linear_branch(&proj.input)?;
+            let exprs = proj
+                .expr
+                .iter()
+                .map(|expr| {
+                    substitute_columns(strip_alias(expr.clone()), &child_exprs, proj.input.schema())
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok((child_filter, exprs))
+        }
+        _ => datafusion::common::plan_err!(
+            "Only row-local expressions can define a stream."
+        ),
+    }
+}
+
+/// Build a right-nested simple `CASE cond WHEN TRUE THEN val ELSE acc END` chain so DataFusion
+/// preserves lazy branch evaluation for boolean expressions instead of rewriting to eager AND/OR.
+fn lazy_bool_case(conditions: &[Expr], mut values: Vec<Expr>) -> Result<Expr> {
+    let mut acc = values.pop().expect("the ELSE value");
+    for (cond, val) in conditions.iter().zip(values).rev() {
+        acc = datafusion::logical_expr::case(cond.clone())
+            .when(lit(true), val)
+            .otherwise(acc)?;
+    }
+    Ok(acc)
+}
+
+/// Common column type for `|> CASE` branches, widening pure string-literal sets and compatible
+/// tagged structs / sub-unions into canonical closed unions.
+fn case_column_supertype(observed: &[(Ty, Option<&Expr>)]) -> Option<Ty> {
+    let mut candidates: Vec<&Ty> = Vec::new();
+    for (ty, _) in observed {
+        if *ty != Ty::Null && !candidates.contains(&ty) {
+            candidates.push(ty);
+        }
+    }
+    if candidates.is_empty() {
+        return Some(Ty::Int64);
+    }
+    if candidates.len() == 1 {
+        return Some(candidates[0].clone());
+    }
+    if candidates.iter().all(|t| t.is_narrow_string())
+        || has_disjoint_literal_discriminant(&candidates)
+    {
+        return union_widen(&candidates);
+    }
+    positional_supertype(observed).or_else(|| union_widen(&candidates))
 }
 
 /// Whether each operator of `subpipeline` gives no rows from no rows, so its branch needs no
