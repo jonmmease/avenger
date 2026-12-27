@@ -5570,9 +5570,21 @@ async fn a_drag_of_a_slider_snaps_from_its_start_and_escape_restores_the_value_b
         vec![events.key("Escape", "mass"), events.move_to(9.0)],
         vec![events.release(9.0)],
         vec![events.press(4.0, "track"), events.move_to(5.0), cancel],
+        // A second press mid-drag (missed mouse_up) starts a fresh drag whose Escape reverts to the second press's prior value.
+        vec![
+            events.press(2.2, "track"),
+            events.move_to(4.1),
+            events.press(7.2, "track"),
+        ],
+        vec![events.key("Escape", "mass")],
         vec![events.key("End", "mass"), events.key("ArrowLeft", "mass")],
     ];
-    push_slider(&graph, frames, &[2.5, 6.5, 6.5, 3.5, 6.5, 6.5, 6.5, 9.5]).await;
+    push_slider(
+        &graph,
+        frames,
+        &[2.5, 6.5, 6.5, 3.5, 6.5, 6.5, 6.5, 7.5, 4.5, 9.5],
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -6029,6 +6041,19 @@ async fn reloading_playback_keeps_the_deadline_and_ends_a_scrub() {
         .await
         .unwrap();
     assert_eq!(scheduled(&paused, "yr"), ScalarValue::from(25.0));
+    // A second press while scrubbing (missed mouse_up) resets saved_value and resume.
+    deliver_input(
+        &paused,
+        frame(&[e.press(15.0, "track"), e.move_to(20.0), e.press(30.0, "track")]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(scheduled(&paused, "yr"), ScalarValue::from(30.0));
+    deliver_input(&paused, frame(&[e.key("Escape", "mass")]))
+        .await
+        .unwrap();
+    assert_eq!(scheduled(&paused, "yr"), ScalarValue::from(20.0));
+    assert_eq!(scheduled(&paused, "mass.playing"), ScalarValue::from(false));
 }
 
 #[tokio::test]
@@ -10197,6 +10222,8 @@ async fn checkboxes_do_not_retarget_space_or_clear_values_when_choices_change() 
         for (cutoff, actions, expected) in [
             (4, vec![down(), key(types::KEY_PRESS, "Escape")], "[c]"),
             (4, vec![down(), up()], "[c]"), // A repeat cannot undo Escape.
+            (4, vec![down(), Event { ty: types::MOUSE_CANCEL.into(), ..Default::default() }], "[c]"),
+            (4, vec![down(), up()], "[c]"), // A repeat cannot re-arm after mouse_cancel.
             (4, vec![down(), next()], "[c]"), // Moving cancels the press.
             (4, vec![down(), up()], "[c]"),
             (4, vec![down()], "[c]"),       // Space is held on b.

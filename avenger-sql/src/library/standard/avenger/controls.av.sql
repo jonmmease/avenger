@@ -5,6 +5,52 @@ MODULE avenger.controls OPTIONS (
 
 IMPORT MODULE avenger.internal.widgets AS widgets;
 
+CREATE PRIVATE TYPE RadioAction AS
+  STRUCT<kind 'click', idx INT64, token STRING>
+  | STRUCT<kind 'step', delta INT64>;
+
+CREATE PRIVATE TYPE CheckboxesAction AS
+  STRUCT<kind 'click', idx INT64, token STRING>
+  | STRUCT<kind 'step', delta INT64>
+  | STRUCT<kind 'space_down'>
+  | STRUCT<kind 'space_up'>
+  | STRUCT<kind 'clear_held', show_cursor BOOL>
+  | STRUCT<kind 'cancel'>;
+
+CREATE PRIVATE TYPE PlaybackMode AS
+  STRUCT<kind 'idle'>
+  | STRUCT<kind 'playing'>
+  | STRUCT<kind 'scrubbing', saved_value FLOAT64, resume BOOL>;
+
+CREATE PRIVATE TYPE ColorChannel AS 'field' | 'sat' | 'brightness' | 'hue' | 'alpha';
+
+CREATE PRIVATE TYPE PickerEvent AS
+  STRUCT<kind 'popup_open', ticket STRING>
+  | STRUCT<kind 'popup_close'>
+  | STRUCT<kind 'palette', action STRING, pos INT64>
+  | STRUCT<kind 'surface', part ColorChannel, action STRING, x FLOAT64, y FLOAT64>
+  | STRUCT<kind 'input', text STRING>
+  | STRUCT<kind 'submit'>
+  | STRUCT<kind 'clear'>
+  | STRUCT<kind 'cancel'>
+  | STRUCT<kind 'apply'>;
+
+CREATE PRIVATE TYPE PickerDraft AS STRUCT<
+  ticket STRING,
+  original STRING,
+  configuration STRING,
+  paint STRING,
+  line STRING,
+  valid BOOL,
+  hsv STRUCT<h FLOAT64, s FLOAT64, v FLOAT64, a FLOAT64>,
+  idx INT64,
+  drag ColorChannel
+>;
+
+CREATE PRIVATE TYPE PickerState AS
+  STRUCT<kind 'closed', receipt STRING>
+  | STRUCT<kind 'open', draft PickerDraft>;
+
 CREATE PUBLIC COMPONENT button<T>(
   label STRING DEFAULT NULL NOT AGGREGATE
     OPTIONS (excludes = ['content'], description = 'Plain text inside the button. For a chart, use content.'),
@@ -81,7 +127,7 @@ BEGIN
         FROM UNNEST((FROM GROUP ROWS |> AGGREGATE choice_list(col, domain, sort))) AS v WITH OFFSET AS pos
         |> ORDER BY pos
         |> SELECT STRUCT(v AS val, CAST(v AS STRING) AS caption, '' AS section, FALSE AS locked))
-      WHEN sort IN ('ascending', 'descending') THEN ARRAY(
+      ELSE ARRAY(
         FROM GROUP ROWS
         |> WHERE col IS NOT NULL
         |> SELECT DISTINCT col AS val,
@@ -89,7 +135,6 @@ BEGIN
              COALESCE(group_label, '') AS section, COALESCE(option_disabled, FALSE) AS locked
         |> ORDER BY section, IF(sort = 'descending', val, NULL) DESC, val
         |> SELECT STRUCT(val, caption, section, locked))
-      ELSE ERROR('sort must be ascending or descending')
     END
   );
   SET options = ARRAY(
@@ -190,17 +235,16 @@ BEGIN
 END;
 
 CREATE PRIVATE AGGREGATE FUNCTION choice_list<T>(
-  v T, items ARRAY<T> NOT AGGREGATE, direction STRING NOT AGGREGATE
+  v T, items ARRAY<T> NOT AGGREGATE, direction 'ascending' | 'descending' NOT AGGREGATE
 ) RETURNS ARRAY<T> AS (
   CASE
     WHEN items IS NOT NULL THEN ARRAY_DISTINCT(ARRAY_FILTER(items, item -> item IS NOT NULL))
-    WHEN direction IN ('ascending', 'descending') THEN IFNULL(ARRAY(
+    ELSE IFNULL(ARRAY(
       FROM GROUP ROWS
       |> WHERE v IS NOT NULL
       |> SELECT DISTINCT v
       |> ORDER BY IF(direction = 'descending', v, NULL) DESC, v
     ), ARRAY<T>[])
-    ELSE ERROR('sort must be ascending or descending')
   END
 );
 
@@ -242,7 +286,7 @@ BEGIN
         FROM UNNEST((FROM GROUP ROWS |> AGGREGATE choice_list(col, domain, sort))) AS v WITH OFFSET AS pos
         |> ORDER BY pos
         |> SELECT STRUCT(v AS val, CAST(v AS STRING) AS caption, '' AS section, FALSE AS locked))
-      WHEN sort IN ('ascending', 'descending') THEN ARRAY(
+      ELSE ARRAY(
         FROM GROUP ROWS
         |> WHERE col IS NOT NULL
         |> SELECT DISTINCT col AS val,
@@ -250,7 +294,6 @@ BEGIN
              COALESCE(group_label, '') AS section, COALESCE(option_disabled, FALSE) AS locked
         |> ORDER BY section, IF(sort = 'descending', val, NULL) DESC, val
         |> SELECT STRUCT(val, caption, section, locked))
-      ELSE ERROR('sort must be ascending or descending')
     END
   );
   -- Reuse the ordered tokens until the input choices change.
@@ -335,34 +378,43 @@ BEGIN
   -- itself, the literal of the clear item is a non-null key.
   CREATE STREAM actions AS (
     FROM avenger.events
-    |> WHERE (event.type = 'click' AND event.button = 'left' AND event.mark_id = 'option')
-       OR (event.type = 'key_press' AND event.key IN ('ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'))
-    |> SELECT event.type AS type,
-              IF(event.type = 'key_press', event.key, CAST(NULL AS STRING)) AS key,
-              keys.option.pos AS idx, keys.option.token AS token
+    |> MATCH event
+      WHEN { type: 'click', button: 'left', mark_id: 'option', ... } THEN (
+        |> SELECT NEW RadioAction { kind: 'click', idx: keys.option.pos, token: keys.option.token } AS action
+      )
+      WHEN { type: 'key_press', key: 'ArrowRight' | 'ArrowDown', ... } THEN (
+        |> SELECT NEW RadioAction { kind: 'step', delta: 1 } AS action
+      )
+      WHEN { type: 'key_press', key: 'ArrowLeft' | 'ArrowUp', ... } THEN (
+        |> SELECT NEW RadioAction { kind: 'step', delta: -1 } AS action
+      )
+    END
   );
 
   -- Apply every action in order. If the selection disappears, keep it until
   -- the next arrow starts at the first or last visible item.
   INSERT INTO on_change
   FROM STREAM_NEW(actions)
-  |> AGGREGATE ARRAY_AGG(STRUCT(type, key, idx, token) ORDER BY seq) AS batch
+  |> AGGREGATE ARRAY_AGG(action ORDER BY seq) AS batch
   |> WHERE ARRAY_LENGTH(batch) > 0
   |> EXTEND (batch).ARRAY_REDUCE(
        STRUCT(avenger.previous.value AS held, FALSE AS changed),
-       (s, action) -> CASE
-         WHEN IFNULL(ARRAY_LENGTH(avenger.previous.choices), 0) = 0 THEN s
-         WHEN action.type = 'click' THEN
-           IF(action.idx < ARRAY_LENGTH(avenger.previous.choices)
-              AND FORMAT('%T', avenger.previous.choices[SAFE_OFFSET(action.idx)]) = action.token,
-              STRUCT(avenger.previous.choices[SAFE_OFFSET(action.idx)], TRUE), s)
-         ELSE WITH(
-           n AS ARRAY_LENGTH(avenger.previous.choices),
-           pos AS IF(s.held IS NULL AND avenger.previous.clear_label IS NOT NULL, 0, ARRAY_OFFSET(avenger.previous.choices, s.held)),
-           STRUCT(avenger.previous.choices[OFFSET(IF(action.key IN ('ArrowRight', 'ArrowDown'),
-             MOD(IFNULL(pos, -1) + 1, n), MOD(IFNULL(pos, 0) + n - 1, n)))], TRUE)
-         )
-       END
+       (s, action) -> IF(
+         IFNULL(ARRAY_LENGTH(avenger.previous.choices), 0) = 0,
+         s,
+         MATCH action
+           WHEN { kind: 'click', idx, token } THEN
+             IF(idx < ARRAY_LENGTH(avenger.previous.choices)
+                AND FORMAT('%T', avenger.previous.choices[SAFE_OFFSET(idx)]) = token,
+                STRUCT(avenger.previous.choices[SAFE_OFFSET(idx)], TRUE), s)
+           WHEN { kind: 'step', delta } THEN WITH(
+             n AS ARRAY_LENGTH(avenger.previous.choices),
+             pos AS IF(s.held IS NULL AND avenger.previous.clear_label IS NOT NULL, 0, ARRAY_OFFSET(avenger.previous.choices, s.held)),
+             STRUCT(avenger.previous.choices[OFFSET(IF(delta > 0,
+               MOD(IFNULL(pos, -1) + 1, n), MOD(IFNULL(pos, 0) + n - 1, n)))], TRUE)
+           )
+         END
+       )
      ) AS res
   |> WHERE res.changed
   |> SELECT res.held AS value;
@@ -417,13 +469,35 @@ BEGIN
 
   CREATE STREAM actions AS (
     FROM avenger.events
-    |> WHERE (event.type = 'click' AND event.button = 'left' AND event.mark_id = 'option')
-       OR (event.type = 'key_press' AND event.key IN ('ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space', 'Escape'))
-       OR (event.type = 'key_release' AND event.key = 'Space')
-       OR event.type IN ('focus', 'blur', 'reload', 'mouse_cancel')
-    |> SELECT event.type AS type,
-              CASE WHEN event.type IN ('key_press', 'key_release', 'focus', 'blur') THEN event.key ELSE CAST(NULL AS STRING) END AS key,
-              keys.option.pos AS idx, keys.option.token AS token
+    |> MATCH event
+      WHEN { type: 'click', button: 'left', mark_id: 'option', ... } THEN (
+        |> SELECT NEW CheckboxesAction { kind: 'click', idx: keys.option.pos, token: keys.option.token } AS action
+      )
+      WHEN { type: 'key_press', key: 'ArrowRight' | 'ArrowDown', ... } THEN (
+        |> SELECT NEW CheckboxesAction { kind: 'step', delta: 1 } AS action
+      )
+      WHEN { type: 'key_press', key: 'ArrowLeft' | 'ArrowUp', ... } THEN (
+        |> SELECT NEW CheckboxesAction { kind: 'step', delta: -1 } AS action
+      )
+      WHEN { type: 'key_press', key: 'Space', ... } THEN (
+        |> SELECT NEW CheckboxesAction { kind: 'space_down' } AS action
+      )
+      WHEN { type: 'key_release', key: 'Space', ... } THEN (
+        |> SELECT NEW CheckboxesAction { kind: 'space_up' } AS action
+      )
+      WHEN { type: 'key_press', key: 'Escape', ... } THEN (
+        |> SELECT NEW CheckboxesAction { kind: 'clear_held', show_cursor: TRUE } AS action
+      )
+      WHEN { type: 'focus', key: 'Tab', ... } THEN (
+        |> SELECT NEW CheckboxesAction { kind: 'clear_held', show_cursor: TRUE } AS action
+      )
+      WHEN { type: 'focus', ... } | { type: 'mouse_cancel' } THEN (
+        |> SELECT NEW CheckboxesAction { kind: 'clear_held', show_cursor: FALSE } AS action
+      )
+      WHEN { type: 'blur', ... } | { type: 'reload' } THEN (
+        |> SELECT NEW CheckboxesAction { kind: 'cancel' } AS action
+      )
+    END
   );
 
   CREATE STREAM updates (
@@ -437,10 +511,10 @@ BEGIN
   INSERT INTO updates
   FROM STREAM_NEW(actions)
   |> AGGREGATE ARRAY_AGG(
-       STRUCT(type, key, token, avenger.previous.choices[SAFE_OFFSET(idx)] AS clicked,
-         IFNULL(ARRAY_LENGTH(avenger.previous.choices), 0) AS n,
-         type = 'key_press' AND key = 'Space' AS space,
-         type IN ('key_press', 'key_release') OR (type = 'focus' AND key = 'Tab') AS show_cursor)
+       STRUCT(
+         action,
+         IFNULL(ARRAY_LENGTH(avenger.previous.choices), 0) AS n
+       )
        ORDER BY seq
      ) AS batch
   |> WHERE ARRAY_LENGTH(batch) > 0
@@ -449,26 +523,70 @@ BEGIN
        (s, e) -> WITH(
          pos AS IFNULL(ARRAY_OFFSET(avenger.previous.choices, s.cursor.item), 0),
          active AS avenger.previous.choices[SAFE_OFFSET(pos)],
-         toggle AS CASE
-           WHEN e.type = 'click' AND e.clicked IS NOT NULL AND FORMAT('%T', e.clicked) = e.token THEN e.clicked
-           WHEN e.type = 'key_release' AND s.cursor.held = active THEN active
-         END,
-         STRUCT(
-           IF(toggle IS NULL, s.picked,
-              ARRAY_FILTER(avenger.previous.choices, v -> (ARRAY_OFFSET(s.picked, v) IS NOT NULL) != (v = toggle))) AS picked,
-           s.changed OR toggle IS NOT NULL AS changed,
-           STRUCT(
-             CASE
-               WHEN toggle IS NOT NULL THEN toggle
-               WHEN e.n > 0 AND e.type = 'key_press' AND e.key NOT IN ('Space', 'Escape')
-                 THEN avenger.previous.choices[OFFSET(MOD(pos + IF(e.key IN ('ArrowRight', 'ArrowDown'), 1, e.n - 1), e.n))]
-               ELSE s.cursor.item
-             END AS item,
-             IF(e.space, IF(s.cursor.down, s.cursor.held, active), NULL) AS held,
-             e.space OR (s.cursor.down AND e.type NOT IN ('key_release', 'blur', 'reload')) AS down,
-             e.show_cursor
-           ) AS cursor
-         )
+         MATCH e.action
+           WHEN { kind: 'click', idx, token } THEN WITH(
+             clicked AS avenger.previous.choices[SAFE_OFFSET(idx)],
+             valid AS clicked IS NOT NULL AND FORMAT('%T', clicked) = token,
+             STRUCT(
+               IF(valid,
+                 ARRAY_FILTER(avenger.previous.choices, v -> (ARRAY_OFFSET(s.picked, v) IS NOT NULL) != (v = clicked)),
+                 s.picked) AS picked,
+               s.changed OR valid AS changed,
+               STRUCT(
+                 IF(valid, clicked, s.cursor.item) AS item,
+                 CAST(NULL AS T) AS held,
+                 s.cursor.down AS down,
+                 FALSE AS show_cursor
+               ) AS cursor
+             )
+           )
+           WHEN { kind: 'step', delta } THEN STRUCT(
+             s.picked,
+             s.changed,
+             STRUCT(
+               IF(e.n > 0,
+                 avenger.previous.choices[OFFSET(MOD(pos + IF(delta > 0, 1, e.n - 1), e.n))],
+                 s.cursor.item) AS item,
+               CAST(NULL AS T) AS held,
+               s.cursor.down AS down,
+               TRUE AS show_cursor
+             ) AS cursor
+           )
+           WHEN { kind: 'space_down' } THEN STRUCT(
+             s.picked,
+             s.changed,
+             STRUCT(
+               s.cursor.item AS item,
+               IF(s.cursor.down, s.cursor.held, active) AS held,
+               TRUE AS down,
+               TRUE AS show_cursor
+             ) AS cursor
+           )
+           WHEN { kind: 'space_up' } THEN WITH(
+             toggle AS IF(s.cursor.held = active, active, NULL),
+             STRUCT(
+               IF(toggle IS NULL, s.picked,
+                 ARRAY_FILTER(avenger.previous.choices, v -> (ARRAY_OFFSET(s.picked, v) IS NOT NULL) != (v = toggle))) AS picked,
+               s.changed OR toggle IS NOT NULL AS changed,
+               STRUCT(
+                 IF(toggle IS NOT NULL, toggle, s.cursor.item) AS item,
+                 CAST(NULL AS T) AS held,
+                 FALSE AS down,
+                 TRUE AS show_cursor
+               ) AS cursor
+             )
+           )
+           WHEN { kind: 'clear_held', show_cursor } THEN STRUCT(
+             s.picked,
+             s.changed,
+             STRUCT(s.cursor.item AS item, CAST(NULL AS T) AS held, s.cursor.down AS down, show_cursor AS show_cursor) AS cursor
+           )
+           WHEN { kind: 'cancel' } THEN STRUCT(
+             s.picked,
+             s.changed,
+             STRUCT(s.cursor.item AS item, CAST(NULL AS T) AS held, FALSE AS down, FALSE AS show_cursor) AS cursor
+           )
+         END
        )
      ) AS res
   |> SELECT res.picked, res.changed, res.cursor;
@@ -617,24 +735,31 @@ OPTIONS (
 )
 BEGIN
   DECLARE bounds ARRAY<T>;
-  DECLARE dragging BOOL DEFAULT FALSE;
-  DECLARE saved T;
+  DECLARE drag_state STRUCT<kind 'idle'> | STRUCT<kind 'dragging', saved T> DEFAULT { kind: 'idle' };
 
   -- The fitted extent follows the input rows without writing the caller's variable.
   SET bounds = (FROM GROUP ROWS |> AGGREGATE slider_bounds(col, domain, step));
 
   CREATE STREAM actions AS (
     FROM avenger.events
-    |> WHERE (event.type = 'mouse_down' AND event.button = 'left' AND event.mark_id IN ('track', 'thumb'))
-      OR (event.type = 'mouse_up' AND event.button = 'left')
-      OR event.type IN ('cursor_moved', 'mouse_cancel', 'blur', 'reload')
-      OR (event.type = 'key_press' AND event.key IN (
-        'Home', 'End', 'ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp', 'PageDown', 'PageUp', 'Escape'))
-    |> EXTEND inverted.track.x AS pointed
-    |> SELECT IF(event.type = 'key_press', event.key, event.type) AS action, pointed
+    |> MATCH event
+      WHEN { type: 'mouse_down', button: 'left', mark_id: 'track' | 'thumb', ... } THEN (
+        |> SELECT 'mouse_down' AS action, inverted.track.x AS pointed
+      )
+      WHEN { type: 'mouse_up', button: 'left', ... } | { type: 'cursor_moved', ... } | { type: 'mouse_cancel' } | { type: 'reload' } | { type: 'blur', ... } THEN (
+        |> SELECT event.type AS action, inverted.track.x AS pointed
+      )
+      WHEN { type: 'key_press', key, ... } WHERE key IN ('Home', 'End', 'ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp', 'PageDown', 'PageUp', 'Escape') THEN (
+        |> SELECT key AS action, inverted.track.x AS pointed
+      )
+    END
   );
 
-  CREATE STREAM updates (pos T, changed BOOL, dragging BOOL, saved T);
+  CREATE STREAM updates (
+    pos T,
+    changed BOOL,
+    drag STRUCT<kind 'idle'> | STRUCT<kind 'dragging', saved T>
+  );
 
   -- Apply the frame in order. Keep the value before a press, including NULL.
   INSERT INTO updates
@@ -645,25 +770,36 @@ BEGIN
      ) AS batch
   |> WHERE ARRAY_LENGTH(batch) > 0
   |> EXTEND (batch).ARRAY_REDUCE(
-       STRUCT(avenger.previous.value AS pos, FALSE AS changed, avenger.previous.dragging AS held, avenger.previous.saved AS undo),
-       (s, e) -> CASE
-         WHEN e.action IN ('Escape', 'mouse_cancel') AND s.held THEN STRUCT(s.undo, TRUE, FALSE, NULL)
-         WHEN e.action IN ('mouse_up', 'blur', 'reload') THEN STRUCT(s.pos, s.changed, FALSE, NULL)
-         WHEN e.lo IS NULL OR e.hi IS NULL THEN s
-         WHEN e.action = 'mouse_down' AND e.snapped IS NOT NULL THEN STRUCT(e.snapped, TRUE, TRUE, s.pos)
-         WHEN e.action = 'cursor_moved' AND s.held AND e.snapped IS NOT NULL
-           THEN REPLACE_FIELDS(s, e.snapped AS pos, TRUE AS changed)
-         WHEN s.held OR e.action IN ('cursor_moved', 'mouse_down', 'mouse_cancel', 'Escape') THEN s
-         ELSE REPLACE_FIELDS(s, slider_move(
-           GREATEST(e.start_at, LEAST(e.end_at, IFNULL(s.pos, e.start_at))), e) AS pos, TRUE AS changed)
+       STRUCT(avenger.previous.value AS pos, FALSE AS changed, avenger.previous.drag_state AS drag),
+       (s, e) -> MATCH s.drag
+         WHEN { kind: 'dragging', saved } THEN CASE
+           WHEN e.action IN ('Escape', 'mouse_cancel')
+             THEN STRUCT(saved AS pos, TRUE AS changed, STRUCT('idle' AS kind) AS drag)
+           WHEN e.action IN ('mouse_up', 'blur', 'reload')
+             THEN STRUCT(s.pos AS pos, s.changed AS changed, STRUCT('idle' AS kind) AS drag)
+           WHEN e.lo IS NULL OR e.hi IS NULL THEN s
+           WHEN e.action = 'mouse_down' AND e.snapped IS NOT NULL
+             THEN STRUCT(e.snapped AS pos, TRUE AS changed, STRUCT('dragging' AS kind, s.pos AS saved) AS drag)
+           WHEN e.action = 'cursor_moved' AND e.snapped IS NOT NULL
+             THEN REPLACE_FIELDS(s, e.snapped AS pos, TRUE AS changed)
+           ELSE s
+         END
+         WHEN { kind: 'idle' } THEN CASE
+           WHEN e.lo IS NULL OR e.hi IS NULL THEN s
+           WHEN e.action = 'mouse_down' AND e.snapped IS NOT NULL
+             THEN STRUCT(e.snapped AS pos, TRUE AS changed, STRUCT('dragging' AS kind, s.pos AS saved) AS drag)
+           WHEN e.action IN ('mouse_up', 'blur', 'reload', 'cursor_moved', 'mouse_down', 'mouse_cancel', 'Escape') THEN s
+           ELSE REPLACE_FIELDS(s, slider_move(
+             GREATEST(e.start_at, LEAST(e.end_at, IFNULL(s.pos, e.start_at))), e) AS pos, TRUE AS changed)
+         END
        END
      ) AS res
-  |> SELECT res.pos, res.changed, res.held AS dragging, res.undo AS saved;
+  |> SELECT res.pos, res.changed, res.drag;
 
-  SET (dragging, saved) = STREAM_REDUCE(
+  SET drag_state = STREAM_REDUCE(
     updates,
-    STRUCT(avenger.previous.dragging, avenger.previous.saved),
-    (_, u) -> STRUCT(u.dragging, u.saved)
+    avenger.previous.drag_state,
+    (_, u) -> u.drag
   );
 
   INSERT INTO on_change
@@ -735,17 +871,28 @@ BEGIN
 
   CREATE STREAM actions AS (
     FROM avenger.events
-    |> WHERE (event.type = 'mouse_down' AND event.button = 'left' AND event.mark_id IN ('track', 'low', 'high'))
-      OR (event.type = 'mouse_up' AND event.button = 'left')
-      OR event.type IN ('cursor_moved', 'mouse_cancel', 'focus', 'blur', 'reload')
-      OR (event.type = 'key_release' AND event.key = 'Space')
-      OR (event.type = 'key_press' AND event.key IN (
-        'Home', 'End', 'ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp', 'PageDown', 'PageUp', 'Space', 'Escape'))
-    |> EXTEND inverted.track.x AS pointed
-    |> SELECT IF(event.type = 'key_press', event.key, event.type) AS action, pointed,
-              event.type = 'mouse_down' AND event.mark_id IN ('low', 'high') AS on_thumb,
-              event.type = 'key_press' AND event.key NOT IN ('Space', 'Escape') AS move_key,
-              event.type IN ('key_press', 'key_release') OR (event.type = 'focus' AND event.key = 'Tab') AS show_cursor
+    |> MATCH event
+      WHEN { type: 'mouse_down', button: 'left', mark_id, ... } WHERE mark_id IN ('track', 'low', 'high') THEN (
+        |> SELECT 'mouse_down' AS action, inverted.track.x AS pointed,
+                  mark_id IN ('low', 'high') AS on_thumb, FALSE AS move_key, FALSE AS show_cursor
+      )
+      WHEN { type: 'mouse_up', button: 'left', ... } | { type: 'cursor_moved', ... } | { type: 'mouse_cancel' } | { type: 'reload' } | { type: 'blur', ... } THEN (
+        |> SELECT event.type AS action, inverted.track.x AS pointed,
+                  FALSE AS on_thumb, FALSE AS move_key, FALSE AS show_cursor
+      )
+      WHEN { type: 'focus', key, ... } THEN (
+        |> SELECT 'focus' AS action, inverted.track.x AS pointed,
+                  FALSE AS on_thumb, FALSE AS move_key, IFNULL(key = 'Tab', FALSE) AS show_cursor
+      )
+      WHEN { type: 'key_release', key: 'Space', ... } THEN (
+        |> SELECT 'key_release' AS action, inverted.track.x AS pointed,
+                  FALSE AS on_thumb, FALSE AS move_key, TRUE AS show_cursor
+      )
+      WHEN { type: 'key_press', key, ... } WHERE key IN ('Home', 'End', 'ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp', 'PageDown', 'PageUp', 'Space', 'Escape') THEN (
+        |> SELECT key AS action, inverted.track.x AS pointed,
+                  FALSE AS on_thumb, key NOT IN ('Space', 'Escape') AS move_key, TRUE AS show_cursor
+      )
+    END
   );
 
   CREATE STREAM updates (
@@ -892,13 +1039,11 @@ OPTIONS (
   description = 'Draws a play/pause, step, and timeline scrubber control that animates a numeric variable.'
 )
 BEGIN
+  DECLARE mode PlaybackMode DEFAULT { kind: 'idle' };
   DECLARE playing BOOL DEFAULT FALSE;
   DECLARE dragging BOOL DEFAULT FALSE;
   DECLARE hovered STRING DEFAULT '';
   DECLARE ring BOOL DEFAULT FALSE;
-
-  DECLARE saved_value FLOAT64;
-  DECLARE saved_playing BOOL DEFAULT FALSE;
   DECLARE known_low FLOAT64;
   DECLARE known_high FLOAT64;
 
@@ -929,13 +1074,23 @@ BEGIN
   -- End the drag at its current value, leaving ordinary playback alone.
   CREATE STREAM buttons AS (
     FROM avenger.events AS e
-    |> WHERE e.event.type = 'reload'
-      OR (e.event.type = 'click' AND e.event.button = 'left' AND e.event.mark_id IN ('prev', 'play', 'next'))
-      OR (e.event.type = 'key_press' AND e.event.key IN (
-        'ArrowRight', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', 'Space'))
-    |> SELECT CASE e.event.type WHEN 'reload' THEN 'interrupted' WHEN 'click' THEN e.event.mark_id ELSE e.event.key END AS action,
-      e.domain.track.x[SAFE_OFFSET(0)] AS captured_low,
-      e.domain.track.x[SAFE_OFFSET(1)] AS captured_high
+    |> MATCH e.event
+      WHEN { type: 'reload' } THEN (
+        |> SELECT 'interrupted' AS action,
+          e.domain.track.x[SAFE_OFFSET(0)] AS captured_low,
+          e.domain.track.x[SAFE_OFFSET(1)] AS captured_high
+      )
+      WHEN { type: 'click', button: 'left', mark_id, ... } WHERE mark_id IN ('prev', 'play', 'next') THEN (
+        |> SELECT mark_id AS action,
+          e.domain.track.x[SAFE_OFFSET(0)] AS captured_low,
+          e.domain.track.x[SAFE_OFFSET(1)] AS captured_high
+      )
+      WHEN { type: 'key_press', key, ... } WHERE key IN ('ArrowRight', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', 'Space') THEN (
+        |> SELECT key AS action,
+          e.domain.track.x[SAFE_OFFSET(0)] AS captured_low,
+          e.domain.track.x[SAFE_OFFSET(1)] AS captured_high
+      )
+    END
   );
 
   CREATE STREAM pulses (action STRING);
@@ -948,10 +1103,7 @@ BEGIN
   CREATE STREAM updates (
     pos FLOAT64,
     changed BOOL,
-    playing BOOL,
-    dragging BOOL,
-    saved_value FLOAT64,
-    saved_playing BOOL,
+    mode PlaybackMode,
     known_low FLOAT64,
     known_high FLOAT64
   );
@@ -982,55 +1134,76 @@ BEGIN
        STRUCT(
          avenger.previous.value AS pos,
          FALSE AS changed,
-         avenger.previous.playing AS active,
-         avenger.previous.dragging AS held,
-         avenger.previous.saved_value AS undo,
-         avenger.previous.saved_playing AS resume
+         avenger.previous.mode AS mode
        ),
-       (s, e) -> CASE
-         WHEN e.action = 'press' THEN STRUCT(IFNULL(e.snapped, s.pos), s.changed OR e.snapped IS NOT NULL, FALSE, TRUE, s.pos, s.active)
-         WHEN e.action = 'motion' THEN REPLACE_FIELDS(s, IFNULL(e.snapped, s.pos) AS pos, s.changed OR e.snapped IS NOT NULL AS changed)
-         WHEN e.action = 'cancel' THEN REPLACE_FIELDS(s, s.undo AS pos, TRUE AS changed, s.resume AS active, FALSE AS held)
-         WHEN e.action IN ('release', 'interrupted') THEN REPLACE_FIELDS(s, FALSE AS held)
-         WHEN s.held THEN s
-         WHEN e.action IN ('Space', 'play') THEN REPLACE_FIELDS(s,
-           IF(NOT s.active AND NOT IFNULL(avenger.previous.loop, TRUE) AND s.pos >= e.hi, e.lo, s.pos) AS pos,
-           s.changed OR (NOT s.active AND NOT IFNULL(avenger.previous.loop, TRUE) AND s.pos >= e.hi) AS changed,
-           NOT s.active AS active)
-         WHEN e.action = 'Home' THEN REPLACE_FIELDS(s, e.lo AS pos, TRUE AS changed)
-         WHEN e.action = 'End' THEN REPLACE_FIELDS(s, e.hi AS pos, TRUE AS changed, IFNULL(avenger.previous.loop, TRUE) AND s.active AS active)
-         WHEN e.action = 'advance' AND NOT s.active THEN s
-         ELSE REPLACE_FIELDS(s,
-           GREATEST(e.lo, LEAST(e.hi, e.lo + e.unit * IF(IFNULL(avenger.previous.loop, TRUE),
-             (IF(s.pos >= e.hi, e.last_index, ROUND((IFNULL(s.pos, e.lo) - e.lo) / e.unit)) + e.delta)
-             - FLOOR((IF(s.pos >= e.hi, e.last_index, ROUND((IFNULL(s.pos, e.lo) - e.lo) / e.unit)) + e.delta) / (e.last_index + 1)) * (e.last_index + 1),
-             (IF(s.pos >= e.hi, e.last_index, ROUND((IFNULL(s.pos, e.lo) - e.lo) / e.unit)) + e.delta)))) AS pos,
-           TRUE AS changed,
-           IF(e.action = 'advance' AND NOT IFNULL(avenger.previous.loop, TRUE) AND IFNULL(s.pos, e.lo) + e.unit >= e.hi - e.unit * 1e-9, FALSE, s.active) AS active)
+       (s, e) -> MATCH s.mode
+         WHEN { kind: 'scrubbing', saved_value, resume } THEN CASE
+           WHEN e.action = 'press' THEN STRUCT(
+             IFNULL(e.snapped, s.pos) AS pos,
+             s.changed OR e.snapped IS NOT NULL AS changed,
+             NEW PlaybackMode { kind: 'scrubbing', saved_value: s.pos, resume: FALSE } AS mode)
+           WHEN e.action = 'motion' THEN REPLACE_FIELDS(s,
+             IFNULL(e.snapped, s.pos) AS pos,
+             s.changed OR e.snapped IS NOT NULL AS changed)
+           WHEN e.action = 'cancel' THEN STRUCT(
+             saved_value AS pos,
+             TRUE AS changed,
+             IF(resume, NEW PlaybackMode { kind: 'playing' }, NEW PlaybackMode { kind: 'idle' }) AS mode)
+           WHEN e.action IN ('release', 'interrupted') THEN REPLACE_FIELDS(s,
+             NEW PlaybackMode { kind: 'idle' } AS mode)
+           ELSE s
+         END
+         WHEN { kind: 'idle' } | { kind: 'playing' } THEN CASE
+           WHEN e.action = 'press' THEN STRUCT(
+             IFNULL(e.snapped, s.pos) AS pos,
+             s.changed OR e.snapped IS NOT NULL AS changed,
+             NEW PlaybackMode { kind: 'scrubbing', saved_value: s.pos, resume: s.mode.kind = 'playing' } AS mode)
+           WHEN e.action IN ('motion', 'cancel', 'release', 'interrupted') THEN s
+           WHEN e.action IN ('Space', 'play') THEN REPLACE_FIELDS(s,
+             IF(s.mode.kind = 'idle' AND NOT IFNULL(avenger.previous.loop, TRUE) AND s.pos >= e.hi, e.lo, s.pos) AS pos,
+             s.changed OR (s.mode.kind = 'idle' AND NOT IFNULL(avenger.previous.loop, TRUE) AND s.pos >= e.hi) AS changed,
+             IF(s.mode.kind = 'playing', NEW PlaybackMode { kind: 'idle' }, NEW PlaybackMode { kind: 'playing' }) AS mode)
+           WHEN e.action = 'Home' THEN REPLACE_FIELDS(s, e.lo AS pos, TRUE AS changed)
+           WHEN e.action = 'End' THEN REPLACE_FIELDS(s,
+             e.hi AS pos,
+             TRUE AS changed,
+             IF(IFNULL(avenger.previous.loop, TRUE) AND s.mode.kind = 'playing', NEW PlaybackMode { kind: 'playing' }, NEW PlaybackMode { kind: 'idle' }) AS mode)
+           WHEN e.action = 'advance' AND s.mode.kind = 'idle' THEN s
+           ELSE REPLACE_FIELDS(s,
+             GREATEST(e.lo, LEAST(e.hi, e.lo + e.unit * IF(IFNULL(avenger.previous.loop, TRUE),
+               (IF(s.pos >= e.hi, e.last_index, ROUND((IFNULL(s.pos, e.lo) - e.lo) / e.unit)) + e.delta)
+               - FLOOR((IF(s.pos >= e.hi, e.last_index, ROUND((IFNULL(s.pos, e.lo) - e.lo) / e.unit)) + e.delta) / (e.last_index + 1)) * (e.last_index + 1),
+               (IF(s.pos >= e.hi, e.last_index, ROUND((IFNULL(s.pos, e.lo) - e.lo) / e.unit)) + e.delta)))) AS pos,
+             TRUE AS changed,
+             IF(e.action = 'advance' AND NOT IFNULL(avenger.previous.loop, TRUE) AND IFNULL(s.pos, e.lo) + e.unit >= e.hi - e.unit * 1e-9,
+               NEW PlaybackMode { kind: 'idle' }, s.mode) AS mode)
+         END
        END
      ) AS reduced
   |> EXTEND batch[SAFE_OFFSET(ARRAY_LENGTH(batch) - 1)] AS recent
   |> SELECT
        reduced.pos,
        reduced.changed,
-       reduced.active AS playing,
-       reduced.held AS dragging,
-       reduced.undo AS saved_value,
-       reduced.resume AS saved_playing,
+       reduced.mode,
        COALESCE(avenger.previous.domain[SAFE_OFFSET(0)], recent.lo, avenger.previous.known_low) AS known_low,
        COALESCE(avenger.previous.domain[SAFE_OFFSET(1)], recent.hi, avenger.previous.known_high) AS known_high;
 
-  SET (playing, dragging, saved_value, saved_playing, known_low, known_high) = STREAM_REDUCE(
+  SET (mode, playing, dragging, known_low, known_high) = STREAM_REDUCE(
     updates,
     STRUCT(
+      avenger.previous.mode,
       avenger.previous.playing,
       avenger.previous.dragging,
-      avenger.previous.saved_value,
-      avenger.previous.saved_playing,
       avenger.previous.known_low,
       avenger.previous.known_high
     ),
-    (_, u) -> STRUCT(u.playing, u.dragging, u.saved_value, u.saved_playing, u.known_low, u.known_high)
+    (_, u) -> STRUCT(
+      u.mode,
+      u.mode.kind = 'playing',
+      u.mode.kind = 'scrubbing',
+      u.known_low,
+      u.known_high
+    )
   );
 
   INSERT INTO on_change
@@ -1346,21 +1519,24 @@ END;
 
 -- Each focus stop writes into a shared picker stream. Global provenance
 -- orders all events chronologically before reducing the draft or receipt.
-CREATE PRIVATE COMPONENT color_presets<D>(
-  OUT events STREAM (ticket STRING, part STRING, action STRING, x FLOAT64, y FLOAT64),
-  colors ARRAY<STRING> NOT AGGREGATE, draft D NOT AGGREGATE,
+CREATE PRIVATE COMPONENT color_presets(
+  OUT events STREAM (event PickerEvent),
+  colors ARRAY<STRING> NOT AGGREGATE, draft PickerDraft NOT AGGREGATE,
   custom BOOL NOT AGGREGATE
 )
 OPTIONS (focusable = TRUE)
 BEGIN
   INSERT INTO events
   FROM STREAM_NEW(avenger.events)
-  |> WHERE popup_session IS NOT NULL AND (
-    (event.type = 'click' AND event.button = 'left' AND event.mark_id = 'chip') OR
-    (event.type = 'key_press' AND event.key IN ('ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'Enter', 'Space')))
-  |> SELECT popup_session AS ticket, 'palette' AS part,
-            IF(event.type = 'key_press', event.key, 'click') AS action,
-            CAST(keys.chip.pos AS FLOAT64) AS x, CAST(NULL AS FLOAT64) AS y;
+  |> WHERE popup_session IS NOT NULL
+  |> MATCH event
+    WHEN { type: 'click', button: 'left', mark_id: 'chip', ... } THEN (
+      |> SELECT NEW PickerEvent { kind: 'palette', action: 'click', pos: keys.chip.pos } AS event
+    )
+    WHEN { type: 'key_press', key, ... } WHERE key IN ('ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'Enter', 'Space') THEN (
+      |> SELECT NEW PickerEvent { kind: 'palette', action: key, pos: keys.chip.pos } AS event
+    )
+  END;
 
   FROM UNNEST(colors) AS ink WITH OFFSET AS pos
   |> EXTEND COLOR_TO_HSV(ink) AS tone, MOD(pos, 8) * 30 AS left_x, DIV(pos, 8) * 30 AS top_y
@@ -1384,23 +1560,29 @@ BEGIN
   ) AS chart;
 END;
 
-CREATE PRIVATE COMPONENT color_surface<D>(
-  OUT events STREAM (ticket STRING, part STRING, action STRING, x FLOAT64, y FLOAT64),
-  channel STRING NOT AGGREGATE, draft D NOT AGGREGATE
+CREATE PRIVATE COMPONENT color_surface(
+  OUT events STREAM (event PickerEvent),
+  channel ColorChannel NOT AGGREGATE, draft PickerDraft NOT AGGREGATE
 )
 OPTIONS (focusable = TRUE)
 BEGIN
   INSERT INTO events
   FROM STREAM_NEW(avenger.events)
-  |> WHERE popup_session IS NOT NULL AND (
-    (event.type = 'mouse_down' AND event.mark_id = 'surface' AND event.button = 'left') OR
-    (event.type = 'cursor_moved' AND inverted.surface.x IS NOT NULL) OR
-    (event.type = 'mouse_up' AND event.button = 'left') OR
-    event.type IN ('mouse_cancel', 'blur', 'reload') OR
-    (event.type = 'key_press' AND event.key IN ('ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
-      'Home', 'End', 'PageUp', 'PageDown', 'Enter')))
-  |> SELECT popup_session AS ticket, channel AS part, IF(event.type = 'key_press', event.key, event.type) AS action,
-            inverted.surface.x AS x, inverted.surface.y AS y;
+  |> WHERE popup_session IS NOT NULL
+  |> MATCH event
+    WHEN { type: 'mouse_down', mark_id: 'surface', button: 'left', ... } THEN (
+      |> SELECT NEW PickerEvent { kind: 'surface', part: channel, action: 'mouse_down', x: inverted.surface.x, y: inverted.surface.y } AS event
+    )
+    WHEN { type: 'cursor_moved', ... } WHERE inverted.surface.x IS NOT NULL THEN (
+      |> SELECT NEW PickerEvent { kind: 'surface', part: channel, action: 'cursor_moved', x: inverted.surface.x, y: inverted.surface.y } AS event
+    )
+    WHEN { type: 'mouse_up', button: 'left', ... } | { type: 'mouse_cancel' } | { type: 'reload' } | { type: 'blur', ... } THEN (
+      |> SELECT NEW PickerEvent { kind: 'surface', part: channel, action: event.type, x: inverted.surface.x, y: inverted.surface.y } AS event
+    )
+    WHEN { type: 'key_press', key, ... } WHERE key IN ('ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', 'Enter') THEN (
+      |> SELECT NEW PickerEvent { kind: 'surface', part: channel, action: key, x: inverted.surface.x, y: inverted.surface.y } AS event
+    )
+  END;
 
   -- One strip per column. The field adds a translucent black row at each
   -- brightness level, keeping the number of marks linear in width + height.
@@ -1461,75 +1643,83 @@ CREATE PRIVATE FUNCTION picker_step(v FLOAT64, limit_at FLOAT64, action STRING, 
 
 -- Keep floating point channels throughout the gesture. Converting the last
 -- sample back to HSV would lose the hue on gray and saturation on black.
-CREATE PRIVATE FUNCTION picker_move<T, E>(d T, e E) AS (
-  WITH(t AS d.hsv, p AS e.x / IF(e.part = 'field', 240.0, 192.0),
-    changed AS CASE e.part
+CREATE PRIVATE FUNCTION picker_move(
+  d PickerDraft, part ColorChannel, action STRING, x FLOAT64, y FLOAT64
+) AS (
+  WITH(t AS d.hsv, p AS x / IF(part = 'field', 240.0, 192.0),
+    changed AS CASE part
       WHEN 'field' THEN REPLACE_FIELDS(t,
-        IF(e.action IN ('ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'), t.s,
-          picker_step(t.s * 100, 100, e.action, p) / 100) AS s,
-        IF(e.action IN ('ArrowLeft', 'ArrowRight', 'Home', 'End'), t.v,
-          picker_step(t.v * 100, 100, e.action, 1 - e.y / 120.0) / 100) AS v)
-      WHEN 'sat' THEN REPLACE_FIELDS(t, picker_step(t.s * 100, 100, e.action, p) / 100 AS s)
-      WHEN 'brightness' THEN REPLACE_FIELDS(t, picker_step(t.v * 100, 100, e.action, p) / 100 AS v)
-      WHEN 'hue' THEN REPLACE_FIELDS(t, picker_step(t.h, 360, e.action, p) AS h)
-      ELSE REPLACE_FIELDS(t, picker_step(t.a * 100, 100, e.action, p) / 100 AS a) END,
+        IF(action IN ('ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'), t.s,
+          picker_step(t.s * 100, 100, action, p) / 100) AS s,
+        IF(action IN ('ArrowLeft', 'ArrowRight', 'Home', 'End'), t.v,
+          picker_step(t.v * 100, 100, action, 1 - y / 120.0) / 100) AS v)
+      WHEN 'sat' THEN REPLACE_FIELDS(t, picker_step(t.s * 100, 100, action, p) / 100 AS s)
+      WHEN 'brightness' THEN REPLACE_FIELDS(t, picker_step(t.v * 100, 100, action, p) / 100 AS v)
+      WHEN 'hue' THEN REPLACE_FIELDS(t, picker_step(t.h, 360, action, p) AS h)
+      ELSE REPLACE_FIELDS(t, picker_step(t.a * 100, 100, action, p) / 100 AS a) END,
     ink AS COLOR_FROM_HSV(changed.h, changed.s, changed.v, changed.a),
     REPLACE_FIELDS(d, changed AS hsv, ink AS paint, ink AS line, TRUE AS valid,
-      IF(e.action IN ('mouse_down', 'cursor_moved'), e.part, NULL) AS drag))
+      IF(action IN ('mouse_down', 'cursor_moved'), part, CAST(NULL AS ColorChannel)) AS drag))
 );
 
-CREATE PRIVATE FUNCTION picker_edit<T, E>(d T, e E, colors ARRAY<STRING>, custom BOOL, opacity BOOL) AS (
-  CASE
-    WHEN e.part = 'clear' THEN REPLACE_FIELDS(d, NULL AS paint, '' AS line, TRUE AS valid)
-    WHEN e.part = 'input' THEN WITH(
-      digits AS IF(STARTS_WITH(e.action, '#'), SUBSTR(e.action, 2), e.action),
+CREATE PRIVATE FUNCTION picker_edit(
+  d PickerDraft, e PickerEvent, colors ARRAY<STRING>, custom BOOL, opacity BOOL
+) AS (
+  MATCH e
+    WHEN { kind: 'clear' } THEN REPLACE_FIELDS(d, CAST(NULL AS STRING) AS paint, '' AS line, TRUE AS valid)
+    WHEN { kind: 'input', text } THEN WITH(
+      digits AS IF(STARTS_WITH(text, '#'), SUBSTR(text, 2), text),
       ink AS IF(REGEXP_CONTAINS(digits, r'^[0-9a-fA-F]+$')
         AND (LENGTH(digits) IN (3, 6) OR (opacity AND LENGTH(digits) IN (4, 8))),
                 COLOR_HEX(CONCAT('#', digits)), NULL),
-      IF(ink IS NULL, REPLACE_FIELDS(d, e.action AS line, FALSE AS valid),
-        REPLACE_FIELDS(d, ink AS paint, e.action AS line, TRUE AS valid, picker_hsv(ink, d.hsv.h) AS hsv)))
-    WHEN e.part = 'palette' THEN WITH(
+      IF(ink IS NULL, REPLACE_FIELDS(d, text AS line, FALSE AS valid),
+        REPLACE_FIELDS(d, ink AS paint, text AS line, TRUE AS valid, picker_hsv(ink, d.hsv.h) AS hsv)))
+    WHEN { kind: 'palette', action, pos AS raw_pos, ... } THEN WITH(
       -- A hex or field edit can select a different swatch. Resume there
       -- when the user returns to the palette with the keyboard.
       current_idx AS IF(custom, IFNULL(ARRAY_OFFSET(colors, d.paint), d.idx), d.idx),
       last_idx AS ARRAY_LENGTH(colors) - 1,
-      pos AS GREATEST(0, LEAST(last_idx, CASE e.action
-        WHEN 'click' THEN CAST(e.x AS INT64)
+      pos AS GREATEST(0, LEAST(last_idx, CASE action
+        WHEN 'click' THEN raw_pos
         WHEN 'Home' THEN 0 WHEN 'End' THEN last_idx
         WHEN 'ArrowLeft' THEN current_idx - 1 WHEN 'ArrowRight' THEN current_idx + 1
         WHEN 'ArrowUp' THEN current_idx - 8 WHEN 'ArrowDown' THEN current_idx + 8 ELSE current_idx END)),
       ink AS colors[SAFE_OFFSET(pos)],
-      IF(custom OR e.action IN ('click', 'Enter', 'Space'),
+      IF(custom OR action IN ('click', 'Enter', 'Space'),
         REPLACE_FIELDS(d, pos AS idx, ink AS paint, ink AS line, TRUE AS valid, picker_hsv(ink, d.hsv.h) AS hsv),
         REPLACE_FIELDS(d, pos AS idx)))
-    WHEN e.part NOT IN ('field', 'sat', 'brightness', 'hue', 'alpha') OR e.action = 'Enter' THEN d
-    WHEN e.action IN ('mouse_up', 'mouse_cancel', 'blur', 'reload') THEN REPLACE_FIELDS(d, NULL AS drag)
-    WHEN e.action = 'cursor_moved' AND (d.drag IS DISTINCT FROM e.part OR e.x IS NULL) THEN d
-    ELSE picker_move(d, e)
+    WHEN { kind: 'surface', part, action, x, y, ... } THEN CASE
+      WHEN action = 'Enter' THEN d
+      WHEN action IN ('mouse_up', 'mouse_cancel', 'blur', 'reload') THEN REPLACE_FIELDS(d, CAST(NULL AS ColorChannel) AS drag)
+      WHEN action = 'cursor_moved' AND (d.drag IS DISTINCT FROM part OR x IS NULL) THEN d
+      ELSE picker_move(d, part, action, x, y)
+    END
+    ELSE d
   END
 );
 
-CREATE PRIVATE COMPONENT color_actions<D>(
-  OUT events STREAM (ticket STRING, part STRING, action STRING, x FLOAT64, y FLOAT64),
-  saved STRING NOT AGGREGATE, draft D NOT AGGREGATE,
+CREATE PRIVATE COMPONENT color_actions(
+  OUT events STREAM (event PickerEvent),
+  saved STRING NOT AGGREGATE, draft PickerDraft NOT AGGREGATE,
   custom BOOL NOT AGGREGATE, clear_name STRING NOT AGGREGATE
 )
 BEGIN
   CREATE STREAM hex_edits (value STRING);
   CREATE STREAM hex_submits (value STRING);
-  CREATE STREAM button_clicks (value STRING);
+  CREATE STREAM button_clicks (value 'clear' | 'cancel' | 'apply');
 
   CREATE STREAM action_rows AS (
     FROM STREAM_MERGE(
       (FROM hex_edits
-       |> SELECT CAST(NULL AS STRING) AS ticket, 'input' AS part, value AS action,
-                 CAST(NULL AS FLOAT64) AS x, CAST(NULL AS FLOAT64) AS y),
+       |> SELECT NEW PickerEvent { kind: 'input', text: value } AS event),
       (FROM hex_submits
-       |> SELECT CAST(NULL AS STRING) AS ticket, 'submit' AS part, value AS action,
-                 CAST(NULL AS FLOAT64) AS x, CAST(NULL AS FLOAT64) AS y),
+       |> SELECT NEW PickerEvent { kind: 'submit' } AS event),
       (FROM button_clicks
-       |> SELECT CAST(NULL AS STRING) AS ticket, value AS part, CAST(NULL AS STRING) AS action,
-                 CAST(NULL AS FLOAT64) AS x, CAST(NULL AS FLOAT64) AS y)
+       |> SELECT CASE value
+         WHEN 'clear' THEN NEW PickerEvent { kind: 'clear' }
+         WHEN 'cancel' THEN NEW PickerEvent { kind: 'cancel' }
+         WHEN 'apply' THEN NEW PickerEvent { kind: 'apply' }
+       END AS event)
     )
   );
 
@@ -1583,17 +1773,15 @@ BEGIN
   DECLARE colors ARRAY<STRING>;
   DECLARE settings STRING;
   DECLARE opacity BOOL;
-  DECLARE draft STRUCT<ticket STRING, original STRING, configuration STRING, paint STRING, line STRING, valid BOOL,
-    hsv STRUCT<h FLOAT64, s FLOAT64, v FLOAT64, a FLOAT64>, idx INT64, drag STRING>;
+  DECLARE picker_state PickerState DEFAULT { kind: 'closed', receipt: CAST(NULL AS STRING) };
+  DECLARE draft PickerDraft;
   DECLARE finished STRING;
 
-  CREATE STREAM picker_events (ticket STRING, part STRING, action STRING, x FLOAT64, y FLOAT64);
+  CREATE STREAM picker_events (event PickerEvent);
   CREATE STREAM updates (
     raw STRING,
     changed BOOL,
-    d STRUCT<ticket STRING, original STRING, configuration STRING, paint STRING, line STRING, valid BOOL,
-      hsv STRUCT<h FLOAT64, s FLOAT64, v FLOAT64, a FLOAT64>, idx INT64, drag STRING>,
-    receipt STRING
+    state PickerState
   );
 
   SET colors = CASE
@@ -1617,48 +1805,87 @@ BEGIN
 
   INSERT INTO picker_events
   FROM STREAM_NEW(avenger.events)
-  |> WHERE event.type IN ('popup_open', 'popup_close')
-  |> SELECT popup_session AS ticket, event.type AS part, CAST(NULL AS STRING) AS action,
-            CAST(NULL AS FLOAT64) AS x, CAST(NULL AS FLOAT64) AS y;
+  |> MATCH event
+    WHEN { type: 'popup_open', ... } THEN (
+      |> SELECT NEW PickerEvent { kind: 'popup_open', ticket: popup_session } AS event
+    )
+    WHEN { type: 'popup_close', ... } THEN (
+      |> SELECT NEW PickerEvent { kind: 'popup_close' } AS event
+    )
+  END;
 
   INSERT INTO updates
   FROM STREAM_NEW(picker_events)
-  |> AGGREGATE ARRAY_AGG(STRUCT(ticket, part, action, x, y) ORDER BY seq) AS batch
+  |> AGGREGATE ARRAY_AGG(event ORDER BY seq) AS batch
   |> WHERE ARRAY_LENGTH(batch) > 0
   |> EXTEND (batch).ARRAY_REDUCE(
        STRUCT(
          avenger.previous.value AS raw,
          FALSE AS changed,
-         avenger.previous.draft AS d,
-         avenger.previous.finished AS receipt
+         avenger.previous.picker_state AS state
        ),
-       (s, e) -> CASE
-         WHEN e.part = 'popup_open' THEN WITH(
+       (s, e) -> MATCH e
+         WHEN { kind: 'popup_open', ticket } THEN WITH(
            ink AS COLOR_HEX(s.raw),
            seed AS COALESCE(ink, colors[SAFE_OFFSET(0)], '#356ad4'),
-           REPLACE_FIELDS(s, STRUCT(e.ticket, s.raw AS original, settings AS configuration, ink AS paint,
-             COALESCE(ink, s.raw, '') AS line, ink IS NOT NULL AS valid,
-             picker_hsv(seed, 210) AS hsv, IFNULL(ARRAY_OFFSET(colors, ink), 0) AS idx, CAST(NULL AS STRING) AS drag) AS d, NULL AS receipt))
-         WHEN s.d.ticket IS NULL THEN s
-         WHEN e.part IN ('popup_close', 'cancel') OR s.raw IS DISTINCT FROM s.d.original OR s.d.configuration != settings
-           THEN REPLACE_FIELDS(s, NULL AS d, s.d.ticket AS receipt)
-         ELSE WITH(
-           next_d AS picker_edit(s.d, e, colors, allow_custom,
-             alpha OR IFNULL(LENGTH(COLOR_HEX(s.raw)) = 9, FALSE) OR ARRAY_LENGTH(ARRAY_FILTER(colors, c -> LENGTH(c) = 9)) > 0),
-           accept AS e.part IN ('apply', 'submit') OR (e.part != 'input' AND e.action = 'Enter')
-             OR (NOT allow_custom AND (e.part = 'clear' OR e.action IN ('click', 'Space'))),
-           IF(accept AND next_d.valid,
-             REPLACE_FIELDS(s, IF(next_d.paint IS NOT NULL AND next_d.paint = COLOR_HEX(s.raw), s.raw, next_d.paint) AS raw,
-               TRUE AS changed, NULL AS d, s.d.ticket AS receipt),
-             REPLACE_FIELDS(s, next_d AS d)))
+           REPLACE_FIELDS(s, NEW PickerState {
+             kind: 'open',
+             draft: STRUCT(
+               ticket,
+               s.raw AS original,
+               settings AS configuration,
+               ink AS paint,
+               COALESCE(ink, s.raw, '') AS line,
+               ink IS NOT NULL AS valid,
+               picker_hsv(seed, 210) AS hsv,
+               IFNULL(ARRAY_OFFSET(colors, ink), 0) AS idx,
+               CAST(NULL AS ColorChannel) AS drag
+             )
+           } AS state)
+         )
+         ELSE MATCH s.state
+           WHEN { kind: 'closed', ... } THEN s
+           WHEN { kind: 'open', draft AS d } THEN CASE
+             WHEN e.kind IN ('popup_close', 'cancel') OR s.raw IS DISTINCT FROM d.original OR d.configuration != settings
+               THEN REPLACE_FIELDS(s, NEW PickerState { kind: 'closed', receipt: d.ticket } AS state)
+             ELSE WITH(
+               next_d AS picker_edit(d, e, colors, allow_custom,
+                 alpha OR IFNULL(LENGTH(COLOR_HEX(s.raw)) = 9, FALSE) OR ARRAY_LENGTH(ARRAY_FILTER(colors, c -> LENGTH(c) = 9)) > 0),
+               accept AS MATCH e
+                 WHEN { kind: 'apply' } | { kind: 'submit', ... } THEN TRUE
+                 WHEN { kind: 'clear' } THEN NOT allow_custom
+                 WHEN { kind: 'palette', action, ... } THEN action = 'Enter' OR (NOT allow_custom AND action IN ('click', 'Space'))
+                 WHEN { kind: 'surface', action, ... } THEN action = 'Enter'
+                 ELSE FALSE
+               END,
+               IF(accept AND next_d.valid,
+                 REPLACE_FIELDS(s, IF(next_d.paint IS NOT NULL AND next_d.paint = COLOR_HEX(s.raw), s.raw, next_d.paint) AS raw,
+                   TRUE AS changed, NEW PickerState { kind: 'closed', receipt: d.ticket } AS state),
+                 REPLACE_FIELDS(s, NEW PickerState { kind: 'open', draft: next_d } AS state)))
+           END
+         END
        END
      ) AS res
-  |> SELECT res.raw, res.changed, res.d, res.receipt;
+  |> SELECT res.raw, res.changed, res.state;
 
-  SET (draft, finished) = STREAM_REDUCE(
+  SET (picker_state, draft, finished) = STREAM_REDUCE(
     updates,
-    STRUCT(avenger.previous.draft, avenger.previous.finished),
-    (_, u) -> STRUCT(u.d, u.receipt)
+    STRUCT(
+      avenger.previous.picker_state AS state,
+      avenger.previous.draft AS draft,
+      avenger.previous.finished AS receipt
+    ),
+    (_, u) -> STRUCT(
+      u.state AS state,
+      MATCH u.state
+        WHEN { kind: 'open', draft AS d } THEN d
+        WHEN { kind: 'closed', ... } THEN CAST(NULL AS PickerDraft)
+      END AS draft,
+      MATCH u.state
+        WHEN { kind: 'open', ... } THEN CAST(NULL AS STRING)
+        WHEN { kind: 'closed', receipt } THEN receipt
+      END AS receipt
+    )
   );
 
   INSERT INTO on_change
@@ -1739,7 +1966,7 @@ OPTIONS (
   description = 'Single-line text editor with live input and submit event streams.'
 )
 BEGIN
-  DECLARE mode STRING DEFAULT COALESCE(update, 'input');
+  DECLARE mode 'input' | 'submit' DEFAULT COALESCE(update, 'input');
   CREATE STREAM edits AS (
     FROM avenger.events
     |> WHERE event.type IN ('input', 'submit') AND event.mark_id = 'editor'
