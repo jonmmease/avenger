@@ -76,6 +76,7 @@ message CartesianLayer {
     TextMark text = 17;
     ImageMark image = 18;
     PathMark path = 19;
+    RasterMark raster = 23;
   }
   // The class names of the layer, which a stylesheet selects with `.name`, as the HTML `class`
   // attribute lists them. Each is not empty and holds no whitespace.

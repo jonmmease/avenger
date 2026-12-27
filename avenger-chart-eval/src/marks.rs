@@ -75,6 +75,7 @@ pub(crate) fn marks(rows: &LayerRows, mark: &cartesian_layer::Mark) -> Result<Ve
         Mark::Rule(_) => rules(rows),
         Mark::Text(text) => texts(rows, TextFormat::of(text)),
         Mark::Image(_) => images(rows),
+        Mark::Raster(raster) => rasters(rows, raster),
         Mark::Path(_) => paths(rows),
     }
 }
@@ -1126,6 +1127,534 @@ pub(crate) fn image_mark(
         smooth: rows.style.keyword(Property::ImageRendering) != Some("pixelated"),
         ..Default::default()
     }))
+}
+
+/// Renders a `RasterMark` into a `SceneImageMark` backed by inline RGBA pixel buffers.
+///
+/// - In categorical / single-color density mode (scalar or constant `fill`/`color`, grid-valued
+///   `opacity`), rows sharing the same grid box are blended in Oklab weighted by positive cell
+///   values, and pixel alpha maps the combined positive density through the `opacity` scale.
+/// - In continuous / per-pixel mode (grid-valued `fill`/`color`), each row's cell values map
+///   through its `fill`/`color` scale, optionally modulated by scalar or per-pixel `opacity`.
+#[inline(never)]
+fn rasters(rows: &LayerRows, spec: &proto::RasterMark) -> Result<Vec<Drawn>> {
+    use arrow::array::{Array, Float64Array, Int64Array};
+    use avenger_chart::raster;
+    use avenger_color::mix::OklabMixer;
+    use avenger_image::RgbaImage;
+    use avenger_scales::scales::coerce::Coercer;
+
+    let len = rows.len();
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    let transpose = raster::is_transposed(spec);
+    let zero_transparent = spec.zero_transparent == Some(true);
+
+    // Resolve geometry boxes from `x`, `x2`, `y`, `y2`.
+    let x = rows.position(Channel::X)?;
+    let x2 = rows.position(Channel::X2)?;
+    let y = rows.position(Channel::Y)?;
+    let y2 = rows.position(Channel::Y2)?;
+
+    // Resolve pixel dimensions from explicit `width`/`height` or the `Raster2D` source column.
+    let explicit_dim = |channel: Channel| -> Result<Option<Vec<Option<i64>>>> {
+        let Some(enc) = rows.encoding(channel) else {
+            return Ok(None);
+        };
+        let vals = match enc.kind.as_ref() {
+            Some(
+                proto::encoding::Kind::DirectField(name) | proto::encoding::Kind::ScaledField(name),
+            ) => {
+                let col = rows
+                    .column(name)
+                    .expect("a valid layer's table or partition has its columns");
+                cast(&col, &DataType::Int64)?
+            }
+            Some(proto::encoding::Kind::DirectValue(v) | proto::encoding::Kind::ScaledValue(v)) => {
+                let val = cast(rows.chart.value(v), &DataType::Int64)?;
+                let scalar_val = val
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .expect("cast to Int64");
+                let repeated = if scalar_val.is_null(0) {
+                    vec![None; len]
+                } else {
+                    vec![Some(scalar_val.value(0)); len]
+                };
+                return Ok(Some(repeated));
+            }
+            None => return Ok(None),
+        };
+        let arr = vals
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .expect("cast to Int64");
+        Ok(Some(arr.iter().collect()))
+    };
+    let (widths, heights) = match (
+        explicit_dim(Channel::Width)?,
+        explicit_dim(Channel::Height)?,
+    ) {
+        (Some(w), Some(h)) => (w, h),
+        _ => {
+            let Some(src) = raster::grid_source_field(rows.mark, &rows.table) else {
+                return Ok(Vec::new());
+            };
+            let Some(col) = rows.column(&src) else {
+                return Ok(Vec::new());
+            };
+            let Some(dims) = raster::dimensions(&col) else {
+                return Ok(Vec::new());
+            };
+            dims
+        }
+    };
+
+    let get_grid_col = |channel: Channel| -> Option<ArrayRef> {
+        let enc = rows.encoding(channel)?;
+        let name = raster::field_name(enc)?;
+        let col = rows.column(name)?;
+        raster::values_list(&col)
+    };
+
+    let color_ch = raster::color_channel(rows.mark);
+    let color_grid = color_ch.and_then(get_grid_col);
+    let opacity_grid = get_grid_col(Channel::Opacity);
+
+    let float_u8 = |v: f32| -> u8 { (v.clamp(0.0, 1.0) * 255.0).round() as u8 };
+    let write_pixel = |data: &mut [u8], idx: usize, width: usize, height: usize, px: [u8; 4]| {
+        let dst = if transpose {
+            let r = idx / width;
+            let c = idx % width;
+            c * height + r
+        } else {
+            idx
+        };
+        let off = dst * 4;
+        data[off..off + 4].copy_from_slice(&px);
+    };
+
+    let mut out_images: Vec<SceneImageSource> = Vec::new();
+    let mut out_left: Vec<f32> = Vec::new();
+    let mut out_top: Vec<f32> = Vec::new();
+    let mut out_w: Vec<f32> = Vec::new();
+    let mut out_h: Vec<f32> = Vec::new();
+    let mut out_rows: Vec<u32> = Vec::new();
+
+    if color_grid.is_none() {
+        // Categorical / single-color density mode.
+        let Some(opacity_col) = opacity_grid else {
+            return Ok(Vec::new());
+        };
+        let opacity_scale = rows.scale_for(Channel::Opacity);
+        let key_colors: ScalarOrArray<ColorOrGradient> = match color_ch {
+            Some(ch) => {
+                let convert = |values: &ArrayRef, scale: Option<&ConfiguredScale>| -> Result<_> {
+                    match scale {
+                        Some(scale) => Ok(scale.scale_to_color(values)?),
+                        None => Ok(Coercer::default().to_color(values, None)?),
+                    }
+                };
+                rows.resolve(ch, &convert)?.unwrap_or_else(|| {
+                    scalar(ColorOrGradient::Color(style_color(
+                        rows.style,
+                        Property::Fill,
+                    )))
+                })
+            }
+            None => scalar(ColorOrGradient::Color(style_color(
+                rows.style,
+                Property::Fill,
+            ))),
+        };
+
+        // Group valid rows by grid box + pixel dimensions while preserving encounter order.
+        type GroupKey = (u32, u32, u32, u32, usize, usize);
+        let mut group_order: Vec<GroupKey> = Vec::new();
+        let mut groups: std::collections::HashMap<GroupKey, Vec<usize>> =
+            std::collections::HashMap::new();
+        for row in 0..len {
+            let (Some(w), Some(h)) = (
+                widths.get(row).copied().flatten(),
+                heights.get(row).copied().flatten(),
+            ) else {
+                continue;
+            };
+            if w <= 0 || h <= 0 {
+                continue;
+            }
+            let (w_us, h_us) = (w as usize, h as usize);
+            let Some(slice) = raster::list_row(&opacity_col, row) else {
+                continue;
+            };
+            if slice.len() != w_us * h_us {
+                return Err(ChartError::Invalid {
+                    path: rows.name.clone(),
+                    reason: format!(
+                        "raster opacity array has {} elements, expected {w_us} x {h_us} = {}",
+                        slice.len(),
+                        w_us * h_us
+                    ),
+                }
+                .into());
+            }
+            let (x0, x1, y0, y1) = (at(&x, row), at(&x2, row), at(&y, row), at(&y2, row));
+            if !x0.is_finite() || !x1.is_finite() || !y0.is_finite() || !y1.is_finite() {
+                continue;
+            }
+            let left = x0.min(x1);
+            let top = y0.min(y1);
+            let bw = (x1 - x0).abs();
+            let bh = (y1 - y0).abs();
+            let key = (
+                left.to_bits(),
+                top.to_bits(),
+                bw.to_bits(),
+                bh.to_bits(),
+                w_us,
+                h_us,
+            );
+            if !groups.contains_key(&key) {
+                group_order.push(key);
+            }
+            groups.entry(key).or_default().push(row);
+        }
+
+        for key in group_order {
+            let row_indices = &groups[&key];
+            let (left_b, top_b, bw_b, bh_b, width, height) = key;
+            let cells = width * height;
+            let mut palette: Vec<[f32; 4]> = Vec::with_capacity(row_indices.len());
+            let mut planes: Vec<Vec<Option<f64>>> = Vec::with_capacity(row_indices.len());
+            let mut totals = vec![0.0_f64; cells];
+
+            for &row in row_indices {
+                let c = at(&key_colors, row).color_or_transparent();
+                palette.push(c);
+                let slice = raster::list_row(&opacity_col, row).expect("checked above");
+                let casted = cast(&slice, &DataType::Float64)?;
+                let arr = casted
+                    .as_any()
+                    .downcast_ref::<Float64Array>()
+                    .expect("cast to Float64");
+                let vals: Vec<Option<f64>> = arr.iter().collect();
+                for (idx, v) in vals.iter().enumerate() {
+                    if let Some(val) = v {
+                        if val.is_finite() && *val > 0.0 {
+                            totals[idx] += *val;
+                        }
+                    }
+                }
+                planes.push(vals);
+            }
+
+            let totals_arr: ArrayRef = Arc::new(Float64Array::from_iter(
+                totals.iter().map(|&t| (t > 0.0).then_some(t)),
+            ));
+            let alphas: ScalarOrArray<f32> = match opacity_scale {
+                Some(scale) => scale.scale_to_numeric(&totals_arr)?,
+                None => Coercer::default().to_numeric(&totals_arr, None)?,
+            };
+
+            let mixer = OklabMixer::new(&palette);
+            let mut weights = vec![0.0_f32; row_indices.len()];
+            let mut data = vec![0_u8; cells * 4];
+            for idx in 0..cells {
+                if totals[idx] <= 0.0 {
+                    continue;
+                }
+                for (k, plane) in planes.iter().enumerate() {
+                    weights[k] = match plane[idx] {
+                        Some(v) if v.is_finite() && v > 0.0 => v as f32,
+                        _ => 0.0,
+                    };
+                }
+                let Some(rgb) = mixer.mix(&weights) else {
+                    continue;
+                };
+                let alpha = at(&alphas, idx);
+                if !alpha.is_finite() || alpha <= 0.0 {
+                    continue;
+                }
+                write_pixel(
+                    &mut data,
+                    idx,
+                    width,
+                    height,
+                    [
+                        float_u8(rgb[0]),
+                        float_u8(rgb[1]),
+                        float_u8(rgb[2]),
+                        float_u8(alpha),
+                    ],
+                );
+            }
+
+            let (img_w, img_h) = if transpose {
+                (height as u32, width as u32)
+            } else {
+                (width as u32, height as u32)
+            };
+            out_images.push(SceneImageSource::Inline(Arc::new(RgbaImage {
+                width: img_w,
+                height: img_h,
+                data,
+            })));
+            out_left.push(f32::from_bits(left_b));
+            out_top.push(f32::from_bits(top_b));
+            out_w.push(f32::from_bits(bw_b));
+            out_h.push(f32::from_bits(bh_b));
+            out_rows.push(row_indices[0] as u32);
+        }
+    } else {
+        // Continuous / per-pixel `fill`/`color` mode (with optional scalar or grid `opacity`).
+        let color_ch = color_ch.expect("color_grid is Some");
+        let color_col = color_grid.expect("checked above");
+        let color_scale = rows.scale_for(color_ch);
+        let is_log_color = color_scale.is_some_and(|s| s.scale_impl.scale_type() == "log");
+        let opacity_scale = rows.scale_for(Channel::Opacity);
+        let is_log_opacity = opacity_scale.is_some_and(|s| s.scale_impl.scale_type() == "log");
+        let scalar_opacity: Option<ScalarOrArray<f32>> = if opacity_grid.is_none() {
+            let convert = |values: &ArrayRef, scale: Option<&ConfiguredScale>| -> Result<_> {
+                match scale {
+                    Some(scale) => Ok(scale.scale_to_numeric(values)?),
+                    None => Ok(Coercer::default().to_numeric(values, None)?),
+                }
+            };
+            rows.resolve(Channel::Opacity, &convert)?
+        } else {
+            None
+        };
+
+        // If both `fill`/`color` and `opacity` reference `Raster2D` columns, verify matching
+        // `(width, height)` dimensions per row (e.g., reject `2x4` combined with `4x2`).
+        let color_dims = rows
+            .encoding(color_ch)
+            .and_then(raster::field_name)
+            .and_then(|name| rows.column(name))
+            .and_then(|col| raster::dimensions(&col));
+        let opacity_dims = rows
+            .encoding(Channel::Opacity)
+            .and_then(raster::field_name)
+            .and_then(|name| rows.column(name))
+            .and_then(|col| raster::dimensions(&col));
+        if let (Some((cw, ch)), Some((ow, oh))) = (color_dims, opacity_dims) {
+            for row in 0..len {
+                if let (Some(w1), Some(h1), Some(w2), Some(h2)) =
+                    (cw[row], ch[row], ow[row], oh[row])
+                {
+                    if w1 != w2 || h1 != h2 {
+                        return Err(ChartError::Invalid {
+                            path: rows.name.clone(),
+                            reason: format!(
+                                "raster color ({w1}x{h1}) and opacity ({w2}x{h2}) dimensions do \
+                                 not match"
+                            ),
+                        }
+                        .into());
+                    }
+                }
+            }
+        }
+
+        for row in 0..len {
+            let (Some(w), Some(h)) = (
+                widths.get(row).copied().flatten(),
+                heights.get(row).copied().flatten(),
+            ) else {
+                continue;
+            };
+            if w <= 0 || h <= 0 {
+                continue;
+            }
+            let (w_us, h_us) = (w as usize, h as usize);
+            let cells = w_us * h_us;
+            let Some(cell_arr) = raster::list_row(&color_col, row) else {
+                continue;
+            };
+            if cell_arr.len() != cells {
+                return Err(ChartError::Invalid {
+                    path: rows.name.clone(),
+                    reason: format!(
+                        "raster color array has {} elements, expected {w_us} x {h_us} = {cells}",
+                        cell_arr.len()
+                    ),
+                }
+                .into());
+            }
+            let (x0, x1, y0, y1) = (at(&x, row), at(&x2, row), at(&y, row), at(&y2, row));
+            if !x0.is_finite() || !x1.is_finite() || !y0.is_finite() || !y1.is_finite() {
+                continue;
+            }
+
+            // Build validity mask and mask invalid numeric entries to NULL before scaling so
+            // e.g. `log` scales never fail on `0` or negative cells.
+            let (valid_mask, scale_input): (Vec<bool>, ArrayRef) =
+                if cell_arr.data_type().is_numeric() {
+                    let casted = cast(&cell_arr, &DataType::Float64)?;
+                    let arr = casted
+                        .as_any()
+                        .downcast_ref::<Float64Array>()
+                        .expect("cast to Float64");
+                    let mut valid = Vec::with_capacity(cells);
+                    let mut masked = Vec::with_capacity(cells);
+                    for v in arr.iter() {
+                        match v {
+                            Some(val)
+                                if val.is_finite()
+                                    && !(zero_transparent && val == 0.0)
+                                    && !(is_log_color && val <= 0.0) =>
+                            {
+                                valid.push(true);
+                                masked.push(Some(val));
+                            }
+                            _ => {
+                                valid.push(false);
+                                masked.push(None);
+                            }
+                        }
+                    }
+                    (valid, Arc::new(Float64Array::from(masked)))
+                } else {
+                    let valid = (0..cells).map(|i| !cell_arr.is_null(i)).collect();
+                    (valid, cell_arr)
+                };
+
+            let colors: ScalarOrArray<ColorOrGradient> = match color_scale {
+                Some(scale) => scale.scale_to_color(&scale_input)?,
+                None => Coercer::default().to_color(&scale_input, None)?,
+            };
+
+            let row_opacity: Option<(Vec<bool>, ScalarOrArray<f32>)> =
+                if let Some(op_col) = &opacity_grid {
+                    let Some(op_arr) = raster::list_row(op_col, row) else {
+                        continue;
+                    };
+                    if op_arr.len() != cells {
+                        return Err(ChartError::Invalid {
+                            path: rows.name.clone(),
+                            reason: format!(
+                                "raster opacity array has {} elements, expected {w_us} x {h_us} = \
+                                 {cells}",
+                                op_arr.len()
+                            ),
+                        }
+                        .into());
+                    }
+                    let casted = cast(&op_arr, &DataType::Float64)?;
+                    let arr = casted
+                        .as_any()
+                        .downcast_ref::<Float64Array>()
+                        .expect("cast to Float64");
+                    let mut op_valid = Vec::with_capacity(cells);
+                    let mut op_masked = Vec::with_capacity(cells);
+                    for v in arr.iter() {
+                        match v {
+                            Some(val) if val.is_finite() && !(is_log_opacity && val <= 0.0) => {
+                                op_valid.push(val > 0.0 || !is_log_opacity);
+                                op_masked.push(Some(val));
+                            }
+                            _ => {
+                                op_valid.push(false);
+                                op_masked.push(None);
+                            }
+                        }
+                    }
+                    let op_input: ArrayRef = Arc::new(Float64Array::from(op_masked));
+                    let scaled = match opacity_scale {
+                        Some(scale) => scale.scale_to_numeric(&op_input)?,
+                        None => Coercer::default().to_numeric(&op_input, None)?,
+                    };
+                    Some((op_valid, scaled))
+                } else {
+                    None
+                };
+
+            let mut data = vec![0_u8; cells * 4];
+            for idx in 0..cells {
+                if !valid_mask[idx] {
+                    continue;
+                }
+                let mut rgba = at(&colors, idx).color_or_transparent();
+                if let Some((op_valid, op_vals)) = &row_opacity {
+                    if !op_valid[idx] {
+                        continue;
+                    }
+                    let a = at(op_vals, idx);
+                    if !a.is_finite() || a <= 0.0 {
+                        continue;
+                    }
+                    rgba[3] *= a.clamp(0.0, 1.0);
+                } else if let Some(s_op) = &scalar_opacity {
+                    let a = at(s_op, row);
+                    if !a.is_finite() || a <= 0.0 {
+                        continue;
+                    }
+                    rgba[3] *= a.clamp(0.0, 1.0);
+                }
+                write_pixel(
+                    &mut data,
+                    idx,
+                    w_us,
+                    h_us,
+                    [
+                        float_u8(rgba[0]),
+                        float_u8(rgba[1]),
+                        float_u8(rgba[2]),
+                        float_u8(rgba[3]),
+                    ],
+                );
+            }
+
+            let (img_w, img_h) = if transpose {
+                (h as u32, w as u32)
+            } else {
+                (w as u32, h as u32)
+            };
+            out_images.push(SceneImageSource::Inline(Arc::new(RgbaImage {
+                width: img_w,
+                height: img_h,
+                data,
+            })));
+            out_left.push(x0.min(x1));
+            out_top.push(y0.min(y1));
+            out_w.push((x1 - x0).abs());
+            out_h.push((y1 - y0).abs());
+            out_rows.push(row as u32);
+        }
+    }
+
+    if out_images.is_empty() {
+        return Ok(Vec::new());
+    }
+    let count = out_images.len() as u32;
+    let mark = SceneImageMark {
+        name: rows.name.clone(),
+        len: count,
+        image: ScalarOrArray::new_array(out_images),
+        x: ScalarOrArray::new_array(out_left),
+        y: ScalarOrArray::new_array(out_top),
+        width: ScalarOrArray::new_array(out_w),
+        height: ScalarOrArray::new_array(out_h),
+        align: scalar(ImageAlign::Left),
+        baseline: scalar(ImageBaseline::Top),
+        aspect: false,
+        smooth: rows.style.keyword(Property::ImageRendering) == Some("smooth"),
+        ..Default::default()
+    };
+    let table = if out_rows.len() == len && out_rows.iter().enumerate().all(|(i, &r)| r == i as u32)
+    {
+        rows.table.clone()
+    } else {
+        let idx = arrow::array::UInt32Array::from(out_rows);
+        arrow::compute::take_record_batch(&rows.table, &idx)?
+    };
+    Ok(vec![Drawn {
+        paint_rows: PaintRows::All,
+        mark: mark.into(),
+        rows: table,
+    }])
 }
 
 /// The paths of `values`, from SVG path text.

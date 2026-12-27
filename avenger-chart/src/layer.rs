@@ -149,6 +149,7 @@ pub enum MarkType {
     Image,
     Path,
     Shape,
+    Raster,
 }
 
 /// The mark of a layer: the `mark` oneof of a layer of each coordinate system. build.rs

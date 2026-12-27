@@ -376,6 +376,23 @@ const CONTENT: &[(&str, &[&str])] = &[
         &["x", "y", "x2", "y2", "image", "width", "height"],
     ),
     (
+        "RasterMark",
+        &[
+            "transpose",
+            "zero_transparent",
+            "raster",
+            "x",
+            "y",
+            "x2",
+            "y2",
+            "color",
+            "fill",
+            "opacity",
+            "width",
+            "height",
+        ],
+    ),
+    (
         "PathMark",
         &[
             "x",
@@ -780,6 +797,7 @@ const CONTENT: &[(&str, &[&str])] = &[
             "rule",
             "text",
             "image",
+            "raster",
             "path",
             "classes",
             "role",

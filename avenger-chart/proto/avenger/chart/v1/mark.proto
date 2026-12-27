@@ -274,6 +274,43 @@ message ImageMark {
   Encoding height = 132;
 }
 
+// A 2D pixel raster shaded through regular color and opacity scales.
+//
+// In continuous mode, `fill` (or `color`) holds a cell array (or `Raster2D` struct) and maps cell
+// values through its color scale with a colorbar legend by default; optional `opacity` scales cell
+// alpha for value-by-alpha plots.
+//
+// In categorical mode, `fill` (or `color`) holds a scalar category (or constant color) and
+// `opacity` holds each category's numeric weight array (or `Raster2D` struct); pixel RGB blends
+// category colors in Oklab weighted by positive values, pixel alpha maps total pixel density
+// through the `opacity` scale (defaulting to `[0.157, 1]` with no legend unless requested), and
+// the categorical color scale draws a point-style symbol legend.
+message RasterMark {
+  // How the raster image is filtered when scaled: `pixelated` keeps cells sharp and `smooth`
+  // filters them. Defaults to `pixelated` for raster marks.
+  ImageRendering image_rendering = 1;
+  // Swaps row and column indexing (and inferred `x`/`y` domains and scales) when true.
+  optional bool transpose = 2;
+  // When true, numeric `0` cells in continuous `fill`/`color` mode are excluded from domain
+  // fitting and rendered transparent. Defaults to false.
+  optional bool zero_transparent = 3;
+
+  // Optional `Raster2D` struct column supplying default `x`, `x2`, `y`, `y2`, `width`, `height`,
+  // axis scale hints, and cell `values`.
+  Encoding raster = 135;
+  Encoding x = 101;
+  Encoding y = 102;
+  Encoding x2 = 103;
+  Encoding y2 = 104;
+  Encoding color = 117;
+  Encoding fill = 118;
+  Encoding opacity = 120;
+  // The width of each raster in pixels, when not read from a `Raster2D` column.
+  Encoding width = 131;
+  // The height of each raster in pixels, when not read from a `Raster2D` column.
+  Encoding height = 132;
+}
+
 // The SVG path of each row, in pixels, with its origin at the position of the row and turned by its
 // `angle` about that origin. A path without `x` or `y` has its origin at the left or the top edge
 // of its plot.

@@ -80,11 +80,14 @@ pub(super) fn mark_functions(
                 return Err(format!("two marks take the function name `{name}`"));
             }
             names.push(name.clone());
-            let mut channels: Vec<(bool, i32, usize)> = (mark.field.iter().enumerate())
+            let mut channels: Vec<(bool, bool, i32, usize)> = (mark.field.iter().enumerate())
                 .filter(|(_, field)| field.type_name() == encoding)
                 .map(|(index, field)| {
                     let required = annotations.is_required(mark_name, field.name());
-                    (!required, field.number(), index)
+                    // Place `raster` first so `mark_raster(r, ...)` accepts positional `r`,
+                    // while keeping it optional for explicit low-level channel calls.
+                    let first = mark_name.ends_with(".RasterMark") && field.name() == "raster";
+                    (!required && !first, required, field.number(), index)
                 })
                 .collect();
             channels.sort();
@@ -107,14 +110,14 @@ pub(super) fn mark_functions(
             )
             .unwrap();
             writeln!(code, "        channels: &[").unwrap();
-            for (optional, _, index) in channels {
+            for (_, required, _, index) in channels {
                 let field = &mark.field[index];
                 writeln!(
                     code,
                     "            Channel {{ coord: crate::CoordKind::{kind}, name: {:?}, channel: crate::proto::Channel::{}, required: {}, doc: {} }},",
                     field.name(),
                     camel(field.name()),
-                    !optional,
+                    required,
                     doc(comments
                         .fields
                         .get(&(mark_name.clone(), index))

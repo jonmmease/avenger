@@ -51,7 +51,7 @@ pub(crate) fn is_continuous(spec: &proto::Scale, kind: FitKind) -> bool {
 /// continuous color scale and a symbol legend for another scale: the categories of a discrete
 /// scale, the bins of a quantize, quantile, or threshold scale, or the ticks of another continuous
 /// scale.
-pub(crate) fn guide_kind(group: &ScaleGroup, kind: FitKind) -> Option<GuideKind> {
+pub(crate) fn guide_kind(group: &ScaleGroup, kind: FitKind, all_raster: bool) -> Option<GuideKind> {
     let spec = &group.spec;
     match group.channel {
         Channel::X | Channel::Y => match &group.axis {
@@ -70,6 +70,11 @@ pub(crate) fn guide_kind(group: &ScaleGroup, kind: FitKind) -> Option<GuideKind>
             // An angle scale draws no legend unless its encodings have one, since the angles of its
             // marks show its values.
             if channel == Channel::Angle && legend.is_none() {
+                return None;
+            }
+            // A raster's opacity scale encodes density/alpha without cluttering the categorical
+            // color legend unless the user asks for an opacity legend explicitly.
+            if channel == Channel::Opacity && legend.is_none() && all_raster {
                 return None;
             }
             let form = legend.map_or(LegendForm::Unspecified, |legend| {

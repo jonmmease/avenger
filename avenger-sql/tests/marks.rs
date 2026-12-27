@@ -452,12 +452,12 @@ async fn every_mark_builds_a_chart_of_its_channels() {
     let names: Vec<&str> = marks().iter().map(|mark| mark.name).collect();
     assert!(names.contains(&"mark_bar") && names.contains(&"mark_polar_bar"));
     assert!(names.contains(&"mark_geo_shape") && names.contains(&"mark_geo_symbol"));
-    // A geo mark needs `coord`, which the tests of the constructors give, and a canvas shape
-    // needs a GeoArrow column, which its own test gives.
-    for name in names
-        .into_iter()
-        .filter(|name| !name.starts_with("mark_geo_") && *name != "mark_canvas_shape")
-    {
+    // A geo mark needs `coord`, which the tests of the constructors give, a canvas shape needs a
+    // GeoArrow column, and a raster mark needs a Raster2D or list column, which their own tests
+    // give.
+    for name in names.into_iter().filter(|name| {
+        !name.starts_with("mark_geo_") && *name != "mark_canvas_shape" && *name != "mark_raster"
+    }) {
         // The required channels take strings, which every one of them takes, and the positions
         // are numbers, or the categories that a rect spans the bands of.
         let required = match name {
