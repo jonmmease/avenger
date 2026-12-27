@@ -965,6 +965,13 @@ impl Pass<'_> {
             owned = inner;
         }
         let query = &owned;
+        self.narrowing_stack.push(super::narrow::Narrowings::default());
+        let result = self.resolve_stream_body(name, query);
+        self.narrowing_stack.pop();
+        result
+    }
+
+    fn resolve_stream_body(&mut self, name: String, query: &ast::Query) -> Option<Stream> {
         let Input {
             mut rows,
             inputs,
@@ -1048,6 +1055,18 @@ impl Pass<'_> {
                         }
                         partition_range = c.partition_by().map(|p| p.syntax().text_range());
                         let (after, spec) = self.stream_match(rows, &c, range)?;
+                        if let Some(frame) = self.narrowing_stack.last_mut() {
+                            if !frame.is_empty() {
+                                let roots: Vec<&str> = after
+                                    .columns
+                                    .iter()
+                                    .map(|col| col.name.as_str())
+                                    .chain(after.vars.iter().map(|v| v.name.as_str()))
+                                    .filter(|s| !s.is_empty())
+                                    .collect();
+                                frame.shadow(roots);
+                            }
+                        }
                         rows = after;
                         recognition = Some(spec);
                         continue;
@@ -1080,6 +1099,9 @@ impl Pass<'_> {
                     return None;
                 }
             }
+        }
+        if let Some(narrowings) = self.narrowing_stack.last().cloned() {
+            rows = self.materialize_narrowed_columns(rows, &narrowings, at);
         }
         let plan = rows.plan?;
         let mut names = HashSet::new();
