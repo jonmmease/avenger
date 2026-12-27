@@ -1065,7 +1065,6 @@ impl ChartQuery {
                         enabled: enabled.clone(),
                         immediate: schedule.immediate,
                         first,
-                        events: schedule.events,
                         previous: Some(previous_placeholder(&variable.name)),
                         new_events,
                         skip_initial_if_empty: schedule.skip_initial_if_empty,

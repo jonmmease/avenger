@@ -218,9 +218,8 @@ message ScheduleFile {
   // The period of the statement in milliseconds. Without millis, every or input, the
   // statement runs at each frame that the host draws.
   optional uint64 millis = 2;
-  // Whether a new value of the value's variable is a row of the type `set` of the graph's
-  // events.
-  bool events = 3;
+  reserved 3;
+  reserved "events";
   // The placeholder, without `$`, of the value that the variable held when the latest tick
   // began, which the plans of the file can read.
   optional string previous = 4;

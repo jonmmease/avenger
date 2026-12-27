@@ -1627,9 +1627,7 @@ impl Pass<'_> {
                                         "Use immutable expressions in stream measures"
                                     );
                                 }
-                                Expr::Placeholder(p)
-                                    if p.id.starts_with("$__avenger_panel")
-                                        || p.id.starts_with("$__avenger_event_variable:") => {}
+                                Expr::Placeholder(p) if p.id.starts_with("$__avenger_panel") => {}
                                 Expr::Placeholder(_)
                                 | Expr::ScalarVariable(..)
                                 | Expr::ScalarSubquery(_)

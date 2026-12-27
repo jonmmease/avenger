@@ -139,8 +139,6 @@ pub(super) fn event_rows(batches: &[RecordBatch]) -> Result<Vec<Value>, String> 
             "mark_id",
             "instance",
             "popup_session",
-            "variable",
-            "value_text",
             "shift",
             "alt",
             "ctrl",
@@ -155,10 +153,8 @@ pub(super) fn event_rows(batches: &[RecordBatch]) -> Result<Vec<Value>, String> 
         for mut row in rows(&[projected])?.as_array().unwrap().clone() {
             let object = row.as_object_mut().unwrap();
             object.retain(|_, v| !v.is_null() && v.as_bool() != Some(false));
-            for (key, rename) in [("mark_id", "mark"), ("value_text", "value")] {
-                if let Some(value) = object.remove(key) {
-                    object.insert(rename.into(), value);
-                }
+            if let Some(value) = object.remove("mark_id") {
+                object.insert("mark".into(), value);
             }
             events.push(row);
         }
@@ -169,8 +165,8 @@ pub(super) fn event_rows(batches: &[RecordBatch]) -> Result<Vec<Value>, String> 
 pub(super) fn event_text(row: &Value) -> String {
     let mut s = format!("event {}", row["type"].as_str().unwrap_or_default());
     for key in [
-        "button", "key", "px", "py", "wheel_x", "wheel_y", "mark", "instance", "variable", "value",
-        "shift", "alt", "ctrl", "meta", "consumed",
+        "button", "key", "px", "py", "wheel_x", "wheel_y", "mark", "instance", "shift", "alt",
+        "ctrl", "meta", "consumed",
     ] {
         if let Some(value) = row.get(key) {
             s.push(' ');

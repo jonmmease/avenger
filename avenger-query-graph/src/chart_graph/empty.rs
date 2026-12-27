@@ -189,7 +189,6 @@ mod tests {
                 enabled: None,
                 immediate: false,
                 first: ScalarValue::from(-1i64),
-                events: false,
                 previous: Some("prev".into()),
                 new_events: Some(events),
                 skip_initial_if_empty: false,

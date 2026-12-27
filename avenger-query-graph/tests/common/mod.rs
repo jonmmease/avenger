@@ -167,7 +167,6 @@ pub async fn input_values(
                 enabled: None,
                 immediate: false,
                 first: first.clone(),
-                events: false,
                 previous: Some(format!("__prev_{name}")),
                 new_events: Some(ev),
                 skip_initial_if_empty: true,

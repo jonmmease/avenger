@@ -1245,10 +1245,7 @@ pub(super) fn check_ops(plan: &LogicalPlan) -> Result<(), String> {
         for e in current.expressions() {
             e.apply(|expr| {
                 let allowed = match expr {
-                    Expr::Placeholder(p) => {
-                        p.id.starts_with("$__avenger_panel")
-                            || p.id.starts_with("$__avenger_event_variable:")
-                    }
+                    Expr::Placeholder(p) => p.id.starts_with("$__avenger_panel"),
                     Expr::ScalarFunction(f) => {
                         f.func.signature().volatility == Volatility::Immutable
                     }

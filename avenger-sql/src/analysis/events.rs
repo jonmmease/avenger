@@ -1,6 +1,4 @@
-//! The reads of the built-in table of events, [`super::EVENTS`]: the marks, the facets, and the
-//! variables whose fields a read holds in its struct columns, the fields as casts of the text of
-//! the log.
+//! The reads of the built-in table of events, [`super::EVENTS`]: its marks and its facets.
 
 use std::collections::HashSet;
 

@@ -38,7 +38,6 @@ pub(super) struct Template {
     prefix: String,
 }
 
-const EVENT_VARIABLE: &str = "$__avenger_event_variable:";
 const TOOL_KEY: &str = "$__avenger_panel_tool:";
 const EVENT_KEY: &str = "$__avenger_panel_event";
 fn slot(name: String, ty: DataType) -> Expr {
@@ -76,16 +75,6 @@ impl Pass<'_> {
             slot(format!("{TOOL_KEY}{id}"), DataType::Utf8)
         } else {
             datafusion::prelude::lit(id.to_owned())
-        }
-    }
-
-    /// Use the same bound name as the writer, including for an argument shared
-    /// by several panels. Only references in this namespace are substituted.
-    pub(super) fn event_variable(&self, name: String) -> Expr {
-        if self.repeated() {
-            slot(format!("{EVENT_VARIABLE}{name}"), DataType::Utf8)
-        } else {
-            datafusion::prelude::lit(name)
         }
     }
 
@@ -272,10 +261,6 @@ impl Panel {
                         };
                         let key = avenger_chart::events::tool_key(id, key.as_deref());
                         return Ok(Transformed::yes(datafusion::prelude::lit(key)));
-                    }
-                    if let Some(name) = p.id.strip_prefix(EVENT_VARIABLE) {
-                        let bound = self.names.get(name).map_or(name, String::as_str);
-                        return Ok(Transformed::yes(datafusion::prelude::lit(bound.to_owned())));
                     }
                     if let Some(v) = self.literals.get(&p.id) {
                         return Ok(Transformed::yes(Expr::Literal(v.clone(), None)));

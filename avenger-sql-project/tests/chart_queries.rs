@@ -2487,11 +2487,6 @@ async fn every_chart_that_runs_builds_a_live_graph_of_the_rows_of_its_run() {
         for error in graph.fallbacks() {
             wrong.push(format!("{name}: the graph prepares no plan: {error}"));
         }
-        // A schedule that asks for the rows of its variable writes the row of its start to the
-        // events of a graph, and a run that happens once writes none.
-        if text.contains("events = TRUE") {
-            continue;
-        }
         let is_single_chart = ran.len() == 1
             && native.len() == 1
             && ran[0].num_columns() == 1
