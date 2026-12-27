@@ -1,4 +1,4 @@
-//! End-to-end tests for `AGGREGATE<T>` and `AGGREGATE<ANY TYPE>` parameters on
+//! End-to-end tests for `MEASURE<T>` and `MEASURE<ANY TYPE>` parameters on
 //! `CREATE COMPONENT` and `CREATE AGGREGATE FUNCTION`.
 
 mod pass;
@@ -80,7 +80,7 @@ async fn component_rasterize_and_state_rows() {
 CREATE COMPONENT state_grid(
     x FLOAT64,
     y FLOAT64,
-    agg AGGREGATE<ANY TYPE> DEFAULT COUNT(*),
+    agg MEASURE<ANY TYPE> DEFAULT COUNT(*),
 )
 BEGIN
     DECLARE max_x FLOAT64 DEFAULT 1.0;
@@ -89,7 +89,7 @@ BEGIN
     |> WHERE x >= 0.0
     |> EXTEND x + 0.0 AS x2
     |> AGGREGATE rasterize(
-        agg,
+        AGG(agg),
         x => x2, width => 2, x_domain => [0.0, max_x + 0.25],
         y => y, height => 2, y_domain => [0.0, 1.0]
     ) AS r
@@ -110,14 +110,14 @@ END;
 }
 
 #[tokio::test]
-async fn component_optional_aggregate_param_branching() {
+async fn component_optional_measure_param_branching() {
     let catalog = catalog_with("pts", sample_points());
     let comp = "
 CREATE COMPONENT vba_grid(
     x FLOAT64,
     y FLOAT64,
-    agg AGGREGATE<ANY TYPE> DEFAULT COUNT(*),
-    opacity AGGREGATE<ANY TYPE> DEFAULT NULL,
+    agg MEASURE<ANY TYPE> DEFAULT COUNT(*),
+    opacity MEASURE<ANY TYPE> DEFAULT NULL,
     zero_transparent BOOL DEFAULT NULL NOT AGGREGATE,
 )
 BEGIN
@@ -126,12 +126,12 @@ BEGIN
     FROM GROUP ROWS
     |> IF opacity IS NOT NULL THEN (
         |> AGGREGATE
-            rasterize(agg, x => x, width => 2, x_domain => [0.0, 1.0], y => y, height => 2, y_domain => [0.0, 1.0]) AS r,
-            rasterize(opacity, x => x, width => 2, x_domain => [0.0, 1.0], y => y, height => 2, y_domain => [0.0, 1.0]) AS op
+            rasterize(AGG(agg), x => x, width => 2, x_domain => [0.0, 1.0], y => y, height => 2, y_domain => [0.0, 1.0]) AS r,
+            rasterize(AGG(opacity), x => x, width => 2, x_domain => [0.0, 1.0], y => y, height => 2, y_domain => [0.0, 1.0]) AS op
         |> AGGREGATE mark_raster(r, fill => r, opacity => op, zero_transparent => zt) AS chart
     ) ELSE (
         |> AGGREGATE
-            rasterize(agg, x => x, width => 2, x_domain => [0.0, 1.0], y => y, height => 2, y_domain => [0.0, 1.0]) AS r
+            rasterize(AGG(agg), x => x, width => 2, x_domain => [0.0, 1.0], y => y, height => 2, y_domain => [0.0, 1.0]) AS r
         |> AGGREGATE mark_raster(r, zero_transparent => zt) AS chart
     );
 END;
@@ -164,14 +164,39 @@ END;
 }
 
 #[tokio::test]
+async fn component_measure_param_bar_chart_with_shadowed_column() {
+    let catalog = catalog_with("pts", sample_points());
+    let sql = "
+CREATE COMPONENT summary_bars(
+    x STRING,
+    y MEASURE<ANY TYPE> DEFAULT COUNT(*),
+)
+BEGIN
+    FROM GROUP ROWS
+    |> AGGREGATE AGG(y) AS y GROUP BY x
+    |> WHERE y IS NOT NULL
+    |> AGGREGATE mark_bar(x => x, y => y) AS chart;
+END;
+FROM pts |> AGGREGATE summary_bars(grp, y => SUM(a)) AS chart;
+";
+    let batches = run_in(&session(), &catalog, sql).await.unwrap();
+    let col = batches[0].column_by_name("chart").expect("chart column");
+    let charts = charts_from_arrow(col, Decode::Auto).unwrap();
+    let chart = charts[0].as_ref().expect("chart");
+    let resolved = chart.resolve();
+    let table = &resolved.tree.layers[0].table;
+    assert_eq!(table.num_rows(), 2);
+}
+
+#[tokio::test]
 async fn aggregate_function_generic_concrete_and_grouped() {
     let catalog = catalog_with("pts", sample_points());
 
-    // Direct body without GROUP ROWS + generic AGGREGATE<T>
+    // Direct body without GROUP ROWS + generic MEASURE<T>
     let batches = run_in(
         &session(),
         &catalog,
-        "CREATE AGGREGATE FUNCTION direct_agg<T>(m AGGREGATE<T>) RETURNS T AS (m);
+        "CREATE AGGREGATE FUNCTION direct_agg<T>(m MEASURE<T>) RETURNS T AS (AGG(m));
          FROM pts |> AGGREGATE direct_agg(AVG(temp WHERE valid)) AS avg_t;",
     )
     .await
@@ -180,8 +205,8 @@ async fn aggregate_function_generic_concrete_and_grouped() {
 
     // GROUP ROWS + WHERE + compound SUM(a) / COUNT(*), COUNT(DISTINCT id), and outer GROUP BY
     let filtered = "
-CREATE AGGREGATE FUNCTION group_agg<T>(flag BOOL, m AGGREGATE<T>) RETURNS T AS (
-    (FROM GROUP ROWS |> WHERE flag |> AGGREGATE m)
+CREATE AGGREGATE FUNCTION group_agg<T>(flag BOOL, m MEASURE<T>) RETURNS T AS (
+    (FROM GROUP ROWS |> WHERE flag |> AGGREGATE AGG(m))
 );";
     let batches = run_in(
         &session(),
@@ -226,13 +251,13 @@ CREATE AGGREGATE FUNCTION group_agg<T>(flag BOOL, m AGGREGATE<T>) RETURNS T AS (
         &[1, 2]
     );
 
-    // Generic AGGREGATE<T> returning Raster2D<T>
+    // Generic MEASURE<T> returning Raster2D<T>
     let batches = run_in(
         &session(),
         &catalog,
         "IMPORT MODULE avenger.raster.*;
-         CREATE AGGREGATE FUNCTION my_grid<T>(x FLOAT64, y FLOAT64, agg AGGREGATE<T>) RETURNS Raster2D<T> AS (
-             (FROM GROUP ROWS |> AGGREGATE rasterize(agg, x => x, width => 2, x_domain => [0.0, 1.0], y => y, height => 2, y_domain => [0.0, 1.0]))
+         CREATE AGGREGATE FUNCTION my_grid<T>(x FLOAT64, y FLOAT64, agg MEASURE<T>) RETURNS Raster2D<T> AS (
+             (FROM GROUP ROWS |> AGGREGATE rasterize(AGG(agg), x => x, width => 2, x_domain => [0.0, 1.0], y => y, height => 2, y_domain => [0.0, 1.0]))
          );
          FROM pts |> AGGREGATE my_grid(x, y, MIN_BY(label, ts)) AS r |> SELECT r.values AS vals;",
     )
@@ -243,10 +268,10 @@ CREATE AGGREGATE FUNCTION group_agg<T>(flag BOOL, m AGGREGATE<T>) RETURNS T AS (
         DataType::List(f) if f.data_type() == &DataType::Utf8
     ));
 
-    // Concrete AGGREGATE<FLOAT64> coerces INT64 COUNT(*) and rejects STRING
+    // Concrete MEASURE<FLOAT64> coerces INT64 COUNT(*) and rejects STRING
     let as_float = "
-CREATE AGGREGATE FUNCTION as_float(m AGGREGATE<FLOAT64>) RETURNS FLOAT64 AS (
-    (FROM GROUP ROWS |> AGGREGATE m)
+CREATE AGGREGATE FUNCTION as_float(m MEASURE<FLOAT64>) RETURNS FLOAT64 AS (
+    (FROM GROUP ROWS |> AGGREGATE AGG(m))
 );";
     let batches = run_in(
         &session(),
@@ -262,7 +287,7 @@ CREATE AGGREGATE FUNCTION as_float(m AGGREGATE<FLOAT64>) RETURNS FLOAT64 AS (
         &format!("{as_float}\nFROM pts |> AGGREGATE as_float(ANY_VALUE(label)) AS n;"),
     );
     assert!(
-        msgs.iter().any(|m| m.contains("AGGREGATE<FLOAT64>")),
+        msgs.iter().any(|m| m.contains("MEASURE<FLOAT64>")),
         "got: {msgs:?}"
     );
 }
@@ -275,7 +300,7 @@ async fn hygiene_and_error_diagnostics() {
     let batches = run_in(
         &session(),
         &catalog,
-        "CREATE AGGREGATE FUNCTION leak_star(x FLOAT64, m AGGREGATE<FLOAT64>) RETURNS INT64 AS (
+        "CREATE AGGREGATE FUNCTION leak_star(x FLOAT64, m MEASURE<FLOAT64>) RETURNS INT64 AS (
              (FROM GROUP ROWS |> SELECT * |> AGGREGATE COUNT(*))
          );
          FROM pts |> AGGREGATE leak_star(x, AVG(temp)) AS n;",
@@ -286,36 +311,46 @@ async fn hygiene_and_error_diagnostics() {
 
     for (sql, expected) in [
         (
-            "CREATE COMPONENT c(x FLOAT64, agg AGGREGATE<ANY TYPE>) BEGIN
-                 FROM GROUP ROWS |> WHERE temp > 0 |> AGGREGATE mark_text(text => CAST(agg AS STRING)) AS chart;
+            "CREATE COMPONENT c(x FLOAT64, agg MEASURE<ANY TYPE>) BEGIN
+                 FROM GROUP ROWS |> WHERE temp > 0 |> AGGREGATE mark_text(text => CAST(AGG(agg) AS STRING)) AS chart;
              END;
              FROM pts |> AGGREGATE c(x, AVG(temp)) AS chart;",
             "Unrecognized name: temp",
         ),
         (
-            "CREATE AGGREGATE FUNCTION f(m AGGREGATE<FLOAT64>) RETURNS FLOAT64 AS ((FROM GROUP ROWS |> AGGREGATE m));
+            "CREATE AGGREGATE FUNCTION f(m MEASURE<FLOAT64>) RETURNS FLOAT64 AS ((FROM GROUP ROWS |> AGGREGATE AGG(m)));
              FROM pts |> AGGREGATE f(temp) AS n;",
             "expects an aggregate expression",
         ),
         (
-            "CREATE COMPONENT c(x FLOAT64, agg AGGREGATE<FLOAT64>) BEGIN
+            "CREATE COMPONENT c(x FLOAT64, agg MEASURE<FLOAT64>) BEGIN
                  FROM GROUP ROWS |> WHERE agg > 0 |> AGGREGATE mark_symbol(x => x) AS chart;
              END;
              FROM pts |> AGGREGATE c(x, AVG(temp)) AS chart;",
-            "can only be used inside `AGGREGATE`",
+            "evaluate it with `AGG(agg)`",
         ),
         (
-            "CREATE AGGREGATE FUNCTION f(x FLOAT64, m AGGREGATE<FLOAT64>) RETURNS FLOAT64 AS ((FROM GROUP ROWS |> SELECT x |> AGGREGATE m));
+            "CREATE AGGREGATE FUNCTION f(m MEASURE<FLOAT64>) RETURNS FLOAT64 AS ((FROM GROUP ROWS |> AGGREGATE m));
+             FROM pts |> AGGREGATE f(AVG(temp)) AS n;",
+            "evaluate it with `AGG(m)`",
+        ),
+        (
+            "CREATE AGGREGATE FUNCTION f(x FLOAT64) RETURNS FLOAT64 AS ((FROM GROUP ROWS |> AGGREGATE AGG(x)));
+             FROM pts |> AGGREGATE f(temp) AS n;",
+            "is not a MEASURE parameter",
+        ),
+        (
+            "CREATE AGGREGATE FUNCTION f(x FLOAT64, m MEASURE<FLOAT64>) RETURNS FLOAT64 AS ((FROM GROUP ROWS |> SELECT x |> AGGREGATE AGG(m)));
              FROM pts |> AGGREGATE f(x, AVG(temp)) AS n;",
             "no longer in scope",
         ),
         (
-            "CREATE AGGREGATE FUNCTION f(m AGGREGATE<FLOAT64> DEFAULT NULL) RETURNS FLOAT64 AS ((FROM GROUP ROWS |> AGGREGATE m));
+            "CREATE AGGREGATE FUNCTION f(m MEASURE<FLOAT64> DEFAULT NULL) RETURNS FLOAT64 AS ((FROM GROUP ROWS |> AGGREGATE AGG(m)));
              FROM pts |> AGGREGATE f() AS n;",
             "was omitted (`NULL`)",
         ),
         (
-            "CREATE AGGREGATE FUNCTION f<T>(m AGGREGATE<T>) RETURNS T AS ((FROM GROUP ROWS |> AGGREGATE m));
+            "CREATE AGGREGATE FUNCTION f<T>(m MEASURE<T>) RETURNS T AS ((FROM GROUP ROWS |> AGGREGATE AGG(m)));
              FROM pts |> AGGREGATE f(MIN_BY(label, ts)) AS lbl;",
             "MAX_BY or MIN_BY",
         ),

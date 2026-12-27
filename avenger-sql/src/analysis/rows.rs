@@ -141,7 +141,7 @@ pub(crate) struct Rows {
     /// The keys of the order, expressions of columns of the plan.
     pub order: Vec<SortExpr>,
     /// Hygienic hidden plan columns carried through row-preserving operators (e.g. captured
-    /// row inputs of `AGGREGATE<T>` parameters) without entering SQL scope or `*`.
+    /// row inputs of `MEASURE<T>` parameters) without entering SQL scope or `*`.
     pub hidden: Vec<Column>,
 }
 

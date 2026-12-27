@@ -81,9 +81,9 @@ pub(crate) struct ComponentParam {
     /// Whether the parameter is a column of the rows of the call, an `IN` parameter without
     /// `NOT AGGREGATE`, which the view reads through `GROUP ROWS`.
     pub row: bool,
-    /// Whether the parameter is an `AGGREGATE<T>` parameter.
+    /// Whether the parameter is a `MEASURE<T>` parameter.
     pub aggregate: bool,
-    /// Default for an `AGGREGATE<T>` parameter (`NULL` or closed aggregate expression).
+    /// Default for a `MEASURE<T>` parameter (`NULL` or closed aggregate expression).
     pub aggregate_default: Option<super::aggregate_params::AggregateDefault>,
     /// A `COLUMN` row parameter keeps the caller's field name and type.
     pub column: bool,
@@ -862,7 +862,7 @@ pub(crate) struct Bindings {
     pub in_streams: Vec<InStreamBinding>,
     /// Bound `OUT` stream parameters of this instance.
     pub out_streams: Vec<OutStreamBinding>,
-    /// Bound `AGGREGATE<T>` parameters of this instance.
+    /// Bound `MEASURE<T>` parameters of this instance.
     pub(super) aggregate_params: Vec<super::aggregate_params::BoundAggregateParam>,
     /// Row arguments before coercion. A forwarded argument keeps the original
     /// column through its record. Ordinary row parameters carry no source field.
@@ -1223,9 +1223,9 @@ impl super::Pass<'_> {
             let mut aggregate_default = None;
             let selection = parameter.param_type().is_some_and(|ty| ty.is_selection());
             let ty = match parameter.param_type() {
-                Some(ast::ParamType::AggregateType(agg_ty)) => {
+                Some(ast::ParamType::MeasureType(measure_ty)) => {
                     aggregate = true;
-                    match agg_ty.ty() {
+                    match measure_ty.ty() {
                         Some(ty) => {
                             let Some(resolved) = generics.pattern(self, &ty) else {
                                 valid = false;
@@ -1234,7 +1234,7 @@ impl super::Pass<'_> {
                             if generic::has_chart(&resolved) || resolved.contains_open_struct() {
                                 self.error(
                                     ty.range(),
-                                    "an AGGREGATE<T> parameter cannot hold a chart or open struct",
+                                    "a MEASURE<T> parameter cannot hold a chart or open struct",
                                 );
                                 valid = false;
                                 continue;
@@ -1384,7 +1384,7 @@ impl super::Pass<'_> {
                 _ => return,
             };
             // An `IN` parameter without `NOT AGGREGATE` is a column of the rows of the call,
-            // which the view reads through `GROUP ROWS`. Stream and `AGGREGATE<T>` parameters are
+            // which the view reads through `GROUP ROWS`. Stream and `MEASURE<T>` parameters are
             // never plain row params.
             let row = stream_param.is_none() && !aggregate && parameter.reads_rows();
             if let Some(default) = parameter.expr().filter(|expr| {
@@ -3360,11 +3360,7 @@ impl super::Pass<'_> {
             .filter(|(param, _)| param.aggregate)
             .map(|(param, arg)| {
                 let is_present = match arg {
-                    Some((ast::Expr::Literal(lit), _))
-                        if lit.kind() == Some(ast::LiteralKind::Null) =>
-                    {
-                        false
-                    }
+                    Some((expr, _)) if super::aggregate_params::is_null_literal(expr) => false,
                     Some(_) => true,
                     None => matches!(
                         param.aggregate_default,
@@ -4367,14 +4363,7 @@ impl super::Pass<'_> {
         // The arguments of the row parameters, over the rows of the caller, before the pass
         // leaves the caller's scope.
         let arg_scope = scope.arguments();
-        let agg_scope = super::expr::Scope {
-            windows: false,
-            groups: None,
-            having_inputs: None,
-            marked: false,
-            raster_cell: true,
-            ..scope.aggregates()
-        };
+        let agg_scope = super::aggregate_params::call_agg_scope(scope);
         let mut columns = Vec::new();
         let mut hidden_columns: Vec<(String, datafusion::logical_expr::Expr)> = Vec::new();
         let mut bound_aggs: Vec<(

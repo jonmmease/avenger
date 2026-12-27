@@ -250,8 +250,8 @@ pub(crate) enum ParamTy {
     Value(Ty),
     /// `ANY TYPE`, which takes the type of its argument.
     Any,
-    /// `AGGREGATE<T>` or `AGGREGATE<ANY TYPE>` on an aggregate function.
-    Aggregate(Box<ParamTy>),
+    /// `MEASURE<T>` (`Some(ty)`) or `MEASURE<ANY TYPE>` (`None`) on an aggregate function.
+    Aggregate(Option<Ty>),
     /// `ANY TABLE`, whose columns are bound through selectors.
     Table,
     Selector(Selector),
@@ -269,7 +269,7 @@ pub(crate) struct Param {
     /// The value of a call that omits the argument, a literal in the parameter's type, which its
     /// `DEFAULT` gives.
     pub default: Option<Expr>,
-    /// The `DEFAULT` of an `AGGREGATE<T>` parameter (`NULL` or closed aggregate expression).
+    /// The `DEFAULT` of a `MEASURE<T>` parameter (`NULL` or closed aggregate expression).
     pub aggregate_default: Option<super::aggregate_params::AggregateDefault>,
     default_origin: super::pipe_if::Origin,
     default_syntax: Option<ast::Expr>,
@@ -2243,22 +2243,22 @@ impl Pass<'_> {
                     };
                     ParamTy::Value(resolved)
                 }
-                Some(ast::ParamType::AggregateType(agg_ty)) => {
-                    let inner = match agg_ty.ty() {
+                Some(ast::ParamType::MeasureType(measure_ty)) => {
+                    let inner = match measure_ty.ty() {
                         Some(ty) => {
                             let resolved = generics.pattern(self, &ty)?;
                             if generic::has_chart(&resolved) || resolved.contains_open_struct() {
                                 self.error(
                                     ty.range(),
-                                    "an AGGREGATE<T> parameter cannot hold a chart or open struct",
+                                    "a MEASURE<T> parameter cannot hold a chart or open struct",
                                 );
                                 return None;
                             }
-                            ParamTy::Value(resolved)
+                            Some(resolved)
                         }
-                        None => ParamTy::Any,
+                        None => None,
                     };
-                    ParamTy::Aggregate(Box::new(inner))
+                    ParamTy::Aggregate(inner)
                 }
                 Some(ast::ParamType::AnyType(_)) => ParamTy::Any,
                 Some(ast::ParamType::AnyTable(_)) => ParamTy::Table,
@@ -2270,11 +2270,7 @@ impl Pass<'_> {
                 _ if matches!(ty, ParamTy::Selector(_) | ParamTy::OutputName(_)) => None,
                 Some(default) => match &ty {
                     ParamTy::Aggregate(inner) => {
-                        let want = match inner.as_ref() {
-                            ParamTy::Value(t) => Some(t),
-                            _ => None,
-                        };
-                        match self.check_aggregate_default(&param_name, &default, want) {
+                        match self.check_aggregate_default(&param_name, &default, inner.as_ref()) {
                             Some(def) => {
                                 aggregate_default = Some(def);
                                 None
@@ -2360,11 +2356,7 @@ impl Pass<'_> {
         generics.check_inputs(
             self,
             params.iter().filter_map(|p| match &p.ty {
-                ParamTy::Value(t) => Some(t),
-                ParamTy::Aggregate(inner) => match inner.as_ref() {
-                    ParamTy::Value(t) => Some(t),
-                    _ => None,
-                },
+                ParamTy::Value(t) | ParamTy::Aggregate(Some(t)) => Some(t),
                 ParamTy::Selector(s) => s.ty.as_ref(),
                 _ => None,
             }),
@@ -2821,14 +2813,10 @@ impl Pass<'_> {
                         (!generic::symbolic(ty) && !ty.contains_open_struct()).then(|| ty.arrow())
                     }
                     ParamTy::Any => None,
-                    ParamTy::Aggregate(inner) => match inner.as_ref() {
-                        ParamTy::Value(ty)
-                            if !generic::symbolic(ty) && !ty.contains_open_struct() =>
-                        {
-                            Some(ty.arrow())
-                        }
-                        _ => None,
-                    },
+                    ParamTy::Aggregate(inner) => inner
+                        .as_ref()
+                        .filter(|ty| !generic::symbolic(ty) && !ty.contains_open_struct())
+                        .map(Ty::arrow),
                     ParamTy::Table | ParamTy::Selector(_) | ParamTy::OutputName(_) => return None,
                 };
                 Some(super::model::Column {
@@ -2878,13 +2866,13 @@ impl Pass<'_> {
                 ParamTy::Value(ty) if !ty.contains_open_struct() => {
                     Some((param.name.clone(), ty.field("")))
                 }
-                ParamTy::Aggregate(inner) => match inner.as_ref() {
-                    ParamTy::Value(ty) if !generic::symbolic(ty) && !ty.contains_open_struct() => {
-                        Some((param.name.clone(), ty.field("")))
-                    }
-                    _ => None,
-                },
-                ParamTy::Value(_)
+                ParamTy::Aggregate(Some(ty))
+                    if !generic::symbolic(ty) && !ty.contains_open_struct() =>
+                {
+                    Some((param.name.clone(), ty.field("")))
+                }
+                ParamTy::Aggregate(_)
+                | ParamTy::Value(_)
                 | ParamTy::Any
                 | ParamTy::Table
                 | ParamTy::Selector(_)
@@ -2974,16 +2962,12 @@ impl Pass<'_> {
                     let args = (function.params.iter().zip(typed))
                         .map(|(param, (name, ty))| {
                             if let ParamTy::Aggregate(inner) = &param.ty {
-                                let inner_ty = match inner.as_ref() {
-                                    ParamTy::Value(t) => Some(t),
-                                    _ => None,
-                                };
                                 placeholder_aggs.push(
                                     super::aggregate_params::BoundAggregateParam {
                                         name: name.clone(),
                                         expr: Some(
                                             super::aggregate_params::placeholder_aggregate_expr(
-                                                inner_ty,
+                                                inner.as_ref(),
                                             ),
                                         ),
                                         hidden_cols: Vec::new(),
@@ -3996,14 +3980,7 @@ impl Pass<'_> {
             Kind::Window => scope.arguments(),
             _ => scope,
         };
-        let agg_scope = Scope {
-            windows: false,
-            groups: None,
-            having_inputs: None,
-            marked: false,
-            raster_cell: true,
-            ..scope.aggregates()
-        };
+        let agg_scope = super::aggregate_params::call_agg_scope(scope);
         // The arguments of an aggregate or a window function are a place of their own, as those of
         // the library's are, where columns stand by themselves in an item of `|> AGGREGATE`.
         if let (Kind::Aggregate | Kind::Window, Some(list)) = (function.kind, call.arg_list()) {
@@ -4060,10 +4037,7 @@ impl Pass<'_> {
         let mut ok = true;
         for (index, (arg, param)) in raw_bound.into_iter().zip(&function.params).enumerate() {
             if let ParamTy::Aggregate(inner) = &param.ty {
-                let (want_ty, is_generic) = match inner.as_ref() {
-                    ParamTy::Value(t) => (Some(t), generic::symbolic(t)),
-                    _ => (None, false),
-                };
+                let is_generic = inner.as_ref().is_some_and(generic::symbolic);
                 let given_at = arg.as_ref().map(|(_, at)| *at);
                 let Some((b, ext, f)) = self.bind_aggregate_param(
                     &param.name,
@@ -4071,7 +4045,7 @@ impl Pass<'_> {
                     arg.as_ref().map(|(e, _)| e),
                     param.aggregate_default.as_ref(),
                     agg_scope,
-                    want_ty,
+                    inner.as_ref(),
                     is_generic,
                     reads_rows,
                 ) else {
@@ -4118,46 +4092,34 @@ impl Pass<'_> {
                 }
             }
             for (p_index, _, found_ty, given_at) in &bound_aggs {
-                if let ParamTy::Aggregate(inner) = &function.params[*p_index].ty {
-                    if let (ParamTy::Value(t), Some(found)) = (inner.as_ref(), found_ty) {
-                        if generic::symbolic(t) {
-                            evidence.observe(
-                                self,
-                                t,
-                                found,
-                                None,
-                                false,
-                                given_at.unwrap_or(range),
-                            )?;
-                        }
+                if let (ParamTy::Aggregate(Some(t)), Some(found)) =
+                    (&function.params[*p_index].ty, found_ty)
+                {
+                    if generic::symbolic(t) {
+                        evidence.observe(self, t, found, None, false, given_at.unwrap_or(range))?;
                     }
                 }
             }
             let types = function.generics.resolve(self, &evidence, range)?;
             for (p_index, bound_agg, found_ty, _) in &mut bound_aggs {
-                if let ParamTy::Aggregate(inner) = &function.params[*p_index].ty {
-                    if let ParamTy::Value(pattern) = inner.as_ref() {
-                        if generic::symbolic(pattern) {
-                            let target = generic::concrete(self, pattern, &types, range)?;
-                            if let Some(expr) = bound_agg.expr.take() {
-                                let coerced = if found_ty.as_ref() != Some(&target) {
-                                    self.coerce_to(expr, &target, agg_scope)?
-                                } else {
-                                    expr
-                                };
-                                bound_agg.expr = Some(coerced);
-                            }
+                if let ParamTy::Aggregate(Some(pattern)) = &function.params[*p_index].ty {
+                    if generic::symbolic(pattern) {
+                        let target = generic::concrete(self, pattern, &types, range)?;
+                        if let Some(expr) = bound_agg.expr.take() {
+                            let coerced = if found_ty.as_ref() != Some(&target) {
+                                self.coerce_to(expr, &target, agg_scope)?
+                            } else {
+                                expr
+                            };
+                            bound_agg.expr = Some(coerced);
                         }
                     }
                 }
             }
             for param in &mut function.params {
                 match &mut param.ty {
-                    ParamTy::Value(t) => *t = generic::concrete(self, t, &types, range)?,
-                    ParamTy::Aggregate(inner) => {
-                        if let ParamTy::Value(t) = inner.as_mut() {
-                            *t = generic::concrete(self, t, &types, range)?;
-                        }
+                    ParamTy::Value(t) | ParamTy::Aggregate(Some(t)) => {
+                        *t = generic::concrete(self, t, &types, range)?
                     }
                     _ => {}
                 }
@@ -4227,11 +4189,11 @@ impl Pass<'_> {
                     .iter()
                     .find(|(p_index, _, _, _)| *p_index == index)
                     .expect("bound aggregate parameter");
-                let ty = match inner.as_ref() {
-                    ParamTy::Value(t) => format!("AGGREGATE<{t}>"),
-                    _ => found_ty.as_ref().map_or_else(
-                        || "AGGREGATE<ANY TYPE>".to_string(),
-                        |t| format!("AGGREGATE<{t}>"),
+                let ty = match inner {
+                    Some(t) => format!("MEASURE<{t}>"),
+                    None => found_ty.as_ref().map_or_else(
+                        || "MEASURE<ANY TYPE>".to_string(),
+                        |t| format!("MEASURE<{t}>"),
                     ),
                 };
                 origins.push((param.name.clone(), super::pipe_if::Origin::Runtime(None)));
@@ -5111,9 +5073,9 @@ impl Pass<'_> {
                                 .map_or_else(|| name.into(), |t| format!("{name}<{t}>"))
                         }
                         ParamTy::OutputName(_) => "COLUMN NAME".to_owned(),
-                        ParamTy::Aggregate(inner) => match inner.as_ref() {
-                            ParamTy::Value(t) => format!("AGGREGATE<{t}>"),
-                            _ => "AGGREGATE<ANY TYPE>".to_owned(),
+                        ParamTy::Aggregate(inner) => match inner {
+                            Some(t) => format!("MEASURE<{t}>"),
+                            None => "MEASURE<ANY TYPE>".to_owned(),
                         },
                     },
                 })

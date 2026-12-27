@@ -74,7 +74,7 @@ pub(super) struct Frame {
 
 /// The `GROUP ROWS` of the body of a SQL aggregate function: a column for each aggregate
 /// parameter, named after it, whose value is the argument of the call, plus optional hygienic
-/// hidden columns captured from `AGGREGATE<T>` parameters.
+/// hidden columns captured from `MEASURE<T>` parameters.
 #[derive(Clone)]
 struct Body {
     /// The visible parameters' names.

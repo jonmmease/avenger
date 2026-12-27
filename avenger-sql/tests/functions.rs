@@ -19,7 +19,7 @@ fn is_avenger(name: &str) -> bool {
         || name.starts_with("STREAM_")
         || matches!(
             name,
-            "ARGUMENT_TITLE" | "COLOR_HEX" | "COLOR_TO_HSV" | "COLOR_FROM_HSV"
+            "AGG" | "ARGUMENT_TITLE" | "COLOR_HEX" | "COLOR_TO_HSV" | "COLOR_FROM_HSV"
         )
 }
 
@@ -316,6 +316,7 @@ fn ours(name: &str, form: &Form) -> Vec<Vec<String>> {
                     "BITWISE_AGG_MODE".into()
                 }
                 Accept::Value(ty) | Accept::Const(ty) => show(ty),
+                Accept::Measure(ty) => format!("MEASURE<{}>", show(ty)),
                 Accept::OneOf(_)
                     if matches!(name, "ARRAY_FIND" | "ARRAY_OFFSET")
                         && arg.param == "find_mode" =>

@@ -3043,7 +3043,7 @@ pub(crate) struct Pass<'a> {
     resolved: script::Resolved,
     /// The arguments of the parameters of the body of a function that the pass inlines.
     params: Vec<(String, datafusion::logical_expr::Expr)>,
-    /// Active `AGGREGATE<T>` parameters bound in the current component, tool, or aggregate
+    /// Active `MEASURE<T>` parameters bound in the current component, tool, or aggregate
     /// function body.
     aggregate_params: Vec<aggregate_params::BoundAggregateParam>,
     /// Open-struct bounds of inlined SQL function and component value parameters.

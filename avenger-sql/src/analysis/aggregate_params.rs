@@ -1,10 +1,10 @@
-//! `AGGREGATE<T>` parameters for components, tools, and aggregate functions.
+//! `MEASURE<T>` parameters for components, tools, and aggregate functions.
 //!
 //! Callers pass arbitrary aggregate expressions (such as `COUNT(*)`, `AVG(temp WHERE valid)`, or
 //! `MIN_BY(label, ts)`). At the call site, row sub-expressions inside each `AggregateFunction`
 //! (`args`, `filter`, `order_by`) are extracted into hygienic hidden columns (`__agg_<p>_<i>`)
-//! on `GROUP ROWS`, and the parameter expands to the rewritten aggregate expression inside an
-//! aggregate scope (including `rasterize(agg, ...)`).
+//! on `GROUP ROWS`, and the parameter expands when evaluated with `AGG(p)` inside an aggregate
+//! scope (including `rasterize(AGG(p), ...)`).
 
 use avenger_sql_syntax::ast::{self, AstNode};
 use datafusion::{
@@ -23,7 +23,7 @@ use datafusion::{
 use super::{expr::Scope, generic, Pass};
 use crate::library::Ty;
 
-/// The `DEFAULT` of an `AGGREGATE<T>` parameter.
+/// The `DEFAULT` of a `MEASURE<T>` parameter.
 #[derive(Clone, Debug)]
 pub(crate) enum AggregateDefault {
     /// `DEFAULT NULL`: optional parameter; guard reads with `IF p IS NOT NULL` / `p IS NULL`.
@@ -32,7 +32,7 @@ pub(crate) enum AggregateDefault {
     Expr(ast::Expr),
 }
 
-/// An `AGGREGATE<T>` parameter bound in the current component, tool, or aggregate function body.
+/// A `MEASURE<T>` parameter bound in the current component, tool, or aggregate function body.
 #[derive(Clone, Debug)]
 pub(super) struct BoundAggregateParam {
     pub name: String,
@@ -42,6 +42,18 @@ pub(super) struct BoundAggregateParam {
     pub hidden_cols: Vec<String>,
 }
 
+/// The aggregate scope used when binding `MEASURE<T>` arguments at a call site.
+pub(super) fn call_agg_scope(scope: Scope<'_>) -> Scope<'_> {
+    Scope {
+        windows: false,
+        groups: None,
+        having_inputs: None,
+        marked: false,
+        raster_cell: true,
+        ..scope.aggregates()
+    }
+}
+
 fn default_agg_scope(empty: &DFSchema) -> Scope<'_> {
     Scope {
         windows: false,
@@ -49,12 +61,12 @@ fn default_agg_scope(empty: &DFSchema) -> Scope<'_> {
         having_inputs: None,
         marked: false,
         raster_cell: false,
-        ..Scope::constant(empty, "a DEFAULT of an AGGREGATE parameter").aggregates()
+        ..Scope::constant(empty, "a DEFAULT of a MEASURE parameter").aggregates()
     }
 }
 
 /// Builds a placeholder aggregate expression returning `ty` (or `INT64` for `ANY TYPE` /
-/// unresolved generics) for definition-time checking of bodies that use `AGGREGATE<T>` params.
+/// unresolved generics) for definition-time checking of bodies that use `MEASURE<T>` params.
 pub(super) fn placeholder_aggregate_expr(ty: Option<&Ty>) -> Expr {
     if let Some(ty) = ty.filter(|t| !generic::symbolic(t) && !t.contains_open_struct()) {
         let field = ty.field("");
@@ -79,7 +91,7 @@ pub(super) fn placeholder_aggregate_expr(ty: Option<&Ty>) -> Expr {
     ))
 }
 
-fn is_null_literal(expr: &ast::Expr) -> bool {
+pub(super) fn is_null_literal(expr: &ast::Expr) -> bool {
     matches!(expr, ast::Expr::Literal(lit) if lit.kind() == Some(ast::LiteralKind::Null))
 }
 
@@ -102,15 +114,13 @@ fn has_bare_column_outside_aggregate(expr: &Expr) -> bool {
 pub(super) fn capture_aggregate_inputs(
     planned: Expr,
     param_index: usize,
-) -> (Expr, Vec<(String, Expr)>, Vec<String>) {
+) -> (Expr, Vec<(String, Expr)>) {
     let mut hidden_columns: Vec<(String, Expr)> = Vec::new();
-    let mut hidden_names: Vec<String> = Vec::new();
     let mut capture = |sub: &mut Expr| {
         if sub.any_column_refs() {
             let name = format!("__agg_{param_index}_{}", hidden_columns.len());
             let orig = std::mem::replace(sub, Expr::Column(Column::from_name(&name)));
-            hidden_columns.push((name.clone(), orig));
-            hidden_names.push(name);
+            hidden_columns.push((name, orig));
         }
     };
     let rewritten = planned
@@ -135,19 +145,18 @@ pub(super) fn capture_aggregate_inputs(
         })
         .map(|t| t.data)
         .expect("infallible rewrite");
-    (rewritten, hidden_columns, hidden_names)
+    (rewritten, hidden_columns)
 }
 
 impl Pass<'_> {
-    /// Validates the `DEFAULT` expression of an `AGGREGATE<T>` parameter at definition time.
+    /// Validates the `DEFAULT` expression of a `MEASURE<T>` parameter at definition time.
     pub(super) fn check_aggregate_default(
         &mut self,
         param_name: &str,
         default: &ast::Expr,
         want: Option<&Ty>,
     ) -> Option<AggregateDefault> {
-        if matches!(default, ast::Expr::Literal(lit) if lit.kind() == Some(ast::LiteralKind::Null))
-        {
+        if is_null_literal(default) {
             return Some(AggregateDefault::Null);
         }
         let empty = DFSchema::empty();
@@ -158,7 +167,7 @@ impl Pass<'_> {
             self.error(
                 at,
                 format!(
-                    "DEFAULT for AGGREGATE parameter `{param_name}` must be NULL or an aggregate expression such as COUNT(*)"
+                    "DEFAULT for MEASURE parameter `{param_name}` must be NULL or an aggregate expression such as COUNT(*)"
                 ),
             );
             return None;
@@ -166,14 +175,16 @@ impl Pass<'_> {
         if !find_window_exprs([&planned]).is_empty() {
             self.error(
                 at,
-                format!("DEFAULT for AGGREGATE parameter `{param_name}` cannot contain a window function"),
+                format!(
+                    "DEFAULT for MEASURE parameter `{param_name}` cannot contain a window function"
+                ),
             );
             return None;
         }
         if planned.any_column_refs() {
             self.error(
                 at,
-                format!("DEFAULT for AGGREGATE parameter `{param_name}` cannot reference columns"),
+                format!("DEFAULT for MEASURE parameter `{param_name}` cannot reference columns"),
             );
             return None;
         }
@@ -183,7 +194,7 @@ impl Pass<'_> {
                 self.error(
                     at,
                     format!(
-                        "DEFAULT for AGGREGATE parameter `{param_name}` has type {found}, expected {want}"
+                        "DEFAULT for MEASURE parameter `{param_name}` has type {found}, expected {want}"
                     ),
                 );
                 return None;
@@ -192,7 +203,7 @@ impl Pass<'_> {
         Some(AggregateDefault::Expr(default.clone()))
     }
 
-    /// Validates and binds one caller argument or default for an `AGGREGATE<T>` parameter,
+    /// Validates and binds one caller argument or default for a `MEASURE<T>` parameter,
     /// returning the bound parameter, any extracted hidden `(name, expr)` columns, and its return
     /// type.
     #[allow(clippy::too_many_arguments)]
@@ -274,7 +285,7 @@ impl Pass<'_> {
                     self.error(
                         at,
                         format!(
-                            "`{param_name}` expects AGGREGATE<{want}>, and the call gives {found}"
+                            "`{param_name}` expects MEASURE<{want}>, and the call gives {found}"
                         ),
                     );
                     return None;
@@ -287,11 +298,12 @@ impl Pass<'_> {
             }
             _ => planned,
         };
-        let (rewritten, hidden_columns, hidden_cols) = if capture && !from_default {
+        let (rewritten, hidden_columns) = if capture && !from_default {
             capture_aggregate_inputs(planned, param_index)
         } else {
-            (planned, Vec::new(), Vec::new())
+            (planned, Vec::new())
         };
+        let hidden_cols = hidden_columns.iter().map(|(n, _)| n.clone()).collect();
         Some((
             BoundAggregateParam {
                 name: param_name.to_string(),
@@ -303,16 +315,20 @@ impl Pass<'_> {
         ))
     }
 
-    /// Looks up a bound `AGGREGATE<T>` parameter by name.
+    /// Looks up a bound `MEASURE<T>` parameter by name.
     pub(super) fn aggregate_param(&self, name: &str) -> Option<&BoundAggregateParam> {
         self.aggregate_params
             .iter()
             .find(|p| p.name.eq_ignore_ascii_case(name))
     }
 
-    /// Statically evaluates `<agg_param> IS [NOT] NULL` when `<agg_param>` names an active
-    /// `AGGREGATE<T>` parameter (not shadowed by a local column).
-    pub(super) fn aggregate_param_presence(&self, is: &ast::IsExpr) -> Option<bool> {
+    /// Statically evaluates `<measure_param> IS [NOT] NULL` when `<measure_param>` names an active
+    /// `MEASURE<T>` parameter (not shadowed by a local column).
+    pub(super) fn aggregate_param_presence(
+        &self,
+        is: &ast::IsExpr,
+        schema: Option<&DFSchema>,
+    ) -> Option<bool> {
         is.null_kw()?;
         let ast::Expr::PathExpr(path) = is.expr()? else {
             return None;
@@ -321,11 +337,116 @@ impl Pass<'_> {
         let [name] = names.as_slice() else {
             return None;
         };
+        if schema.is_some_and(|s| {
+            s.iter()
+                .any(|(_, field)| field.name().eq_ignore_ascii_case(name))
+        }) {
+            return None;
+        }
         let param = self.aggregate_param(name)?;
         Some(param.expr.is_some() == is.not_kw().is_some())
     }
 
-    /// Expands an `AGGREGATE<T>` parameter reference in `scope`, remapping its hidden column
+    /// Evaluates `AGG(measure)` by validating the single bare `MEASURE<T>` parameter argument and
+    /// expanding it in `scope`.
+    pub(super) fn eval_measure_call(
+        &mut self,
+        call: &ast::CallExpr,
+        scope: Scope,
+        range: avenger_sql_syntax::TextRange,
+    ) -> Option<Expr> {
+        if let Some(over) = call.over_clause() {
+            self.error(
+                over.syntax().text_range(),
+                "AGG does not support an OVER clause",
+            );
+            return None;
+        }
+        let list = call.arg_list();
+        if let Some(list) = &list {
+            if list.distinct_kw().is_some() {
+                self.error(range, "AGG does not support DISTINCT");
+                return None;
+            }
+            if list.star_arg().is_some() {
+                self.error(range, "AGG expects a MEASURE parameter, not *");
+                return None;
+            }
+            if list.null_treatment().is_some() {
+                self.error(
+                    range,
+                    "IGNORE NULLS and RESPECT NULLS are not supported on AGG",
+                );
+                return None;
+            }
+            if let Some(condition) = list.call_where() {
+                self.error(
+                    condition.syntax().text_range(),
+                    "AGG does not support a WHERE modifier",
+                );
+                return None;
+            }
+            if let Some(order) = list.order_by() {
+                self.error(order.range(), "AGG does not support ORDER BY");
+                return None;
+            }
+            if let Some(having) = list.having_clause() {
+                self.error(
+                    having.syntax().text_range(),
+                    "AGG does not support HAVING MAX or HAVING MIN",
+                );
+                return None;
+            }
+            if let Some(limit) = list.call_limit() {
+                self.error(limit.range(), "AGG does not support LIMIT");
+                return None;
+            }
+        }
+        let args = self.arguments(list.iter().flat_map(|list| list.arguments()), "AGG")?;
+        if !args.named.is_empty() {
+            let (_, _, at) = &args.named[0];
+            self.error(*at, "AGG takes no named arguments");
+            return None;
+        }
+        let [(arg_ast, arg_range)] = args.positional.as_slice() else {
+            self.error(range, "AGG takes exactly one MEASURE parameter argument");
+            return None;
+        };
+        let Some(name) = (match arg_ast {
+            ast::Expr::PathExpr(path) => path.path().and_then(|p| p.names()),
+            _ => None,
+        })
+        .and_then(|names| match names.as_slice() {
+            [name] => Some(name.clone()),
+            _ => None,
+        }) else {
+            self.error(
+                *arg_range,
+                "AGG expects a single MEASURE parameter name, such as `AGG(m)`",
+            );
+            return None;
+        };
+        if self.aggregate_param(&name).is_none() {
+            self.error(
+                *arg_range,
+                format!("`{name}` is not a MEASURE parameter in scope"),
+            );
+            return None;
+        }
+        let expr = self.resolve_aggregate_param(&name, *arg_range, scope)?;
+        let ty_name = self
+            .type_of(&expr, scope)
+            .map(|ty| crate::types::googlesql_name(&ty))
+            .unwrap_or_else(|| "ANY".to_string());
+        self.model.calls.push(super::model::CallForm {
+            range,
+            index: Some(0),
+            form: format!("AGG(MEASURE<{ty_name}>) -> {ty_name}").into(),
+        });
+        Some(expr)
+    }
+
+    /// Expands a `MEASURE<T>` parameter reference in `scope`, remapping its hidden column
     /// references to their qualified columns in `scope.schema`.
     pub(super) fn resolve_aggregate_param(
         &mut self,
@@ -347,7 +468,7 @@ impl Pass<'_> {
             self.report(
                 at,
                 format!(
-                    "`{name}` is an aggregate parameter and can only be used inside `AGGREGATE` or `rasterize(...)`"
+                    "`{name}` is a MEASURE parameter; evaluate it with `AGG({name})` inside `AGGREGATE` or `rasterize(...)`"
                 ),
             );
             return None;

@@ -1605,8 +1605,8 @@ impl Parser<'_> {
             self.bump_keyword();
             self.column_list();
             stream.complete(self, STREAM_TYPE);
-        } else if self.keyword_at(0, "AGGREGATE") && self.nth(1) == LT {
-            let agg = self.start();
+        } else if self.keyword_at(0, "MEASURE") && self.nth(1) == LT {
+            let measure = self.start();
             self.bump_keyword();
             self.bump();
             if self.at_keywords(&["ANY", "TYPE"]) {
@@ -1617,7 +1617,7 @@ impl Parser<'_> {
                 self.ty();
             }
             self.expect(GT, "`>`");
-            agg.complete(self, AGGREGATE_TYPE);
+            measure.complete(self, MEASURE_TYPE);
         } else if self.keyword_at(0, "TABLE") && self.nth(1) == LT {
             self.error(
                 DiagnosticCode::Unsupported,

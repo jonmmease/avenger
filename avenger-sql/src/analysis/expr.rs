@@ -626,7 +626,7 @@ impl Pass<'_> {
                 if let Some(present) = self
                     .table_columns
                     .presence(is)
-                    .or_else(|| self.aggregate_param_presence(is))
+                    .or_else(|| self.aggregate_param_presence(is, scope.schema))
                 {
                     return Some(datafusion::logical_expr::lit(present));
                 }
@@ -709,7 +709,7 @@ impl Pass<'_> {
             ast::Expr::BinExpr(bin) => self.binary(bin, scope),
             ast::Expr::TypeTestExpr(test) => self.type_test(test),
             ast::Expr::IsExpr(is) => {
-                if let Some(present) = self.aggregate_param_presence(is) {
+                if let Some(present) = self.aggregate_param_presence(is, scope.schema) {
                     return Some(datafusion::logical_expr::lit(present));
                 }
                 let value = self.child(is.expr(), scope);
@@ -1783,20 +1783,17 @@ impl Pass<'_> {
         if let Some(value) = self.local_path(&names, &refs, scope) {
             return value;
         }
-        if let [name] = names.as_slice() {
-            if self.aggregate_param(name).is_some() {
-                return self.resolve_aggregate_param(name, path.syntax().text_range(), scope);
-            }
-        }
         // A parameter of the body of a function that the pass inlines. Inside a subquery over the
         // body's `GROUP ROWS`, an aggregate parameter is a column of the rows.
         // Inside a component body (`self.bodies == 0 && self.instance.is_some()`), a `NOT AGGREGATE`
         // parameter behaves like a script variable so table/stream columns hide it.
-        let param =
-            match self.group_rows_param(&first) || (self.bodies == 0 && self.instance.is_some()) {
-                true => None,
-                false => self.param_arg(&first),
-            };
+        let param = match self.group_rows_param(&first)
+            || self.aggregate_param(&first).is_some()
+            || (self.bodies == 0 && self.instance.is_some())
+        {
+            true => None,
+            false => self.param_arg(&first),
+        };
         if let Some(arg) = param {
             let mut expr = arg;
             // in_body isolates its outer scopes. Only references to columns
@@ -2040,6 +2037,15 @@ impl Pass<'_> {
                     .help(format!(
                         "inside a subquery over GROUP ROWS, `{first}` is a column of the rows of the call, which {op} before this place drops"
                     ));
+                return None;
+            }
+            if self.aggregate_param(&first).is_some() {
+                self.report(
+                    refs[0].syntax().text_range(),
+                    format!(
+                        "`{first}` is a MEASURE parameter; evaluate it with `AGG({first})` inside `AGGREGATE` or `rasterize(...)`"
+                    ),
+                );
                 return None;
             }
             if let Some((component, _)) = self.row_param(&first) {
@@ -4037,6 +4043,14 @@ impl Pass<'_> {
         }
         if function.name == "lump" {
             return self.lump(call, scope, range);
+        }
+        if function.name == "AGG" {
+            if safe {
+                let prefix = TextRange::new(path_range.start(), name_range.start());
+                self.error(prefix, "SAFE. is not supported on AGG");
+                return None;
+            }
+            return self.eval_measure_call(call, scope, range);
         }
         if function.name == "rasterize" {
             if safe {

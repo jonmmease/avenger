@@ -285,15 +285,15 @@ ParamType =
 | SelectorType
 | OutputNameType
 | StreamType
-| AggregateType
+| MeasureType
 
 /// `STREAM (col1 TYPE, ...)`
 StreamType =
   'stream' ColumnList
 
-/// `AGGREGATE<T>` or `AGGREGATE<ANY TYPE>`
-AggregateType =
-  'aggregate' '<' (Type | AnyType) '>'
+/// `MEASURE<T>` or `MEASURE<ANY TYPE>`
+MeasureType =
+  'measure' '<' (Type | AnyType) '>'
 
 /// A column or an ordered group of columns from a table parameter.
 SelectorType =
