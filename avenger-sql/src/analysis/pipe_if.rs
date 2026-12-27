@@ -172,7 +172,7 @@ impl Pass<'_> {
                         .and_then(ast::IsExpr::cast)
                         .is_some_and(|is| {
                             self.table_columns.presence(&is).is_some()
-                                || self.aggregate_param_presence(&is, None).is_some()
+                                || self.measure_param_presence(&is, None).is_some()
                                 || self.row_param_presence(&is).is_some()
                         })
                     {

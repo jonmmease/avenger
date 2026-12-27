@@ -354,6 +354,16 @@ async fn hygiene_and_error_diagnostics() {
              FROM pts |> AGGREGATE f(MIN_BY(label, ts)) AS lbl;",
             "MAX_BY or MIN_BY",
         ),
+        (
+            "CREATE AGGREGATE FUNCTION f(m MEASURE<FLOAT64>) RETURNS FLOAT64 AS ((FROM GROUP ROWS |> AGGREGATE AGG(m WHERE 1)));
+             FROM pts |> AGGREGATE f(AVG(temp)) AS n;",
+            "BOOL",
+        ),
+        (
+            "CREATE AGGREGATE FUNCTION f(m MEASURE<FLOAT64>) RETURNS FLOAT64 AS ((FROM GROUP ROWS |> AGGREGATE AGG(m WHERE COUNT(*) > 0)));
+             FROM pts |> AGGREGATE f(AVG(temp)) AS n;",
+            "WHERE modifier",
+        ),
     ] {
         let msgs = error_msgs(&catalog, sql);
         assert!(
@@ -361,4 +371,93 @@ async fn hygiene_and_error_diagnostics() {
             "expected `{expected}` for:\n{sql}\ngot: {msgs:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn agg_where_modifier_filters_measures() {
+    let catalog = catalog_with("pts", sample_points());
+
+    // Conjoin caller WHERE (`valid`) with AGG WHERE (`a > 2.0`).
+    let batches = run_in(
+        &session(),
+        &catalog,
+        "CREATE AGGREGATE FUNCTION high_a<T>(a FLOAT64, m MEASURE<T>) RETURNS T AS (
+             (FROM GROUP ROWS |> AGGREGATE AGG(m WHERE a > 2.0))
+         );
+         FROM pts |> AGGREGATE high_a(a, AVG(temp WHERE valid)) AS avg_t;",
+    )
+    .await
+    .unwrap();
+    assert!((batches[0].column(0).as_primitive::<Float64Type>().value(0) - 25.0).abs() < 1e-6);
+
+    // Compound measure + GROUP BY (non-grouped `flag` allowed in WHERE).
+    let batches = run_in(
+        &session(),
+        &catalog,
+        "CREATE AGGREGATE FUNCTION valid_ratio<T>(flag BOOL, m MEASURE<T>) RETURNS T AS (
+             (FROM GROUP ROWS |> AGGREGATE AGG(m WHERE flag))
+         );
+         FROM pts
+         |> AGGREGATE valid_ratio(valid, SUM(a) / COUNT(*)) AS ratio GROUP BY grp
+         |> ORDER BY grp;",
+    )
+    .await
+    .unwrap();
+    let vals = batches[0].column(1).as_primitive::<Float64Type>();
+    assert!((vals.value(0) - 2.0).abs() < 1e-6);
+    assert!((vals.value(1) - 4.5).abs() < 1e-6);
+
+    // Two AGG(m WHERE ...) slices side-by-side in one AGGREGATE.
+    let batches = run_in(
+        &session(),
+        &catalog,
+        "CREATE AGGREGATE FUNCTION valid_diff(flag BOOL, m MEASURE<FLOAT64>) RETURNS FLOAT64 AS (
+             (FROM GROUP ROWS |> AGGREGATE AGG(m WHERE flag) - AGG(m WHERE NOT flag))
+         );
+         FROM pts |> AGGREGATE valid_diff(valid, SUM(a)) AS diff;",
+    )
+    .await
+    .unwrap();
+    assert!((batches[0].column(0).as_primitive::<Float64Type>().value(0) - 8.0).abs() < 1e-6);
+
+    // Direct-body aggregate function without GROUP ROWS.
+    let batches = run_in(
+        &session(),
+        &catalog,
+        "CREATE AGGREGATE FUNCTION filtered_direct<T>(flag BOOL, m MEASURE<T>) RETURNS T AS (AGG(m WHERE flag));
+         FROM pts |> AGGREGATE filtered_direct(valid, SUM(a)) AS total;",
+    )
+    .await
+    .unwrap();
+    assert!((batches[0].column(0).as_primitive::<Float64Type>().value(0) - 11.0).abs() < 1e-6);
+
+    // Inside rasterize(...): only rows with x >= 0.5 contribute to cells.
+    let batches = run_in(
+        &session(),
+        &catalog,
+        "CREATE COMPONENT right_half(x FLOAT64, y FLOAT64, agg MEASURE<ANY TYPE> DEFAULT COUNT(*))
+         BEGIN
+             FROM GROUP ROWS
+             |> AGGREGATE rasterize(
+                 AGG(agg WHERE x >= 0.5),
+                 x => x, width => 2, x_domain => [0.0, 1.0],
+                 y => y, height => 1, y_domain => [0.0, 1.0]
+             ) AS r
+             |> AGGREGATE mark_raster(r) AS chart;
+         END;
+         FROM pts |> AGGREGATE right_half(x, y) AS r_chart;",
+    )
+    .await
+    .unwrap();
+    let col = batches[0].column_by_name("r_chart").expect("chart column");
+    let charts = charts_from_arrow(col, Decode::Auto).unwrap();
+    let resolved = charts[0].as_ref().expect("chart").resolve();
+    let r = resolved.tree.layers[0].table.column_by_name("r").unwrap();
+    let struct_arr = r.as_struct();
+    let values = struct_arr
+        .column_by_name("values")
+        .unwrap()
+        .as_list::<i32>();
+    let cells = values.value(0);
+    assert_eq!(cells.as_primitive::<Int64Type>().values(), &[0, 2]);
 }

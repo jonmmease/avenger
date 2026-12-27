@@ -981,3 +981,301 @@ fn error_diagnostics_and_semantic_model() {
         );
     }
 }
+
+/// A `TableProvider` wrapping `MemTable` that counts how many distinct physical scans execute.
+///
+/// Each `scan()` call returns a `CountingExec` with its own `counted` flag, so discarded copies
+/// count as 0 and multi-partition reads of a single scan count as 1.
+#[derive(Debug)]
+struct CountingTable {
+    inner: Arc<MemTable>,
+    scans: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl CountingTable {
+    fn new(batch: RecordBatch) -> (Self, Arc<std::sync::atomic::AtomicUsize>) {
+        let scans = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let inner = Arc::new(MemTable::try_new(batch.schema(), vec![vec![batch]]).unwrap());
+        (
+            Self {
+                inner,
+                scans: Arc::clone(&scans),
+            },
+            scans,
+        )
+    }
+}
+
+#[async_trait::async_trait]
+impl datafusion::catalog::TableProvider for CountingTable {
+    fn schema(&self) -> arrow::datatypes::SchemaRef {
+        self.inner.schema()
+    }
+
+    fn table_type(&self) -> datafusion::datasource::TableType {
+        self.inner.table_type()
+    }
+
+    async fn scan(
+        &self,
+        state: &dyn datafusion::catalog::Session,
+        projection: Option<&Vec<usize>>,
+        filters: &[datafusion::logical_expr::Expr],
+        limit: Option<usize>,
+    ) -> datafusion::common::Result<Arc<dyn datafusion::physical_plan::ExecutionPlan>> {
+        let inner = self.inner.scan(state, projection, filters, limit).await?;
+        Ok(Arc::new(CountingExec {
+            inner,
+            scans: Arc::clone(&self.scans),
+            counted: std::sync::atomic::AtomicBool::new(false),
+        }))
+    }
+}
+
+#[derive(Debug)]
+struct CountingExec {
+    inner: Arc<dyn datafusion::physical_plan::ExecutionPlan>,
+    scans: Arc<std::sync::atomic::AtomicUsize>,
+    counted: std::sync::atomic::AtomicBool,
+}
+
+impl datafusion::physical_plan::DisplayAs for CountingExec {
+    fn fmt_as(
+        &self,
+        t: datafusion::physical_plan::DisplayFormatType,
+        f: &mut std::fmt::Formatter,
+    ) -> std::fmt::Result {
+        self.inner.fmt_as(t, f)
+    }
+}
+
+impl datafusion::physical_plan::ExecutionPlan for CountingExec {
+    fn name(&self) -> &str {
+        "CountingExec"
+    }
+
+    fn properties(&self) -> &Arc<datafusion::physical_plan::PlanProperties> {
+        self.inner.properties()
+    }
+
+    fn children(&self) -> Vec<&Arc<dyn datafusion::physical_plan::ExecutionPlan>> {
+        vec![&self.inner]
+    }
+
+    fn apply_expressions(
+        &self,
+        _f: &mut dyn FnMut(
+            &Arc<dyn datafusion::physical_expr::PhysicalExpr>,
+        ) -> datafusion::common::Result<
+            datafusion::common::tree_node::TreeNodeRecursion,
+        >,
+    ) -> datafusion::common::Result<datafusion::common::tree_node::TreeNodeRecursion> {
+        Ok(datafusion::common::tree_node::TreeNodeRecursion::Continue)
+    }
+
+    fn with_new_children(
+        self: Arc<Self>,
+        children: Vec<Arc<dyn datafusion::physical_plan::ExecutionPlan>>,
+    ) -> datafusion::common::Result<Arc<dyn datafusion::physical_plan::ExecutionPlan>> {
+        Ok(Arc::new(Self {
+            inner: Arc::clone(&children[0]),
+            scans: Arc::clone(&self.scans),
+            counted: std::sync::atomic::AtomicBool::new(false),
+        }))
+    }
+
+    fn execute(
+        &self,
+        partition: usize,
+        context: Arc<datafusion::execution::TaskContext>,
+    ) -> datafusion::common::Result<datafusion::execution::SendableRecordBatchStream> {
+        if !self.counted.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            self.scans.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.inner.execute(partition, context)
+    }
+}
+
+/// Auto-fitted `rasterize(...)` calls in one `|> AGGREGATE` hoist all distinct axes into a
+/// single shared 1-row aggregate, scanning the input exactly twice (1 fit + 1 rasterization) with
+/// no `ScalarSubqueryExec`.
+#[tokio::test]
+async fn auto_fitted_domains_share_single_scan_across_axes_and_calls() {
+    use std::sync::atomic::Ordering;
+
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("x", DataType::Float64, true),
+            Field::new("y", DataType::Float64, true),
+            Field::new("v", DataType::Float64, true),
+        ])),
+        vec![
+            Arc::new(Float64Array::from(vec![0.0, 2.0, 0.2])),
+            Arc::new(Float64Array::from(vec![0.0, 2.0, 1.8])),
+            Arc::new(Float64Array::from(vec![10.0, 20.0, 30.0])),
+        ],
+    )
+    .unwrap();
+
+    // 1. Two 2D calls sharing (x, y), mixing explicit `x_scale => 'linear'` and omitted `x_scale`.
+    let (table, scans) = CountingTable::new(batch.clone());
+    let catalog = pass::catalog().with_table(&["pts"], Arc::new(table));
+    let ctx = session();
+    let sql_2d = "FROM pts
+|> AGGREGATE
+    rasterize(COUNT(*), x => x, width => 2, y => y, height => 2) AS n,
+    rasterize(AVG(v), x => x, width => 2, x_scale => 'linear', y => y, height => 2) AS mean_v
+|> SELECT n.x_domain, n.y_domain, n.values, mean_v.x_domain, mean_v.y_domain, mean_v.values";
+    let analysis = analysis_in(&catalog, sql_2d);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let df = analysis
+        .dataframe_with(&ctx, &Overrides::new())
+        .await
+        .unwrap();
+    let physical = df.clone().create_physical_plan().await.unwrap();
+    let plan_text = datafusion::physical_plan::displayable(physical.as_ref())
+        .indent(false)
+        .to_string();
+    assert!(
+        !plan_text.contains("ScalarSubqueryExec"),
+        "expected hoisted domain join instead of ScalarSubqueryExec:\n{plan_text}"
+    );
+    let batches = datafusion::physical_plan::collect(physical, ctx.task_ctx())
+        .await
+        .unwrap();
+    assert_eq!(
+        scans.load(Ordering::SeqCst),
+        2,
+        "expected 2 scans (1 combined fit + 1 rasterization), plan:\n{plan_text}"
+    );
+    let b = &batches[0];
+    assert_eq!(col_f64_list(b, 0, 0), Some(vec![Some(0.0), Some(2.0)]));
+    assert_eq!(col_f64_list(b, 1, 0), Some(vec![Some(0.0), Some(2.0)]));
+    assert_eq!(
+        col_i64_list(b, 2, 0),
+        Some(vec![Some(1), Some(1), Some(1), Some(0)])
+    );
+    assert_eq!(col_f64_list(b, 3, 0), Some(vec![Some(0.0), Some(2.0)]));
+    assert_eq!(col_f64_list(b, 4, 0), Some(vec![Some(0.0), Some(2.0)]));
+    assert_eq!(
+        col_f64_list(b, 5, 0),
+        Some(vec![Some(30.0), Some(20.0), Some(10.0), None])
+    );
+
+    // 2. Four 1D calls sharing x.
+    let (table, scans) = CountingTable::new(batch.clone());
+    let catalog = pass::catalog().with_table(&["pts"], Arc::new(table));
+    let ctx = session();
+    let sql_1d = "FROM pts
+|> AGGREGATE
+    rasterize(COUNT(*), x => x, width => 2) AS n,
+    rasterize(MIN(v), x => x, width => 2) AS lo,
+    rasterize(MAX(v), x => x, width => 2) AS hi,
+    rasterize(AVG(v), x => x, width => 2) AS avg_v
+|> SELECT n.x_domain, n.values, lo.values, hi.values, avg_v.values";
+    let batches = run_in(&ctx, &catalog, sql_1d).await.unwrap();
+    assert_eq!(scans.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        col_f64_list(&batches[0], 0, 0),
+        Some(vec![Some(0.0), Some(2.0)])
+    );
+
+    // 3. Single 2D call with the same expression on both axes (`x => x, y => x`).
+    let (table, scans) = CountingTable::new(batch);
+    let catalog = pass::catalog().with_table(&["pts"], Arc::new(table));
+    let ctx = session();
+    let sql_same = "FROM pts
+|> AGGREGATE rasterize(COUNT(*), x => x, width => 2, y => x, height => 2) AS r
+|> SELECT r.x_domain, r.y_domain, r.values";
+    let batches = run_in(&ctx, &catalog, sql_same).await.unwrap();
+    assert_eq!(scans.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        col_f64_list(&batches[0], 0, 0),
+        Some(vec![Some(0.0), Some(2.0)])
+    );
+    assert_eq!(
+        col_f64_list(&batches[0], 1, 0),
+        col_f64_list(&batches[0], 0, 0)
+    );
+}
+
+/// Auto-fitted `rasterize(...)` inside a `GROUP ROWS` subquery fits each group's domain against
+/// that group's own rows rather than the full input.
+#[tokio::test]
+async fn auto_fitted_rasterize_inside_group_rows() {
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("facet", DataType::Utf8, true),
+            Field::new("x", DataType::Float64, true),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec!["a", "a", "a", "b", "b"])),
+            Arc::new(Float64Array::from(vec![0.0, 1.0, 10.0, 100.0, 200.0])),
+        ],
+    )
+    .unwrap();
+    let catalog = catalog_with("faceted", batch);
+
+    let sql = "FROM faceted
+|> AGGREGATE
+    (FROM GROUP ROWS |> AGGREGATE rasterize(COUNT(*), x => x, width => 2) AS r |> SELECT r) AS gr
+   GROUP BY facet
+|> SELECT facet, gr.x_domain, gr.values
+|> ORDER BY facet";
+
+    let batches = run_in(&session(), &catalog, sql).await.unwrap();
+    let b = &batches[0];
+    assert_eq!(b.num_rows(), 2);
+    assert_eq!(
+        ScalarValue::try_from_array(b.column(0), 0)
+            .unwrap()
+            .try_as_str()
+            .flatten(),
+        Some("a")
+    );
+    assert_eq!(col_f64_list(b, 1, 0), Some(vec![Some(0.0), Some(10.0)]));
+    assert_eq!(col_i64_list(b, 2, 0), Some(vec![Some(2), Some(1)]));
+
+    assert_eq!(
+        ScalarValue::try_from_array(b.column(0), 1)
+            .unwrap()
+            .try_as_str()
+            .flatten(),
+        Some("b")
+    );
+    assert_eq!(col_f64_list(b, 1, 1), Some(vec![Some(100.0), Some(200.0)]));
+    assert_eq!(col_i64_list(b, 2, 1), Some(vec![Some(1), Some(1)]));
+}
+
+/// Auto-fitted `rasterize(...)` handles 0-row inputs both ungrouped (1 row out) and with
+/// `GROUP BY` (0 rows out).
+#[tokio::test]
+async fn auto_fitted_rasterize_empty_input() {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("facet", DataType::Utf8, true),
+        Field::new("x", DataType::Float64, true),
+    ]));
+    let empty = RecordBatch::new_empty(schema);
+    let catalog = catalog_with("empty_pts", empty);
+
+    let ungrouped = "FROM empty_pts
+|> AGGREGATE rasterize(COUNT(*), x => x, width => 2) AS r
+|> SELECT r.width, r.x_domain, r.values";
+    let b = &run_in(&session(), &catalog, ungrouped).await.unwrap()[0];
+    assert_eq!(b.num_rows(), 1);
+    assert_eq!(b.column(0).as_primitive::<Int64Type>().value(0), 2);
+    assert_eq!(col_f64_list(b, 1, 0), Some(vec![Some(0.0), Some(1.0)]));
+    assert_eq!(col_i64_list(b, 2, 0), Some(vec![Some(0), Some(0)]));
+
+    let grouped = "FROM empty_pts
+|> AGGREGATE rasterize(COUNT(*), x => x, width => 2) AS r
+   GROUP BY facet
+|> SELECT facet, r.x_domain, r.values";
+    let batches = run_in(&session(), &catalog, grouped).await.unwrap();
+    let total_rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
+    assert_eq!(total_rows, 0);
+}

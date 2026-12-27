@@ -31,7 +31,7 @@ use avenger_scales::scales::domain_summary::{
     CategoryOptions, DomainOptions, IntervalOptions, SummaryKind,
 };
 use avenger_scales::scales::{ConfiguredScale, DomainKind, ScaleConfig, ScaleContext, ScaleImpl};
-use datafusion::common::{internal_err, plan_err, Result, ScalarValue};
+use datafusion::common::{internal_err, plan_err, Column, DFSchema, Result, ScalarValue};
 use datafusion::functions::core::expr_fn::{get_field, named_struct};
 use datafusion::functions_nested::expr_fn::make_array;
 use datafusion::logical_expr::expr::{AggregateFunction, NullTreatment};
@@ -62,6 +62,17 @@ fn list_literal(values: &ArrayRef) -> Expr {
     let offsets = OffsetBuffer::from_lengths([values.len()]);
     let list = ListArray::new(field, offsets, values.clone(), None);
     lit(ScalarValue::List(Arc::new(list)))
+}
+
+/// The summary aggregate and post-aggregate domain expression for auto-fitting one [`RasterAxis`].
+#[derive(Debug, Clone)]
+pub struct DomainFit {
+    /// Pure `SummaryUdaf` aggregate expression over the input rows.
+    pub summary: Expr,
+    /// Scalar expression `get_field(fit_expr(summary_col), "domain")` over the summary column.
+    pub domain: Expr,
+    /// Exact Arrow `Field` of the fitted domain list.
+    pub field: Field,
 }
 
 impl RasterAxis {
@@ -146,14 +157,15 @@ impl RasterAxis {
         Ok(lit(ScalarValue::Struct(Arc::new(options_struct.clone()))))
     }
 
-    /// The explicit domain expression, or a scalar subquery that auto-fits the domain to `input`.
-    fn resolve_domain(&self, input: &LogicalPlan) -> Result<Expr> {
-        if let Some(domain) = &self.domain {
-            return Ok(domain.clone());
-        }
+    /// Builds the summary aggregate and post-aggregate fitted-domain expression for this axis.
+    ///
+    /// Callers embedding multiple auto-fitted axes in one query can aggregate all `summary`
+    /// expressions in a single scan and evaluate each `domain` expression over its summary column
+    /// (passed as `summary_col`).
+    pub fn domain_fit(&self, schema: &DFSchema, summary_col: Expr) -> Result<DomainFit> {
         let domain_type = match self.scale.domain_kind() {
             DomainKind::Numeric => DataType::Float64,
-            _ => self.values.get_type(input.schema())?,
+            _ => self.values.get_type(schema)?,
         };
         let configured = ConfiguredScale {
             scale_impl: self.scale.clone(),
@@ -180,11 +192,39 @@ impl RasterAxis {
             }
         };
         let summary = summary_expr(&configured, self.values.clone(), None)?;
-        let fit = fit_expr(&configured, summary, &domain_options)?;
+        let field = get_field(
+            fit_expr(&configured, summary.clone(), &domain_options)?,
+            "domain",
+        )
+        .to_field(schema)?
+        .1
+        .as_ref()
+        .clone();
+        let domain = get_field(
+            fit_expr(&configured, summary_col, &domain_options)?,
+            "domain",
+        );
+        Ok(DomainFit {
+            summary,
+            domain,
+            field,
+        })
+    }
+
+    /// The explicit domain expression, or a scalar subquery that auto-fits the domain to `input`.
+    fn resolve_domain(&self, input: &LogicalPlan) -> Result<Expr> {
+        if let Some(domain) = &self.domain {
+            return Ok(domain.clone());
+        }
+        let fit = self.domain_fit(
+            input.schema(),
+            Expr::Column(Column::new_unqualified("__summary")),
+        )?;
         let fit_plan = LogicalPlanBuilder::from(input.clone())
-            .aggregate(Vec::<Expr>::new(), vec![fit.alias("__fit")])?
+            .aggregate(Vec::<Expr>::new(), vec![fit.summary.alias("__summary")])?
+            .project(vec![fit.domain.alias("__domain")])?
             .build()?;
-        Ok(get_field(scalar_subquery(Arc::new(fit_plan)), "domain"))
+        Ok(scalar_subquery(Arc::new(fit_plan)))
     }
 
     /// The values' pixels through the scale, with `domain`, the range from `0` to `size` (or
@@ -205,15 +245,6 @@ impl RasterAxis {
         ]);
         scale_expr(self.scale.as_ref(), self.values.clone(), config)
     }
-}
-
-/// The resolved domain expressions and wrapped raster aggregate expressions for a [`Rasterize`]
-/// query, for embedding into an enclosing aggregate plan.
-#[derive(Debug, Clone)]
-pub struct PlannedRaster {
-    pub x_domain: Expr,
-    pub y_domain: Option<Expr>,
-    pub aggregates: Vec<Expr>,
 }
 
 /// Rasterizes a DataFusion [`LogicalPlan`]'s or [`DataFrame`]'s rows: bins them into a grid of
@@ -277,9 +308,35 @@ impl Rasterize {
         self
     }
 
-    /// Resolve each axis's domain once against `input` and wrap each inner aggregate in a
-    /// [`RasterizeUdaf`] expression, for embedding into an enclosing aggregate plan.
-    pub fn expressions(&self, input: &LogicalPlan) -> Result<PlannedRaster> {
+    /// Wrap each inner aggregate in a [`RasterizeUdaf`] expression for embedding into an enclosing
+    /// aggregate plan.
+    ///
+    /// Requires every configured axis to have an explicit domain (e.g. from [`RasterAxis::with_domain`]
+    /// or a hoisted [`RasterAxis::domain_fit`] column).
+    pub fn aggregate_exprs(&self) -> Result<Vec<Expr>> {
+        let x_domain = self.x.domain.as_ref().ok_or_else(|| {
+            datafusion::common::plan_datafusion_err!("raster axis requires an explicit domain")
+        })?;
+        let y_domain = match &self.y {
+            Some(y) => Some(y.domain.as_ref().ok_or_else(|| {
+                datafusion::common::plan_datafusion_err!("raster axis requires an explicit domain")
+            })?),
+            None => None,
+        };
+        let binned_y = self.y.is_some();
+        let mut pixels = vec![self.x.pixels(x_domain.clone(), false)?];
+        let mut dims = vec![self.x.size.clone()];
+        if let (Some(y), Some(y_dom)) = (&self.y, y_domain) {
+            pixels.push(y.pixels(y_dom.clone(), true)?);
+            dims.push(y.size.clone());
+        }
+        self.aggregates
+            .iter()
+            .map(|aggregate| raster_aggregate(aggregate, binned_y, self.max_cells, &pixels, &dims))
+            .collect()
+    }
+
+    fn build_aggregates(&self, input: &LogicalPlan) -> Result<Vec<Expr>> {
         let x_domain = self.x.resolve_domain(input)?;
         let y_domain = self
             .y
@@ -287,39 +344,26 @@ impl Rasterize {
             .map(|y| y.resolve_domain(input))
             .transpose()?;
         let binned_y = self.y.is_some();
-        let mut pixels = vec![self.x.pixels(x_domain.clone(), false)?];
+        let mut pixels = vec![self.x.pixels(x_domain, false)?];
         let mut dims = vec![self.x.size.clone()];
-        if let (Some(y), Some(y_dom)) = (&self.y, &y_domain) {
-            pixels.push(y.pixels(y_dom.clone(), true)?);
+        if let (Some(y), Some(y_dom)) = (&self.y, y_domain) {
+            pixels.push(y.pixels(y_dom, true)?);
             dims.push(y.size.clone());
         }
-        let aggregates = self
-            .aggregates
+        self.aggregates
             .iter()
-            .map(|aggregate| raster_aggregate(aggregate, binned_y, self.max_cells, &pixels, &dims))
-            .collect::<Result<Vec<_>>>()?;
-        Ok(PlannedRaster {
-            x_domain,
-            y_domain,
-            aggregates,
-        })
-    }
-
-    fn build_aggregates(&self, input: &LogicalPlan) -> Result<Vec<Expr>> {
-        let planned = self.expressions(input)?;
-        Ok(self
-            .aggregates
-            .iter()
-            .zip(planned.aggregates)
             .enumerate()
-            .map(|(index, (original, agg))| {
+            .map(|(index, original)| {
                 let alias_name = match original {
                     Expr::Alias(alias) => alias.name.clone(),
                     _ => format!("__raster_{index}"),
                 };
-                agg.alias(alias_name)
+                Ok(
+                    raster_aggregate(original, binned_y, self.max_cells, &pixels, &dims)?
+                        .alias(alias_name),
+                )
             })
-            .collect())
+            .collect()
     }
 
     /// `input`'s rows aggregated by the group-by expressions, returning a [`LogicalPlan`] whose

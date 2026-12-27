@@ -1,5 +1,5 @@
-//! End-to-end SQL tests for `mark_raster(...)` evaluated via `avenger-chart-eval`, using synthetic
-//! `Raster2D`-shaped structs and explicit low-level arrays (standalone against `main`).
+//! End-to-end SQL tests for `mark_raster(...)` evaluated via `avenger-chart-eval`, covering both
+//! `rasterize(...)` output and synthetic `Raster2D` / explicit low-level grid arrays.
 
 #[path = "common/mounted.rs"]
 mod mounted;
@@ -265,6 +265,34 @@ async fn sql_mark_raster_explicit_low_level_channels() {
         batch,
         "FROM t |> AGGREGATE mark_raster(x => x0, x2 => x1, y => y0, y2 => y1, width => w, \
          height => h, fill => vals) AS chart",
+    )
+    .await;
+    let imgs = find_images(&eval.scene);
+    assert_eq!(imgs.len(), 1);
+    let SceneImageSource::Inline(rgba) = imgs[0].image.as_vec(1, None)[0].clone() else {
+        panic!("expected inline image");
+    };
+    assert_eq!((rgba.width, rgba.height), (2, 2));
+}
+
+#[tokio::test]
+async fn sql_rasterize_into_mark_raster() {
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("x", DataType::Float64, true),
+            Field::new("y", DataType::Float64, true),
+        ])),
+        vec![
+            Arc::new(Float64Array::from(vec![0.2, 0.8, 1.5, 1.8])),
+            Arc::new(Float64Array::from(vec![0.2, 1.8, 0.5, 1.2])),
+        ],
+    )
+    .unwrap();
+    let eval = eval_sql(
+        batch,
+        "FROM t \
+         |> AGGREGATE rasterize(COUNT(*), x => x, width => 2, y => y, height => 2) AS r \
+         |> AGGREGATE mark_raster(r) AS chart",
     )
     .await;
     let imgs = find_images(&eval.scene);

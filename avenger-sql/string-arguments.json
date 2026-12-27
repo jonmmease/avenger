@@ -448,6 +448,15 @@
           "name": "title"
         }
       ],
+      "function": "mark_raster"
+    },
+    {
+      "arguments": [
+        {
+          "language": "avenger-typst",
+          "name": "title"
+        }
+      ],
       "function": "mark_rect"
     },
     {
@@ -658,6 +667,10 @@
         {
           "argument": "title",
           "function": "mark_polar_trail"
+        },
+        {
+          "argument": "title",
+          "function": "mark_raster"
         },
         {
           "argument": "title",
@@ -941,6 +954,10 @@
         {
           "argument": "title",
           "function": "mark_polar_trail"
+        },
+        {
+          "argument": "title",
+          "function": "mark_raster"
         },
         {
           "argument": "title",

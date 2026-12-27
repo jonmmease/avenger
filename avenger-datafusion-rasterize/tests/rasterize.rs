@@ -660,11 +660,11 @@ async fn column_dependent_dimensions_are_rejected() {
     );
 }
 
-/// `Rasterize::expressions` resolves each axis domain once and returns the domain expressions and
-/// wrapped raster aggregate expressions for embedding in an enclosing aggregate plan, including
-/// auto-fitted temporal (`TimeScale`) axes.
+/// `RasterAxis::domain_fit` + `Rasterize::aggregate_exprs` hoist temporal (`TimeScale`) and
+/// numeric (`LinearScale`) auto-fit summaries into one 1-row aggregate, and `Rasterize::plan`
+/// produces the same auto-fitted raster directly.
 #[tokio::test]
-async fn expressions_exposes_resolved_domains_and_temporal_autofit() {
+async fn temporal_autofit_and_domain_fit_with_aggregate_exprs() {
     use avenger_scales::scales::time::TimeScale;
 
     let ts = Arc::new(
@@ -683,27 +683,46 @@ async fn expressions_exposes_resolved_domains_and_temporal_autofit() {
     let ctx = context();
     let input = df.into_unoptimized_plan();
 
-    let query = Rasterize::new(RasterAxis::new(col("t"), Arc::new(TimeScale), lit(4_i64)))
-        .with_y(RasterAxis::new(col("y"), Arc::new(LinearScale), lit(2_i64)))
-        .aggregate(count(lit(1)).alias("n"));
-
-    let planned = query.expressions(&input).unwrap();
-    assert!(planned.y_domain.is_some());
-    assert_eq!(planned.aggregates.len(), 1);
-    // Embedded aggregate expressions are unaliased `Expr::AggregateFunction`s.
-    assert!(matches!(planned.aggregates[0], Expr::AggregateFunction(_)));
-
-    let plan = LogicalPlanBuilder::from(input)
+    // 1. Hoisted `domain_fit` + `aggregate_exprs()` with explicit domain columns.
+    let x_axis = RasterAxis::new(col("t"), Arc::new(TimeScale), lit(4_i64));
+    let y_axis = RasterAxis::new(col("y"), Arc::new(LinearScale), lit(2_i64));
+    let x_fit = x_axis.domain_fit(input.schema(), col("__sx")).unwrap();
+    let y_fit = y_axis.domain_fit(input.schema(), col("__sy")).unwrap();
+    let fit_plan = LogicalPlanBuilder::from(input.clone())
         .aggregate(
             Vec::<Expr>::new(),
-            vec![planned.aggregates[0].clone().alias("n")],
+            vec![x_fit.summary.alias("__sx"), y_fit.summary.alias("__sy")],
         )
         .unwrap()
         .project(vec![
-            planned.x_domain.alias("x_domain"),
-            planned.y_domain.unwrap().alias("y_domain"),
-            col("n"),
+            x_fit.domain.alias("x_domain"),
+            y_fit.domain.alias("y_domain"),
         ])
+        .unwrap()
+        .build()
+        .unwrap();
+
+    // Unconfigured axes must be rejected by `aggregate_exprs`.
+    assert!(Rasterize::new(x_axis.clone())
+        .aggregate(count(lit(1)))
+        .aggregate_exprs()
+        .is_err());
+
+    let query = Rasterize::new(x_axis.clone().with_domain(col("x_domain")))
+        .with_y(y_axis.clone().with_domain(col("y_domain")))
+        .aggregate(count(lit(1)).alias("n"));
+    let mut agg_exprs = query.aggregate_exprs().unwrap();
+    assert_eq!(agg_exprs.len(), 1);
+    assert!(matches!(agg_exprs[0], Expr::AggregateFunction(_)));
+
+    let plan = LogicalPlanBuilder::from(fit_plan.clone())
+        .cross_join(input.clone())
+        .unwrap()
+        .aggregate(Vec::<Expr>::new(), vec![agg_exprs.remove(0).alias("n")])
+        .unwrap()
+        .cross_join(fit_plan)
+        .unwrap()
+        .project(vec![col("x_domain"), col("y_domain"), col("n")])
         .unwrap()
         .build()
         .unwrap();
@@ -738,11 +757,29 @@ async fn expressions_exposes_resolved_domains_and_temporal_autofit() {
 
     let counts = batches[0].column(2).as_list::<i32>().value(0);
     // 4 × 2 grid over t in [0, 4s], y in [0.5, 2.5]:
-    // row 0 (top, y in [1.5, 2.5]): (t=1s, y=1.5)->col 1, (t=2.5s, y=1.5)->col 2, (t=4s, y=2.5)->col 3
-    // Wait: y=1.5 maps to py = (2.5 - 1.5)/(2.5 - 0.5)*2 = 1.0 -> row 1!
-    // (t=4s, y=2.5) -> py = 0.0 -> row 0, col 3.
+    // row 0 (top, y in [1.5, 2.5]): (t=4s, y=2.5)->col 3
+    // row 1 (bottom, y in [0.5, 1.5]): (t=0s, y=0.5)->col 0, (t=1s, y=1.5)->col 1, (t=2.5s, y=1.5)->col 2
     assert_eq!(
         counts.as_primitive::<Int64Type>().values().to_vec(),
+        vec![0, 0, 0, 1, 1, 1, 1, 0]
+    );
+
+    // 2. Direct `Rasterize::plan` with auto-fitted `TimeScale` + `LinearScale`.
+    let direct = Rasterize::new(x_axis)
+        .with_y(y_axis)
+        .aggregate(count(lit(1)).alias("n"))
+        .plan(input)
+        .unwrap();
+    let direct_batches = ctx
+        .execute_logical_plan(direct)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let direct_counts = direct_batches[0].column(0).as_list::<i32>().value(0);
+    assert_eq!(
+        direct_counts.as_primitive::<Int64Type>().values().to_vec(),
         vec![0, 0, 0, 1, 1, 1, 1, 0]
     );
 }

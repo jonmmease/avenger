@@ -13,7 +13,6 @@
 mod build;
 mod javascript;
 pub use javascript::JavaScriptInputs;
-mod aggregate_params;
 mod argument_title;
 mod component;
 mod dag;
@@ -24,6 +23,7 @@ mod events;
 mod expr;
 mod formats;
 mod generic;
+mod measure_params;
 pub(crate) use generic::symbolic;
 mod group_rows;
 mod held;
@@ -3081,7 +3081,7 @@ pub(crate) struct Pass<'a> {
     params: Vec<(String, datafusion::logical_expr::Expr)>,
     /// Active `MEASURE<T>` parameters bound in the current component, tool, or aggregate
     /// function body.
-    aggregate_params: Vec<aggregate_params::BoundAggregateParam>,
+    measure_params: Vec<measure_params::BoundMeasureParam>,
     /// Open-struct bounds of inlined SQL function and component value parameters.
     param_bounds: Vec<(String, crate::library::Ty)>,
     /// Lexical bindings introduced by scalar WITH, in declaration order.
@@ -3137,12 +3137,10 @@ pub(crate) struct Pass<'a> {
     /// The frames of the items of the pipe `AGGREGATE`s that the pass plans, innermost last,
     /// whose subqueries read `GROUP ROWS`.
     group_rows: Vec<group_rows::Frame>,
-    /// The input plan of the enclosing pipe `AGGREGATE` while planning its items, for `rasterize`
-    /// to auto-fit omitted axis domains against the pre-aggregate rows.
-    aggregate_input: Option<LogicalPlan>,
-    /// Cached auto-fit axis domain expressions within the enclosing pipe `AGGREGATE`, so multiple
-    /// `rasterize(...)` calls over the same axis and scale share a single domain subquery.
-    raster_domains: Vec<(transforms::RasterDomainKey, Expr)>,
+    /// Pending auto-fit axis domains within the enclosing pipe `AGGREGATE` (`Some` inside a pipe
+    /// `AGGREGATE`, `None` outside), hoisted into a single shared 1-row aggregate and cross-joined
+    /// onto the aggregate's input and output.
+    raster_domains: Option<Vec<transforms::PendingRasterDomain>>,
     /// Key qualifiers remain visible through arguments when a function hides the caller's frames.
     caller_group_keys: Vec<String>,
     /// A hash of the text of the script, which the names of its pipe `CASE`s hold: the plan of a
@@ -3286,7 +3284,7 @@ impl<'a> Pass<'a> {
             resolving: Vec::new(),
             resolved: script::Resolved::default(),
             params: Vec::new(),
-            aggregate_params: Vec::new(),
+            measure_params: Vec::new(),
             param_bounds: Vec::new(),
             locals: Vec::new(),
             param_records: Vec::new(),
@@ -3310,8 +3308,7 @@ impl<'a> Pass<'a> {
             recursions: Vec::new(),
             subqueries: 0,
             group_rows: Vec::new(),
-            aggregate_input: None,
-            raster_domains: Vec::new(),
+            raster_domains: None,
             caller_group_keys: Vec::new(),
             tooltips: Vec::new(),
             tooltip_ctx: None,
@@ -3452,15 +3449,15 @@ impl Pass<'_> {
                             .map(|bindings| bindings.param_bounds.clone())
                             .unwrap_or_default();
                         let aggs = (pass.bindings[parent].as_ref())
-                            .map(|bindings| bindings.aggregate_params.clone())
+                            .map(|bindings| bindings.measure_params.clone())
                             .unwrap_or_default();
                         let saved = std::mem::replace(&mut pass.params, params);
                         let saved_bounds = std::mem::replace(&mut pass.param_bounds, bounds);
-                        let saved_aggs = std::mem::replace(&mut pass.aggregate_params, aggs);
+                        let saved_aggs = std::mem::replace(&mut pass.measure_params, aggs);
                         let planned = pass.in_component_scope(parent, |pass| {
                             pass.inlined(&prefix, at, |pass| pass.instance_head(*instance))
                         });
-                        pass.aggregate_params = saved_aggs;
+                        pass.measure_params = saved_aggs;
                         pass.param_bounds = saved_bounds;
                         pass.params = saved;
                         planned
@@ -3504,16 +3501,16 @@ impl Pass<'_> {
                     .map(|bindings| bindings.param_bounds.clone())
                     .unwrap_or_default();
                 let aggs = (pass.bindings[*instance].as_ref())
-                    .map(|bindings| bindings.aggregate_params.clone())
+                    .map(|bindings| bindings.measure_params.clone())
                     .unwrap_or_default();
                 let saved = std::mem::replace(&mut pass.params, params);
                 let saved_bounds = std::mem::replace(&mut pass.param_bounds, bounds);
-                let saved_aggs = std::mem::replace(&mut pass.aggregate_params, aggs);
+                let saved_aggs = std::mem::replace(&mut pass.measure_params, aggs);
 
                 let planned = pass.in_state_scope(*instance, |pass| {
                     pass.inlined(&prefix, at, |pass| pass.script_statement(stmt, data))
                 });
-                pass.aggregate_params = saved_aggs;
+                pass.measure_params = saved_aggs;
                 pass.param_bounds = saved_bounds;
                 pass.params = saved;
                 pass.check_input_read(*instance, stmt, &planned);

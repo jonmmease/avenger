@@ -23,12 +23,12 @@ use avenger_sql_syntax::{
     FunctionRole, TextRange,
 };
 use datafusion::{
-    arrow::datatypes::DataType,
+    arrow::datatypes::{DataType, Field},
     common::{
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
         Column, DFSchema, ScalarValue,
     },
-    logical_expr::{cast, lit, utils::find_aggregate_exprs, Expr},
+    logical_expr::{cast, expr::Placeholder, lit, utils::find_aggregate_exprs, Expr},
 };
 
 use super::{
@@ -97,6 +97,19 @@ impl RasterDomainKey {
             constant: scale.constant.map(f64::to_bits),
         }
     }
+}
+
+/// An auto-fitted `rasterize(...)` axis domain deferred until the enclosing pipe `AGGREGATE`
+/// builds a single shared 1-row fit plan over all distinct axes.
+#[derive(Clone)]
+pub(super) struct PendingRasterDomain {
+    pub(super) key: RasterDomainKey,
+    pub(super) placeholder_id: String,
+    pub(super) summary_name: String,
+    pub(super) column_name: String,
+    pub(super) summary: Expr,
+    pub(super) domain: Expr,
+    pub(super) field: Arc<Field>,
 }
 
 /// A validated and normalized `x_scale` / `y_scale` specification for `rasterize(...)`.
@@ -667,74 +680,56 @@ impl Pass<'_> {
             None => None,
         };
 
-        let Some(input) = self.aggregate_input.clone() else {
-            if scope.schema.is_some() {
-                self.error(
-                    range,
-                    format!(
-                        "Aggregate function rasterize not allowed in {}",
-                        scope.clause
-                    ),
-                );
-            }
+        let Some(schema) = scope.schema else {
             return None;
         };
+        if self.raster_domains.is_none() {
+            self.error(
+                range,
+                format!(
+                    "Aggregate function rasterize not allowed in {}",
+                    scope.clause
+                ),
+            );
+            return None;
+        }
 
         let inner_agg_type = self.type_of(&cell_aggregate, agg_scope)?;
 
-        let x_cache_key = x_domain
-            .is_none()
-            .then(|| RasterDomainKey::new(&x_expr, &x_scale));
-        let (x_domain, x_cached) = match (x_domain, &x_cache_key) {
-            (Some(domain), _) => (Some(domain), false),
-            (None, Some(key)) => match self.raster_domains.iter().find(|(k, _)| k == key) {
-                Some((_, domain)) => (Some(domain.clone()), true),
-                None => (None, false),
-            },
-            (None, None) => (None, false),
+        let x_axis = x_scale.to_axis(x_expr.clone(), width_expr.clone(), None);
+        let x_domain = match x_domain {
+            Some(domain) => domain,
+            None => self.raster_domain_placeholder(&x_expr, &x_scale, &x_axis, schema, range)?,
         };
-        let x_axis = x_scale.to_axis(x_expr, width_expr.clone(), x_domain);
-        let mut query = Rasterize::new(x_axis);
+        let mut query = Rasterize::new(x_axis.with_domain(x_domain.clone()));
         let y_meta = if let Some((y_expr, y_ty, height_expr, y_scale, y_domain)) = y_args {
-            let y_cache_key = y_domain
-                .is_none()
-                .then(|| RasterDomainKey::new(&y_expr, &y_scale));
-            let (y_domain, y_cached) = match (y_domain, &y_cache_key) {
-                (Some(domain), _) => (Some(domain), false),
-                (None, Some(key)) => match self.raster_domains.iter().find(|(k, _)| k == key) {
-                    Some((_, domain)) => (Some(domain.clone()), true),
-                    None => (None, false),
-                },
-                (None, None) => (None, false),
+            let y_axis = y_scale.to_axis(y_expr.clone(), height_expr.clone(), None);
+            let y_domain = match y_domain {
+                Some(domain) => domain,
+                None => {
+                    self.raster_domain_placeholder(&y_expr, &y_scale, &y_axis, schema, range)?
+                }
             };
-            let y_axis = y_scale.to_axis(y_expr, height_expr.clone(), y_domain);
-            query = query.with_y(y_axis);
-            Some((y_ty, height_expr, y_scale, y_cache_key, y_cached))
+            query = query.with_y(y_axis.with_domain(y_domain.clone()));
+            Some((y_ty, height_expr, y_scale, y_domain))
         } else {
             None
         };
         query = query.aggregate(cell_aggregate);
 
-        let mut planned = match query.expressions(&input) {
-            Ok(planned) => planned,
+        let mut agg_exprs = match query.aggregate_exprs() {
+            Ok(exprs) => exprs,
             Err(error) => {
                 self.datafusion_error(range, error);
                 return None;
             }
         };
 
-        if let (Some(key), false) = (x_cache_key, x_cached) {
-            self.raster_domains.push((key, planned.x_domain.clone()));
-        }
-        let values_expr = planned.aggregates.remove(0);
+        let values_expr = agg_exprs.remove(0);
 
         let is_2d = y_meta.is_some();
         let (outer, y_ty) = match y_meta {
-            Some((y_ty, height_expr, y_scale, y_cache_key, y_cached)) => {
-                let y_domain = planned.y_domain.expect("2D planned raster has y_domain");
-                if let (Some(key), false) = (y_cache_key, y_cached) {
-                    self.raster_domains.push((key, y_domain.clone()));
-                }
+            Some((y_ty, height_expr, y_scale, y_domain)) => {
                 let outer = Self::constructed_struct(
                     vec![
                         self.string_literal("width"),
@@ -742,7 +737,7 @@ impl Pass<'_> {
                         self.string_literal("height"),
                         height_expr,
                         self.string_literal("x_domain"),
-                        planned.x_domain,
+                        x_domain,
                         self.string_literal("x_scale"),
                         x_scale.to_expr(self),
                         self.string_literal("y_domain"),
@@ -762,7 +757,7 @@ impl Pass<'_> {
                         self.string_literal("width"),
                         width_expr,
                         self.string_literal("x_domain"),
-                        planned.x_domain,
+                        x_domain,
                         self.string_literal("x_scale"),
                         x_scale.to_expr(self),
                         self.string_literal("values"),
@@ -837,6 +832,56 @@ impl Pass<'_> {
             return None;
         }
         Some(unaliased.clone())
+    }
+
+    /// Returns a typed placeholder for an auto-fitted `rasterize(...)` axis domain, registering
+    /// a new [`PendingRasterDomain`] on the enclosing pipe `AGGREGATE` if this `(expr, scale)`
+    /// pair has not been seen yet.
+    fn raster_domain_placeholder(
+        &mut self,
+        expr: &Expr,
+        scale: &ParsedRasterScale,
+        axis: &RasterAxis,
+        schema: &DFSchema,
+        range: TextRange,
+    ) -> Option<Expr> {
+        let key = RasterDomainKey::new(expr, scale);
+        let domains = self.raster_domains.as_ref().expect("inside pipe AGGREGATE");
+        if let Some(entry) = domains.iter().find(|entry| entry.key == key) {
+            return Some(Expr::Placeholder(Placeholder::new_with_field(
+                entry.placeholder_id.clone(),
+                Some(Arc::clone(&entry.field)),
+            )));
+        }
+        let idx = domains.len();
+        let placeholder_id = format!("$__raster_dom_{idx}");
+        let summary_name = format!("__s_{idx}");
+        let column_name = format!("__raster_dom_{idx}");
+        let fit =
+            match axis.domain_fit(schema, Expr::Column(Column::new_unqualified(&summary_name))) {
+                Ok(fit) => fit,
+                Err(error) => {
+                    self.datafusion_error(range, error);
+                    return None;
+                }
+            };
+        let field = Arc::new(fit.field);
+        self.raster_domains
+            .as_mut()
+            .expect("inside pipe AGGREGATE")
+            .push(PendingRasterDomain {
+                key,
+                placeholder_id: placeholder_id.clone(),
+                summary_name,
+                column_name,
+                summary: fit.summary,
+                domain: fit.domain,
+                field: Arc::clone(&field),
+            });
+        Some(Expr::Placeholder(Placeholder::new_with_field(
+            placeholder_id,
+            Some(field),
+        )))
     }
 
     /// Analyzes one axis of `rasterize`: coordinate expression, pixel dimension, scale spec, and

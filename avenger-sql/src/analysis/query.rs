@@ -2946,8 +2946,7 @@ impl Pass<'_> {
             having_inputs: (!grouping).then_some(&inputs),
             ..Scope::of(&rows, clause).aggregates().grouped(item_keys)
         };
-        let saved_aggregate_input = std::mem::replace(&mut self.aggregate_input, rows.plan.clone());
-        let saved_raster_domains = std::mem::take(&mut self.raster_domains);
+        let saved_raster_domains = self.raster_domains.replace(Vec::new());
         let mut items = Vec::new();
         for item in op.aggregate_items() {
             let item_range = item.syntax().text_range();
@@ -3010,8 +3009,40 @@ impl Pass<'_> {
                 raster_axes,
             });
         }
-        self.aggregate_input = saved_aggregate_input;
-        self.raster_domains = saved_raster_domains;
+        let raster_domains =
+            std::mem::replace(&mut self.raster_domains, saved_raster_domains).unwrap_or_default();
+        // Hoist auto-fitted `rasterize(...)` axis domains to a single shared 1-row aggregate
+        // qualifier, replacing temporary placeholders in the items immediately so none escape.
+        let dom_alias = (!raster_domains.is_empty()).then(|| {
+            let alias = self
+                .qualifiers
+                .fresh("__raster_domains")
+                .table()
+                .to_string();
+            for item in &mut items {
+                let Some(expr) = item.expr.take() else {
+                    continue;
+                };
+                let replaced = expr.transform_up(|expr| match expr {
+                    Expr::Placeholder(ref p) => {
+                        if let Some(entry) = raster_domains
+                            .iter()
+                            .find(|entry| entry.placeholder_id == p.id)
+                        {
+                            Ok(Transformed::yes(Expr::Column(Column::new(
+                                Some(alias.clone()),
+                                entry.column_name.clone(),
+                            ))))
+                        } else {
+                            Ok(Transformed::no(expr))
+                        }
+                    }
+                    other => Ok(Transformed::no(other)),
+                });
+                item.expr = replaced.ok().map(|replaced| replaced.data);
+            }
+            alias
+        });
         // Each subquery over `GROUP ROWS` reads a column of the node of the subqueries, which
         // joins the aggregate by the keys.
         let frame = self.end_group_rows();
@@ -3123,6 +3154,35 @@ impl Pass<'_> {
         let (Some(plan), true, true) = (rows.plan.clone(), ok, all) else {
             return failed();
         };
+        let fit_input = plan.clone();
+        let dom_plan = match &dom_alias {
+            Some(alias) => {
+                let fit_plan = LogicalPlanBuilder::from(fit_input)
+                    .aggregate(
+                        Vec::<Expr>::new(),
+                        raster_domains
+                            .iter()
+                            .map(|d| d.summary.clone().alias(&d.summary_name)),
+                    )
+                    .and_then(|b| {
+                        b.project(
+                            raster_domains
+                                .iter()
+                                .map(|d| d.domain.clone().alias(&d.column_name)),
+                        )
+                    })
+                    .and_then(|b| b.alias(alias.clone()))
+                    .and_then(|b| b.build());
+                match fit_plan {
+                    Ok(fit_plan) => Some(shared(fit_plan)),
+                    Err(error) => {
+                        self.datafusion_error(range, error);
+                        return failed();
+                    }
+                }
+            }
+            None => None,
+        };
         // The branches and the node of `GROUP ROWS` read one run of the input with the other
         // items.
         let plan = match branches.is_empty() && group_alias.is_none() {
@@ -3228,6 +3288,21 @@ impl Pass<'_> {
         } else {
             plan
         };
+        // Put the 1-row domain plan on the LEFT so CrossJoinExec buffers only that single row and
+        // streams the input partitions in parallel.
+        let plan = match &dom_plan {
+            Some(dom_plan) => match LogicalPlanBuilder::from(dom_plan.clone())
+                .cross_join(plan)
+                .and_then(|b| b.build())
+            {
+                Ok(plan) => plan,
+                Err(error) => {
+                    self.datafusion_error(range, error);
+                    return failed();
+                }
+            },
+            None => plan,
+        };
         let plan = LogicalPlanBuilder::from(plan)
             .aggregate(group_exprs.clone(), planned_aggregates)
             .and_then(|b| b.build());
@@ -3276,6 +3351,20 @@ impl Pass<'_> {
         if let Some(alias) = &group_alias {
             let joined =
                 group_rows::join_group_rows(plan, lifting_input.clone(), &keys, frame, alias);
+            plan = match joined {
+                Ok(plan) => plan,
+                Err(error) => {
+                    self.datafusion_error(range, error);
+                    return failed();
+                }
+            };
+        }
+        // Keep the aggregate output on the LEFT so `output[..keys.len()]` indices stay aligned
+        // with `group_exprs` below.
+        if let Some(dom_plan) = dom_plan {
+            let joined = LogicalPlanBuilder::from(plan)
+                .cross_join(dom_plan)
+                .and_then(|b| b.build());
             plan = match joined {
                 Ok(plan) => plan,
                 Err(error) => {

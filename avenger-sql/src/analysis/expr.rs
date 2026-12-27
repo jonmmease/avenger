@@ -626,7 +626,7 @@ impl Pass<'_> {
                 if let Some(present) = self
                     .table_columns
                     .presence(is)
-                    .or_else(|| self.aggregate_param_presence(is, scope.schema))
+                    .or_else(|| self.measure_param_presence(is, scope.schema))
                     .or_else(|| self.row_param_presence(is))
                 {
                     return Some(datafusion::logical_expr::lit(present));
@@ -719,7 +719,7 @@ impl Pass<'_> {
             ast::Expr::BinExpr(bin) => self.binary(bin, scope),
             ast::Expr::TypeTestExpr(test) => self.type_test(test),
             ast::Expr::IsExpr(is) => {
-                if let Some(present) = self.aggregate_param_presence(is, scope.schema) {
+                if let Some(present) = self.measure_param_presence(is, scope.schema) {
                     return Some(datafusion::logical_expr::lit(present));
                 }
                 let value = self.child(is.expr(), scope);
@@ -1798,7 +1798,7 @@ impl Pass<'_> {
         // Inside a component body (`self.bodies == 0 && self.instance.is_some()`), a `NOT AGGREGATE`
         // parameter behaves like a script variable so table/stream columns hide it.
         let param = match self.group_rows_param(&first)
-            || self.aggregate_param(&first).is_some()
+            || self.measure_param(&first).is_some()
             || (self.bodies == 0 && self.instance.is_some())
         {
             true => None,
@@ -2049,7 +2049,7 @@ impl Pass<'_> {
                     ));
                 return None;
             }
-            if self.aggregate_param(&first).is_some() {
+            if self.measure_param(&first).is_some() {
                 self.report(
                     refs[0].syntax().text_range(),
                     format!(

@@ -82,9 +82,9 @@ pub(crate) struct ComponentParam {
     /// `NOT AGGREGATE`, which the view reads through `GROUP ROWS`.
     pub row: bool,
     /// Whether the parameter is a `MEASURE<T>` parameter.
-    pub aggregate: bool,
+    pub measure: bool,
     /// Default for a `MEASURE<T>` parameter (`NULL` or closed aggregate expression).
-    pub aggregate_default: Option<super::aggregate_params::AggregateDefault>,
+    pub measure_default: Option<super::measure_params::MeasureDefault>,
     /// A `COLUMN` row parameter keeps the caller's field name and type.
     pub column: bool,
     /// Whether the parameter is a selection target, `INOUT name SELECTION`, which names a
@@ -115,7 +115,7 @@ impl ComponentParam {
             Role::Target
         } else if self.column {
             Role::Column
-        } else if self.row || self.aggregate {
+        } else if self.row || self.measure {
             Role::Value
         } else {
             Role::Constant
@@ -123,7 +123,7 @@ impl ComponentParam {
         Slot::declared(
             &self.name,
             role,
-            self.default.is_some() || self.aggregate_default.is_some() || self.mode == Mode::Out,
+            self.default.is_some() || self.measure_default.is_some() || self.mode == Mode::Out,
         )
     }
 }
@@ -871,7 +871,7 @@ pub(crate) struct Bindings {
     /// Bound `OUT` stream parameters of this instance.
     pub out_streams: Vec<OutStreamBinding>,
     /// Bound `MEASURE<T>` parameters of this instance.
-    pub(super) aggregate_params: Vec<super::aggregate_params::BoundAggregateParam>,
+    pub(super) measure_params: Vec<super::measure_params::BoundMeasureParam>,
     /// Row arguments before coercion. A forwarded argument keeps the original
     /// column through its record. Ordinary row parameters carry no source field.
     pub fields: Vec<RowField>,
@@ -1277,12 +1277,12 @@ impl super::Pass<'_> {
             let mut pattern = None;
             let mut open_bound = None;
             let mut stream_param = None;
-            let mut aggregate = false;
-            let mut aggregate_default = None;
+            let mut measure = false;
+            let mut measure_default = None;
             let selection = parameter.param_type().is_some_and(|ty| ty.is_selection());
             let ty = match parameter.param_type() {
                 Some(ast::ParamType::MeasureType(measure_ty)) => {
-                    aggregate = true;
+                    measure = true;
                     match measure_ty.ty() {
                         Some(ty) => {
                             let Some(resolved) = generics.pattern(self, &ty) else {
@@ -1444,7 +1444,7 @@ impl super::Pass<'_> {
             // An `IN` parameter without `NOT AGGREGATE` is a column of the rows of the call,
             // which the view reads through `GROUP ROWS`. Stream and `MEASURE<T>` parameters are
             // never plain row params.
-            let row = stream_param.is_none() && !aggregate && parameter.reads_rows();
+            let row = stream_param.is_none() && !measure && parameter.reads_rows();
             if let Some(default) = parameter.expr().filter(|expr| {
                 row && (parameter.column_kw().is_some()
                     || !matches!(expr, ast::Expr::Literal(lit) if lit.kind() == Some(ast::LiteralKind::Null)))
@@ -1469,16 +1469,15 @@ impl super::Pass<'_> {
             }
             let default = if stream_param.is_some() {
                 None
-            } else if aggregate {
+            } else if measure {
                 if let Some(default_expr) = parameter.expr() {
                     let want_ty = match &ty {
                         Some(f) => Ty::of_field(f),
                         None => pattern.clone(),
                     };
-                    match self.check_aggregate_default(&param_name, &default_expr, want_ty.as_ref())
-                    {
+                    match self.check_measure_default(&param_name, &default_expr, want_ty.as_ref()) {
                         Some(def) => {
-                            aggregate_default = Some(def);
+                            measure_default = Some(def);
                             None
                         }
                         None => {
@@ -1549,8 +1548,8 @@ impl super::Pass<'_> {
                 name: param_name,
                 mode,
                 row,
-                aggregate,
-                aggregate_default,
+                measure,
+                measure_default,
                 column: parameter.column_kw().is_some(),
                 selection,
                 stream: stream_param,
@@ -1582,7 +1581,7 @@ impl super::Pass<'_> {
                 let Some(index) = params.iter().position(|p| {
                     p.name.eq_ignore_ascii_case(&name)
                         && p.mode == Mode::In
-                        && (p.default.is_some() || p.aggregate_default.is_some())
+                        && (p.default.is_some() || p.measure_default.is_some())
                 }) else {
                     self.error(expr.range(), format!("`at_least_one_of` requires an optional input parameter, found `{name}`"));
                     return;
@@ -1816,7 +1815,7 @@ impl super::Pass<'_> {
         // Selection fields and argument titles can use a row formal without a scan.
         let row = params.iter().enumerate().find_map(|(i, p)| {
             let named = component.title_params.iter().any(|(_, index)| *index == i);
-            ((p.row && (input.is_some() || (!p.column && !named))) || p.aggregate).then_some(p)
+            ((p.row && (input.is_some() || (!p.column && !named))) || p.measure).then_some(p)
         });
         match (row, input) {
             (Some(param), None) => {
@@ -1864,7 +1863,7 @@ impl super::Pass<'_> {
         }
         let params = std::mem::take(&mut self.params);
         let param_bounds = std::mem::take(&mut self.param_bounds);
-        let aggregate_params = std::mem::take(&mut self.aggregate_params);
+        let measure_params = std::mem::take(&mut self.measure_params);
         let origins = std::mem::take(&mut self.static_args);
         let result = self.inlined(&format!("In {}: ", component.name), at, |pass| {
             for stmt in split_view(&component.body).0 {
@@ -1878,7 +1877,7 @@ impl super::Pass<'_> {
         });
         self.params = params;
         self.param_bounds = param_bounds;
-        self.aggregate_params = aggregate_params;
+        self.measure_params = measure_params;
         self.static_args = origins;
         if component.module.is_some() {
             self.module_context.pop();
@@ -1997,7 +1996,7 @@ impl super::Pass<'_> {
             component
                 .params
                 .iter()
-                .any(|param| param.row || param.aggregate)
+                .any(|param| param.row || param.measure)
         })
     }
 
@@ -2492,7 +2491,7 @@ impl super::Pass<'_> {
             component
                 .params
                 .iter()
-                .filter(|p| !p.row && !p.aggregate)
+                .filter(|p| !p.row && !p.measure)
                 .flat_map(|p| {
                     p.pattern.iter().chain(
                         p.stream
@@ -2508,7 +2507,7 @@ impl super::Pass<'_> {
             .params
             .iter()
             .zip(args.iter())
-            .filter(|(p, arg)| p.mode == Mode::In && !p.row && !p.aggregate && arg.is_some())
+            .filter(|(p, arg)| p.mode == Mode::In && !p.row && !p.measure && arg.is_some())
             .flat_map(|(p, _)| {
                 p.pattern.iter().cloned().chain(
                     p.stream
@@ -2519,7 +2518,7 @@ impl super::Pass<'_> {
             .collect();
         let in_vars = component.generics.needed(in_patterns.iter());
         for (p, arg) in component.params.iter_mut().zip(args) {
-            if p.row || p.aggregate {
+            if p.row || p.measure {
                 continue;
             }
             if let Some(stream) = &mut p.stream {
@@ -2607,12 +2606,12 @@ impl super::Pass<'_> {
             component
                 .params
                 .iter()
-                .filter(|p| p.row || p.aggregate)
+                .filter(|p| p.row || p.measure)
                 .filter_map(|p| p.pattern.as_ref()),
         );
         let mut chart_mismatch = false;
         for (p, arg) in component.params.iter().zip(args.iter()) {
-            if p.row || p.aggregate || p.mode != Mode::In || p.stream.is_some() || p.ty.is_none() {
+            if p.row || p.measure || p.mode != Mode::In || p.stream.is_some() || p.ty.is_none() {
                 continue;
             }
             let Some((arg_expr, _)) = arg else {
@@ -2637,7 +2636,7 @@ impl super::Pass<'_> {
             .params
             .iter_mut()
             .zip(args)
-            .filter(|(p, _)| !p.row && !p.aggregate)
+            .filter(|(p, _)| !p.row && !p.measure)
         {
             if let Some(stream) = &mut p.stream {
                 for col in &mut stream.columns {
@@ -2765,7 +2764,7 @@ impl super::Pass<'_> {
                             && p.stream.is_none()
                             && a.is_none()
                             && p.default.is_none()
-                            && p.aggregate_default.is_none()
+                            && p.measure_default.is_none()
                     }) {
                         self.error(
                             range,
@@ -2788,7 +2787,7 @@ impl super::Pass<'_> {
             {
                 return Vec::new();
             }
-            let complete = !component.params.iter().any(|p| p.row || p.aggregate);
+            let complete = !component.params.iter().any(|p| p.row || p.measure);
             if self
                 .specialized_inputs(&mut component, complete, range)
                 .is_none()
@@ -3132,7 +3131,7 @@ impl super::Pass<'_> {
                         self.column_argument_error(&param.name, value.syntax().text_range());
                     }
                 }
-                if arg.is_none() && param.default.is_none() && param.aggregate_default.is_none() {
+                if arg.is_none() && param.default.is_none() && param.measure_default.is_none() {
                     self.error(
                         range,
                         format!(
@@ -3398,7 +3397,7 @@ impl super::Pass<'_> {
             .iter()
             .zip(&args)
             .map(|(param, arg)| {
-                if param.row || param.aggregate {
+                if param.row || param.measure {
                     return None;
                 }
                 let (value, _) = arg.as_ref()?;
@@ -3410,7 +3409,7 @@ impl super::Pass<'_> {
             let empty = datafusion::common::DFSchema::empty();
             let arg_scope = super::expr::Scope::constant(&empty, "a NOT AGGREGATE argument");
             for (param, arg) in component.params.iter().zip(&args) {
-                if param.mode != Mode::In || param.row || param.aggregate {
+                if param.mode != Mode::In || param.row || param.measure {
                     continue;
                 }
                 if let Some(bound) = &param.open_bound {
@@ -3429,20 +3428,19 @@ impl super::Pass<'_> {
             .params
             .iter()
             .zip(&args)
-            .filter(|(param, _)| param.aggregate)
+            .filter(|(param, _)| param.measure)
             .map(|(param, arg)| {
                 let is_present = match arg {
-                    Some((expr, _)) if super::aggregate_params::is_null_literal(expr) => false,
+                    Some((expr, _)) if super::measure_params::is_null_literal(expr) => false,
                     Some(_) => true,
                     None => matches!(
-                        param.aggregate_default,
-                        Some(super::aggregate_params::AggregateDefault::Expr(_))
+                        param.measure_default,
+                        Some(super::measure_params::MeasureDefault::Expr(_))
                     ),
                 };
-                super::aggregate_params::BoundAggregateParam {
+                super::measure_params::BoundMeasureParam {
                     name: param.name.clone(),
-                    expr: is_present
-                        .then(|| super::aggregate_params::placeholder_aggregate_expr(None)),
+                    expr: is_present.then(|| super::measure_params::placeholder_measure_expr(None)),
                     hidden_cols: Vec::new(),
                 }
             })
@@ -3460,7 +3458,7 @@ impl super::Pass<'_> {
             param_previous,
             in_streams,
             out_streams,
-            aggregate_params: early_aggs,
+            measure_params: early_aggs,
         });
         plans
     }
@@ -3552,7 +3550,7 @@ impl super::Pass<'_> {
         let mut params = Vec::new();
         let mut ok = true;
         for (param, arg) in component.params.iter().zip(args) {
-            if param.mode != Mode::In || param.row || param.aggregate || param.stream.is_some() {
+            if param.mode != Mode::In || param.row || param.measure || param.stream.is_some() {
                 continue;
             }
             let value = match arg {
@@ -4260,8 +4258,7 @@ impl super::Pass<'_> {
                 }
             }
         }
-        if !definition.conditional_types()
-            || !definition.params.iter().any(|p| p.row || p.aggregate)
+        if !definition.conditional_types() || !definition.params.iter().any(|p| p.row || p.measure)
         {
             self.check_self_filter(&definition, &args, call);
         }
@@ -4282,7 +4279,7 @@ impl super::Pass<'_> {
         let value = if definition
             .params
             .iter()
-            .any(|param| param.row || param.aggregate)
+            .any(|param| param.row || param.measure)
         {
             self.row_view(&definition, &args, instance, bound, scope, range)
         } else {
@@ -4371,7 +4368,7 @@ impl super::Pass<'_> {
             .unwrap_or_default();
         let bound_aggs = self.bindings[instance]
             .as_ref()
-            .map(|b| b.aggregate_params.clone())
+            .map(|b| b.measure_params.clone())
             .unwrap_or_default();
         let origins = self.bindings[instance]
             .as_ref()
@@ -4382,7 +4379,7 @@ impl super::Pass<'_> {
         let saved_origins = std::mem::replace(&mut self.static_args, origins);
         let saved_params = std::mem::replace(&mut self.params, bound);
         let saved_bounds = std::mem::replace(&mut self.param_bounds, param_bounds);
-        let saved_aggs = std::mem::replace(&mut self.aggregate_params, bound_aggs);
+        let saved_aggs = std::mem::replace(&mut self.measure_params, bound_aggs);
         let saved_outers = std::mem::take(&mut self.outers);
         let saved_with = std::mem::take(&mut self.with_names);
         let saved_groups = std::mem::take(&mut self.group_rows);
@@ -4397,7 +4394,7 @@ impl super::Pass<'_> {
         self.group_rows = saved_groups;
         self.with_names = saved_with;
         self.outers = saved_outers;
-        self.aggregate_params = saved_aggs;
+        self.measure_params = saved_aggs;
         self.param_bounds = saved_bounds;
         self.params = saved_params;
         self.static_args = saved_origins;
@@ -4502,14 +4499,11 @@ impl super::Pass<'_> {
         // The arguments of the row parameters, over the rows of the caller, before the pass
         // leaves the caller's scope.
         let arg_scope = scope.arguments();
-        let agg_scope = super::aggregate_params::call_agg_scope(scope);
+        let agg_scope = super::measure_params::call_measure_scope(scope);
         let mut columns = Vec::new();
         let mut hidden_columns: Vec<(String, datafusion::logical_expr::Expr)> = Vec::new();
-        let mut bound_aggs: Vec<(
-            usize,
-            super::aggregate_params::BoundAggregateParam,
-            Option<Ty>,
-        )> = Vec::new();
+        let mut bound_aggs: Vec<(usize, super::measure_params::BoundMeasureParam, Option<Ty>)> =
+            Vec::new();
         // The record of each row argument, which carries its title, its options, and its field
         // to the marks of the view, as the arguments of a SQL function's call do.
         let mut records = Vec::new();
@@ -4519,17 +4513,17 @@ impl super::Pass<'_> {
         let mut row_bounds: Vec<(String, Ty)> = Vec::new();
         let mut evidence = Evidence::fixed(&definition.types);
         for (index, (param, arg)) in definition.params.iter().zip(args).enumerate() {
-            if param.aggregate {
+            if param.measure {
                 let want_ty = match &param.ty {
                     Some(f) => Ty::of_field(f),
                     None => param.pattern.clone(),
                 };
-                let (bound_agg, extracted, found_ty, arg_record) = self.bind_aggregate_param(
+                let (bound_agg, extracted, found_ty, arg_record) = self.bind_measure_param(
                     &definition.name,
                     &param.name,
                     index,
                     arg.as_ref().map(|(e, _)| e),
-                    param.aggregate_default.as_ref(),
+                    param.measure_default.as_ref(),
                     agg_scope,
                     want_ty.as_ref(),
                     param.pattern.is_some(),
@@ -4676,10 +4670,7 @@ impl super::Pass<'_> {
             for (p, arg) in definition.params.iter().zip(args) {
                 let (_, value) = if p.row {
                     row_values.next()?
-                } else if p.mode == Mode::In
-                    && !p.aggregate
-                    && p.ty.is_none()
-                    && p.pattern.is_some()
+                } else if p.mode == Mode::In && !p.measure && p.ty.is_none() && p.pattern.is_some()
                 {
                     bound.iter_mut().find(|(n, _)| n == &p.name)?
                 } else {
@@ -4746,9 +4737,9 @@ impl super::Pass<'_> {
         let current = self.instances[instance].definition.clone();
         let definition = current.as_ref().unwrap_or(definition);
         let binding = self.bindings[instance].as_mut()?;
-        let bound_aggs: Vec<super::aggregate_params::BoundAggregateParam> =
+        let bound_aggs: Vec<super::measure_params::BoundMeasureParam> =
             bound_aggs.into_iter().map(|(_, b, _)| b).collect();
-        binding.aggregate_params = bound_aggs.clone();
+        binding.measure_params = bound_aggs.clone();
         binding.fields = fields;
         for (name, bound) in row_bounds {
             if let Some(existing) = binding
@@ -4817,7 +4808,7 @@ impl super::Pass<'_> {
         let saved_origins = std::mem::replace(&mut self.static_args, origins);
         let saved_params = std::mem::replace(&mut self.params, bound);
         let saved_bounds = std::mem::replace(&mut self.param_bounds, all_bounds);
-        let saved_aggs = std::mem::replace(&mut self.aggregate_params, bound_aggs);
+        let saved_aggs = std::mem::replace(&mut self.measure_params, bound_aggs);
         records.extend(agg_records);
         let saved_records = std::mem::replace(&mut self.param_records, records);
         let saved_outers = std::mem::take(&mut self.outers);
@@ -4859,7 +4850,7 @@ impl super::Pass<'_> {
         self.with_names = saved_with;
         self.outers = saved_outers;
         self.param_records = saved_records;
-        self.aggregate_params = saved_aggs;
+        self.measure_params = saved_aggs;
         self.param_bounds = saved_bounds;
         self.params = saved_params;
         self.static_args = saved_origins;
@@ -4878,7 +4869,7 @@ impl super::Pass<'_> {
             .params
             .iter()
             .zip(args)
-            .filter(|(p, _)| !p.row && !p.aggregate && p.mode == Mode::In && p.stream.is_none())
+            .filter(|(p, _)| !p.row && !p.measure && p.mode == Mode::In && p.stream.is_none())
             .map(|(p, arg)| {
                 let origin = match arg {
                     Some((expr, _)) => self.argument_origin(expr, expr.range()),
