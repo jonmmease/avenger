@@ -5,10 +5,9 @@ CREATE PUBLIC TOOL crosshair(
     OPTIONS (description = 'Stream receiving the active x coordinate in data units: the pinned coordinate while pinned, otherwise the hovered coordinate, or `NULL` when inactive.'),
   OUT y STREAM (value FLOAT64) DEFAULT NULL
     OPTIONS (description = 'Stream receiving the active y coordinate in data units: the pinned coordinate while pinned, otherwise the hovered coordinate, or `NULL` when inactive.'),
-  axes STRING DEFAULT 'xy' NOT AGGREGATE
+  axes 'xy' | 'x' | 'y' DEFAULT 'xy' NOT AGGREGATE
     OPTIONS (
-      description = "Which hairlines to draw: `'xy'` for both, `'x'` for a vertical hairline only, or `'y'` for a horizontal hairline only.",
-      values = ['xy', 'x', 'y']),
+      description = "Which hairlines to draw: `'xy'` for both, `'x'` for a vertical hairline only, or `'y'` for a horizontal hairline only."),
   pin BOOL DEFAULT TRUE NOT AGGREGATE
     OPTIONS (description = 'Whether a left click toggles pinning the crosshair in place.'),
   readout BOOL DEFAULT TRUE NOT AGGREGATE

@@ -129,8 +129,8 @@ CREATE PUBLIC MARK mark_datashade<
     OPTIONS (description = 'Multiplicative display opacity in `[0, 1]`, or a selection `CASE` / `IF` restyle (for example `CASE WHEN brush THEN value(1.0) ELSE value(0.2) END`) evaluated in memory without SQL re-queries. Defaults to `1.0` in raster mode and `0.75` in scatter mode.'),
   zero_transparent BOOL DEFAULT NULL NOT AGGREGATE
     OPTIONS (description = 'Whether zero-valued cells render transparent. Defaults to `TRUE` when `weight` is omitted, `FALSE` when `weight` is set.'),
-  image_rendering STRING DEFAULT 'pixelated' NOT AGGREGATE
-    OPTIONS (description = "Canvas resampling mode: `'pixelated'`, `'smooth'`, or `'auto'`.", values = ['auto', 'smooth', 'pixelated']),
+  image_rendering 'auto' | 'smooth' | 'pixelated' DEFAULT 'pixelated' NOT AGGREGATE
+    OPTIONS (description = "Canvas resampling mode: `'pixelated'`, `'smooth'`, or `'auto'`."),
   resolution FLOAT64 DEFAULT 1.0 NOT AGGREGATE
     OPTIONS (description = 'Pixel density multiplier relative to CSS plot pixels (`plot_area * resolution`).'),
   max_width INT64 DEFAULT 2048 NOT AGGREGATE

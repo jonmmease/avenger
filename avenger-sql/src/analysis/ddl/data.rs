@@ -142,7 +142,6 @@ fn the_table_of_options_holds_the_options_of_files_tables_and_selections() {
             "focus_ring",
             "examples",
             "excludes",
-            "values",
             "resolution",
         ]
     );

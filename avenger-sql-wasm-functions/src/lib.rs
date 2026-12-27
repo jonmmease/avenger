@@ -1,5 +1,5 @@
 //! SQL bindings for synchronous WebAssembly component functions.
-use avenger_sql_external_functions::{codec, option_bytes};
+use avenger_sql_external_functions::codec;
 pub use avenger_sql_external_functions::{Kind, Parameter, ValueType};
 pub use avenger_sql_wasm_functions_interface::{Checked, Function, Interface, Type};
 use datafusion::common::{exec_err, DataFusionError, Result};
@@ -199,23 +199,6 @@ impl Definition {
                         || (self.kind == Kind::Aggregate && i + 1 != self.params.len())))
             {
                 return exec_err!("Invalid Wasm parameter");
-            }
-            if let Some(allowed) = &p.allowed {
-                let mut seen = std::collections::HashSet::new();
-                if allowed.is_empty() {
-                    return exec_err!("Empty Wasm option list");
-                }
-                for bytes in allowed {
-                    let mut rest = bytes.as_slice();
-                    let value = codec::decode(&mut rest, &p.ty)?;
-                    if value.is_null()
-                        || !rest.is_empty()
-                        || !seen.insert(bytes)
-                        || option_bytes(&value)? != *bytes
-                    {
-                        return exec_err!("Invalid Wasm option");
-                    }
-                }
             }
         }
         shape::validate(self)

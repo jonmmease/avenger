@@ -204,13 +204,13 @@ fn a_call_of_a_standard_module_s_function_takes_its_signature() {
     assert!(
         signature
             .label
-            .starts_with("stack.stack(value: FLOAT64[, offset: STRING"),
+            .starts_with("stack.stack(value: FLOAT64[, offset: 'zero' | 'normalize' | 'center'"),
         "{}",
         signature.label
     );
     let parameter = &signature.parameters[signature.active_parameter.unwrap()];
     assert!(
-        signature.label[parameter.range.clone()].starts_with("offset: STRING"),
+        signature.label[parameter.range.clone()].starts_with("offset: 'zero' | 'normalize' | 'center'"),
         "{}",
         signature.label
     );

@@ -25,7 +25,6 @@ pub struct Parameter {
     pub name: String,
     pub ty: ValueType,
     pub constant: bool,
-    pub allowed: Option<Vec<Vec<u8>>>,
 }
 
 /// SQL types as seen by guest functions. Physical Arrow layouts are resolved at invocation.

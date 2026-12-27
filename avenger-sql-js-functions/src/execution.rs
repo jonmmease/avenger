@@ -300,12 +300,6 @@ impl Call {
                 _ => return exec_err!("Invalid JavaScript argument length"),
             };
             codec::check(&p.ty, array.data_type())?;
-            // Constant expressions were checked once at specialization.
-            if !p.constant && p.allowed.is_some() {
-                for i in 0..array.len() {
-                    check_allowed(p, &ScalarValue::try_from_array(&array, i)?)?;
-                }
-            }
             if p.constant {
                 let bytes = opts.next().ok_or_else(columnar::invalid)?;
                 if n > 0 && argument_bytes(&ScalarValue::try_from_array(&array, 0)?)? != *bytes {
@@ -374,8 +368,8 @@ impl Call {
     }
 }
 
-pub(crate) use avenger_sql_external_functions::{argument_bytes, check_allowed};
-pub use avenger_sql_external_functions::{constant, option_bytes};
+pub(crate) use avenger_sql_external_functions::argument_bytes;
+pub use avenger_sql_external_functions::constant;
 
 /// The arguments of `expr` that its JavaScript function takes as constants, when `expr` is a
 /// call of one. The planner reads their values, so each must be a literal by then.
@@ -424,7 +418,6 @@ impl Call {
             }
             let value = constant(arg)?;
             codec::check(&p.ty, &value.data_type())?;
-            check_allowed(p, &value)?;
             self.options.push(argument_bytes(&value)?)
         }
         Ok(())

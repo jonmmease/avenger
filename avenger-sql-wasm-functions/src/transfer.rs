@@ -3,7 +3,7 @@
 //! between calls or in accumulator state.
 use super::*;
 use avenger_sql_external_functions::table;
-use avenger_sql_external_functions::{argument_bytes, check_allowed, decimal, time, MAX_BYTES};
+use avenger_sql_external_functions::{argument_bytes, decimal, time, MAX_BYTES};
 use datafusion::{
     arrow::{
         array::{new_empty_array, Array, ArrayRef, AsArray, Float64Array, StructArray},

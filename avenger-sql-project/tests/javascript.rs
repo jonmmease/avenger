@@ -830,7 +830,7 @@ async fn invalid_nested_results_report_the_field() {
 #[tokio::test]
 async fn window_option_preserves_negative_zero() {
     let p = project(authorized()).await;
-    let sql = r#"CREATE FUNCTION signed(xs INT64, opt FLOAT64 NOT AGGREGATE OPTIONS (values = [0.0])) OVER w
+    let sql = r#"CREATE FUNCTION signed(xs INT64, opt FLOAT64 NOT AGGREGATE) OVER w
         RETURNS INT64 LANGUAGE js AS 'if (!Object.is(opt, -0)) throw Error(); return xs.values;';
         FROM UNNEST([1]) AS x |> SELECT signed(x,-0.0) OVER (ORDER BY x) AS v"#;
     p.run_chart("test", sql)
@@ -846,7 +846,7 @@ async fn window_constants_keep_lists_separate_from_rows() {
     use arrow::{array::AsArray, datatypes::Int64Type};
     let p = project(authorized()).await;
     let sql = r#"CREATE FUNCTION add_js(xs ARRAY<INT64>, offsets ARRAY<INT64> DEFAULT [2,3]
-      NOT AGGREGATE OPTIONS (values = [[2,3], [5,6]])) OVER w
+      NOT AGGREGATE) OVER w
       RETURNS ARRAY<INT64> LANGUAGE js AS r"""
         return xs.toArray().map(a => a.map((v,i)=>v+offsets[i]));
       """;
@@ -871,8 +871,51 @@ async fn window_constants_keep_lists_separate_from_rows() {
         })
         .collect::<Vec<_>>();
     assert_eq!(vs, [4, 5]);
-    let invalid = sql.replace("add_js([x,x])", "add_js([x,x], [2,4])");
+}
+
+#[tokio::test]
+async fn js_function_accepts_string_enum_parameter() {
+    use arrow::array::AsArray;
+    let p = project(authorized()).await;
+    let sql = r#"CREATE FUNCTION reformat(s STRING, mode 'upper' | 'lower' DEFAULT 'upper')
+      RETURNS STRING LANGUAGE js AS 'return mode === "upper" ? s.toUpperCase() : s.toLowerCase();';
+      FROM UNNEST(['Ab']) AS s |> SELECT reformat(s) AS a, reformat(s, 'lower') AS b"#;
+    let rows = p
+        .run_chart("test", sql)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    assert_eq!(rows[0].column(0).as_string_view().value(0), "AB");
+    assert_eq!(rows[0].column(1).as_string_view().value(0), "ab");
+    let invalid = sql.replace("reformat(s, 'lower')", "reformat(s, 'title')");
     assert!(p.run_chart("test", &invalid).await.is_err());
+
+    // External JS TABLE FUNCTION accepts string-enum parameter, and NOT AGGREGATE ARRAY<enum>.
+    let tbl_sql = r#"CREATE TABLE FUNCTION pick_mode(mode 'a' | 'b')
+      RETURNS TABLE<out STRING> LANGUAGE js AS 'return {columns:{out:[mode]}};';
+      FROM pick_mode('b')"#;
+    let rows = p
+        .run_chart("test", tbl_sql)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    assert_eq!(rows[0].column(0).as_string_view().value(0), "b");
+
+    let arr_sql = r#"CREATE FUNCTION join_modes(x INT64, modes ARRAY<'a' | 'b'> DEFAULT ['a'] NOT AGGREGATE)
+      OVER w RETURNS STRING LANGUAGE js AS 'return x.toArray().map(() => modes.join(","));';
+      FROM UNNEST([1, 2]) AS x |> SELECT join_modes(x, ['a', 'b']) OVER (ORDER BY x) AS m"#;
+    let rows = p
+        .run_chart("test", arr_sql)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    assert_eq!(rows[0].column(0).as_string_view().value(0), "a,b");
 }
 
 #[tokio::test]

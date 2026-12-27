@@ -5353,7 +5353,6 @@ async fn optional_inout_selection_default_null() {
         "{req_errors:?}"
     );
 }
-
 #[test]
 fn component_and_module_stylesheet_options_and_stdlib_css_parse_cleanly() {
     use avenger_sql::library::standard;
@@ -5496,5 +5495,28 @@ fn component_and_module_stylesheet_options_and_stdlib_css_parse_cleanly() {
             .any(|d| d.message.contains("twice")),
         "{:?}",
         mod_dup.diagnostics
+    );
+}
+
+#[test]
+fn component_string_enum_parameters_are_checked_at_compile_time() {
+    let bad_control = "IMPORT MODULE avenger.controls.*;
+        DECLARE picked STRING DEFAULT 'a';
+        FROM UNNEST(['a', 'b']) AS item
+        |> AGGREGATE mark_bar(x => item, y => COUNT(*)) AS chart
+        |> SELECT vconcat(chart, listbox(picked, domain => ['a', 'b'], sort => 'bogus')) AS chart";
+    let errs = pass::errors(bad_control);
+    assert!(
+        errs.iter()
+            .any(|(m, _)| m.contains("'ascending' | 'descending'")),
+        "{errs:?}"
+    );
+    let bad_tool = "IMPORT MODULE avenger.tools.*;
+        FROM UNNEST([1.0, 2.0]) AS v
+        |> AGGREGATE mark_symbol(x => v, y => v, tools => [crosshair(axes => 'z')]) AS chart";
+    let errs = pass::errors(bad_tool);
+    assert!(
+        errs.iter().any(|(m, _)| m.contains("'x' | 'xy' | 'y'")),
+        "{errs:?}"
     );
 }

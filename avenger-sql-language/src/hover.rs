@@ -2,7 +2,7 @@
 
 use avenger_sql::{
     analysis::{Column, Definition},
-    data::{options_description, options_values},
+    data::options_description,
     library::{Function, FORM},
     types::field_name,
 };
@@ -668,16 +668,10 @@ pub(crate) fn parameter_text(parameter: &ast::Parameter) -> String {
     crate::collapse(&text[..end])
 }
 
-/// The documentation of `parameter` from its options: its description, and its values.
+/// The documentation of `parameter` from its options: its description.
 pub(crate) fn parameter_doc(parameter: &ast::Parameter) -> Option<String> {
     let options = parameter.options()?;
-    let values = options_values(&options);
-    let values = (!values.is_empty()).then(|| format!("Values: {}", values.join(", ")));
-    let parts: Vec<String> = [options_description(&options), values]
-        .into_iter()
-        .flatten()
-        .collect();
-    (!parts.is_empty()).then(|| parts.join("\n\n"))
+    options_description(&options)
 }
 
 /// The documentation of the parameters of `create` that have some, after `markdown`, as the

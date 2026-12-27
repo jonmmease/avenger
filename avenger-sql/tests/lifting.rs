@@ -1173,15 +1173,15 @@ async fn a_printout_keeps_the_rest_of_the_script() {
     assert!(lifted.generated.is_empty());
 }
 
-/// A call in a mark's channel of a window function with a one-value parameter of `values`, whose
-/// argument is a variable, takes its mark window and its title through the check of its result,
-/// lifts, and fails for a value outside the values when it runs.
+/// A call in a mark's channel of a window function with a one-value string-enum parameter, whose
+/// argument is a typed variable, takes its mark window and its title, lifts, and rejects values
+/// outside the union statically.
 #[tokio::test]
-async fn a_mark_windows_call_checks_a_variable_of_its_values() {
+async fn a_mark_windows_call_lifts_with_a_string_enum_variable() {
     let script = |value: &str| {
         format!(
-            "DECLARE start STRING DEFAULT '{value}';
-             CREATE FUNCTION layers(v FLOAT64, start STRING NOT AGGREGATE OPTIONS (values = ['zero', 'one'])) OVER w \
+            "DECLARE start 'zero' | 'one' DEFAULT '{value}';
+             CREATE FUNCTION layers(v FLOAT64, start 'zero' | 'one' NOT AGGREGATE) OVER w \
              OPTIONS (mark_window = 'position', mark_title = 'v') AS (\
              STRUCT(SUM(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) - v + IF(start = 'one', 1, 0) AS start, \
              SUM(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) + IF(start = 'one', 1, 0) AS `end`));
@@ -1207,10 +1207,7 @@ async fn a_mark_windows_call_checks_a_variable_of_its_values() {
     let printed = mounted::lift(&session(), &called).await.unwrap().text;
     assert_eq!(tables(&found), tables(&charts(&printed).await), "{printed}");
     let message = error(&script("two")).await;
-    assert!(
-        message.contains("`start` takes one of 'zero', 'one'"),
-        "{message}"
-    );
+    assert!(message.contains("'one' | 'zero'"), "{message}");
 }
 
 #[tokio::test]

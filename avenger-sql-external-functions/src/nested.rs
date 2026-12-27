@@ -19,7 +19,6 @@ fn invalid() -> DataFusionError {
 pub struct Writer<'a> {
     pub bytes: &'a mut Vec<u8>,
     pub left: usize,
-    pub normalize_floats: bool,
 }
 impl Writer<'_> {
     fn count(&mut self, n: usize) -> Result<()> {
@@ -56,12 +55,6 @@ impl Writer<'_> {
             | ScalarValue::ListView(_)
             | ScalarValue::LargeListView(_) => self.cell(&v.to_array()?, 0),
             ScalarValue::Dictionary(_, inner) => self.scalar(inner),
-            ScalarValue::Float64(Some(x)) if self.normalize_floats && *x == 0.0 => {
-                codec::encode(&ScalarValue::Float64(Some(0.0)), self.bytes)
-            }
-            ScalarValue::Float64(Some(x)) if self.normalize_floats && x.is_nan() => {
-                codec::encode(&ScalarValue::Float64(Some(f64::NAN)), self.bytes)
-            }
             _ => codec::encode(v, self.bytes),
         }
     }

@@ -278,9 +278,6 @@ pub(crate) struct Param {
     pub measure_default: Option<super::measure_params::MeasureDefault>,
     default_origin: super::pipe_if::Origin,
     default_syntax: Option<ast::Expr>,
-    /// The values that an argument can take, in the parameter's type, which the `values` of its
-    /// `OPTIONS` gives.
-    pub values: Option<Vec<ScalarValue>>,
 }
 
 impl Param {
@@ -308,6 +305,17 @@ pub(crate) enum External {
     Wasm(Arc<avenger_sql_wasm_functions::Definition>),
 }
 fn external_type(ty: &Ty) -> Option<avenger_sql_external_functions::ValueType> {
+    external_type_inner(ty, false)
+}
+
+pub(super) fn external_param_type(ty: &Ty) -> Option<avenger_sql_external_functions::ValueType> {
+    external_type_inner(ty, true)
+}
+
+fn external_type_inner(
+    ty: &Ty,
+    allow_string_enum: bool,
+) -> Option<avenger_sql_external_functions::ValueType> {
     use avenger_sql_external_functions::ValueType;
     Some(match ty {
         Ty::Bool => ValueType::Boolean,
@@ -318,14 +326,17 @@ fn external_type(ty: &Ty) -> Option<avenger_sql_external_functions::ValueType> {
         Ty::Bytes => ValueType::Bytes,
         Ty::Date => ValueType::Date,
         Ty::Timestamp => ValueType::Timestamp,
-        Ty::Array(t) => ValueType::Array(Box::new(external_type(t)?)),
+        Ty::Array(t) => ValueType::Array(Box::new(external_type_inner(t, allow_string_enum)?)),
         Ty::Struct(fields) => ValueType::Struct(
             fields
                 .iter()
-                .map(|(name, t)| Some((name.clone(), external_type(t)?)))
+                .map(|(name, t)| {
+                    Some((name.clone(), external_type_inner(t, allow_string_enum)?))
+                })
                 .collect::<Option<_>>()?,
         ),
         Ty::String => ValueType::String,
+        t if allow_string_enum && t.is_narrow_string() => ValueType::String,
         _ => return None,
     })
 }
@@ -2347,39 +2358,6 @@ impl Pass<'_> {
             if let Some((_, at)) = options.excludes.first() {
                 self.error(*at, "`excludes` applies only to components and tools");
             }
-            if options.values.is_some()
-                && matches!(&ty, ParamTy::Value(t) if generic::symbolic(t) || t.contains_open_struct())
-            {
-                self.error(
-                    parameter.range(),
-                    "OPTIONS(values) requires a concrete parameter type",
-                );
-                return None;
-            }
-            let values = match options.values {
-                Some((exprs, at)) => Some(self.param_values(
-                    &exprs,
-                    at,
-                    &ty,
-                    create.js_language().is_some() || create.wasm_language().is_some(),
-                )?),
-                None => None,
-            };
-            // A call that omits the argument takes the default, so the default is one of the
-            // values, and the call needs no check.
-            if let (Some(values), Some(default), Some(at)) = (&values, &default, parameter.expr()) {
-                let accepted = if create.js_language().is_some() || create.wasm_language().is_some()
-                {
-                    avenger_sql_js_functions::constant(default)
-                        .is_ok_and(|v| js_allowed(values, &v))
-                } else {
-                    literal_value(default).is_some_and(|default| values.contains(&default))
-                };
-                if !accepted {
-                    self.error(at.syntax().text_range(), takes_one_of(&param_name, values));
-                    return None;
-                }
-            }
             let alias = match (&ty, parameter.param_type()) {
                 (ParamTy::Value(value), Some(ast::ParamType::Type(t)))
                     if !generic::symbolic(value) && crate::types::arrow_type(&t).is_err() =>
@@ -2401,7 +2379,6 @@ impl Pass<'_> {
                     .unwrap_or(super::pipe_if::Origin::Runtime(None)),
                 default,
                 measure_default,
-                values,
             });
         }
         let table_result = if let Some(table) = create.returns_clause().and_then(|r| r.table_type())
@@ -2623,7 +2600,7 @@ impl Pass<'_> {
                 break;
             }
             let Some(ty) = (match &p.ty {
-                ParamTy::Value(ty) => external_type(ty),
+                ParamTy::Value(ty) => external_param_type(ty),
                 _ => None,
             }) else {
                 self.error(
@@ -2660,18 +2637,6 @@ impl Pass<'_> {
                 name: p.name.clone(),
                 ty,
                 constant: p.not_aggregate,
-                allowed: p
-                    .values
-                    .as_ref()
-                    .map(|allowed| {
-                        allowed
-                            .iter()
-                            .map(avenger_sql_js_functions::option_bytes)
-                            .collect::<datafusion::common::Result<Vec<_>>>()
-                    })
-                    .transpose()
-                    .map_err(|e| self.error(at, e.to_string()))
-                    .ok()?,
             });
         }
         if table.is_none() && function.kind != Kind::Scalar && params.iter().all(|p| p.constant) {
@@ -3782,82 +3747,6 @@ impl Pass<'_> {
         }
     }
 
-    /// The `values` of a parameter of the type `ty`, the elements `exprs` of the option's value at
-    /// `at`, in the parameter's type, or `None` with an error: literals, none of them `NULL`, and
-    /// none twice.
-    fn param_values(
-        &mut self,
-        exprs: &[ast::Expr],
-        at: TextRange,
-        ty: &ParamTy,
-        js: bool,
-    ) -> Option<Vec<ScalarValue>> {
-        let want = match ty {
-            ParamTy::Value(want) => want,
-            ParamTy::Any => {
-                self.error(
-                    at,
-                    "Option values belongs to a parameter of a type, not of ANY TYPE",
-                );
-                return None;
-            }
-            ParamTy::Table
-            | ParamTy::Selector(_)
-            | ParamTy::GroupColumns { .. }
-            | ParamTy::OutputName(_)
-            | ParamTy::Measure(_) => {
-                self.error(
-                    at,
-                    "Option values belongs to a parameter of a value, not of a table",
-                );
-                return None;
-            }
-        };
-        if exprs.is_empty() {
-            self.error(at, "Option values takes one value or more");
-            return None;
-        }
-        let empty = DFSchema::empty();
-        let scope = Scope::constant(&empty, "a parameter's values");
-        let mut values: Vec<ScalarValue> = Vec::new();
-        for expr in exprs {
-            let range = expr.syntax().text_range();
-            let planned = self.expr(expr, scope)?;
-            let found = self
-                .type_of(&planned, scope)
-                .and_then(|ty| Ty::of_arrow(&ty))?;
-            if coercion(&found, true, want).is_none() {
-                self.error(
-                    range,
-                    format!("A value of the option values is of type {found}, not {want}"),
-                );
-                return None;
-            }
-            let coerced = self.coerce_to(planned, want, scope)?;
-            let Some(value) = (if js {
-                avenger_sql_js_functions::constant(&coerced).ok()
-            } else {
-                literal_value(&coerced)
-            }) else {
-                self.error(range, "A value of the option values is a literal");
-                return None;
-            };
-            if value.is_null() {
-                self.error(range, "The option values takes no NULL");
-                return None;
-            }
-            if (js && js_allowed(&values, &value)) || (!js && values.contains(&value)) {
-                self.error(
-                    range,
-                    format!("The option values takes {} twice", value_text(&value)),
-                );
-                return None;
-            }
-            values.push(value);
-        }
-        Some(values)
-    }
-
     /// The arguments of a call of `function`, by the place or the name of each parameter, with
     /// `None` for an omitted argument of a parameter with a default, or `None` with an error.
     fn bind<T: Clone>(
@@ -4320,8 +4209,6 @@ impl Pass<'_> {
         let mut values = Vec::new();
         let mut param_bounds = Vec::new();
         let mut types = Vec::new();
-        // The one-value arguments that the call's result checks against their parameters' values.
-        let mut guards: Vec<(Expr, &Param)> = Vec::new();
         for (index, (arg, param)) in bound.into_iter().zip(&function.params).enumerate() {
             if let ParamTy::GroupColumns { ty, .. } = &param.ty {
                 let ty_str = match ty {
@@ -4420,6 +4307,8 @@ impl Pass<'_> {
                         )
                     {
                         value
+                    } else if function.external.is_some() && want.is_narrow_string() {
+                        self.coerce_to(value, &Ty::String, arg_scope)?
                     } else {
                         let mut value = value;
                         if let Some(s) = syntax {
@@ -4458,38 +4347,14 @@ impl Pass<'_> {
                 );
                 return None;
             }
-            // An argument outside the parameter's values: a literal is an error of the call, and
-            // any other value fails the query when it runs. A one-value argument stays in the
-            // body as it is, where a place that takes one value reads it, and the call's result
-            // checks it.
-            let value = match (&param.values, given) {
-                (Some(allowed), true) if function.external.is_some() => {
-                    if let Ok(v) = avenger_sql_js_functions::constant(&value) {
-                        if !js_allowed(allowed, &v) {
-                            self.error(at, takes_one_of(&param.name, allowed));
-                            return None;
-                        }
-                        if let Some((_, Some(range))) = strings.iter().find(|(arg, _)| *arg == at) {
-                            self.model.enum_values.push(EnumValue {
-                                range: *range,
-                                param: param.name.clone(),
-                            });
-                        }
-                    }
-                    value
+            if given && matches!(&param.ty, ParamTy::Value(want) if want.is_narrow_string()) {
+                if let Some((_, Some(range))) = strings.iter().find(|(arg, _)| *arg == at) {
+                    self.model.enum_values.push(EnumValue {
+                        range: *range,
+                        param: param.name.clone(),
+                    });
                 }
-                (Some(allowed), true) => {
-                    match self.literal_in(&value, allowed, param, at, &strings)? {
-                        true => value,
-                        false if param.not_aggregate => {
-                            guards.push((value.clone(), param));
-                            value
-                        }
-                        false => values_guard(value.clone(), allowed, &param.name, value),
-                    }
-                }
-                _ => value,
-            };
+            }
             values.push(value);
         }
         if self.call_depth > 32 {
@@ -4539,19 +4404,11 @@ impl Pass<'_> {
                     .arg_list()
                     .and_then(|list| list.null_treatment())
                     .is_some_and(|nulls| nulls.ignore_kw().is_none());
-            let mut body = match def {
+            let body = match def {
                 External::Js(d) => d.expression(values, partition, order, respect),
                 External::Wasm(d) => d.expression(values, partition, order, respect),
             };
             self.check_records(&made);
-            for (arg, param) in guards {
-                body = values_guard(
-                    arg,
-                    param.values.as_deref().unwrap_or_default(),
-                    &param.name,
-                    body,
-                );
-            }
             let result = types::googlesql_name(&def.output().arrow());
             self.model.calls.push(CallForm {
                 range,
@@ -4668,12 +4525,8 @@ impl Pass<'_> {
                 diagnostic.range = at;
             }
         }
-        let mut body = body?;
+        let body = body?;
         self.check_records(&made);
-        for (arg, param) in guards {
-            let allowed = param.values.as_deref().unwrap_or_default();
-            body = values_guard(arg, allowed, &param.name, body);
-        }
         let result = self
             .field_of(&body, scope)
             .map(|f| types::field_name(&f))
@@ -4939,8 +4792,6 @@ impl Pass<'_> {
         let mut bindings = Vec::new();
         let mut param_bounds = Vec::new();
         let mut tables = Vec::new();
-        // The arguments that the call checks once against their parameters' values.
-        let mut guards: Vec<(Expr, &Param)> = Vec::new();
         let mut columns = Columns::default();
         let mut evidence = Evidence::default();
         let mut pending = Vec::new();
@@ -5016,8 +4867,7 @@ impl Pass<'_> {
                 columns.0.push((slot, param.name.clone(), binding));
                 continue;
             }
-            // An omitted argument takes the parameter's default, a literal of its type, which
-            // is one of the parameter's values.
+            // An omitted argument takes the parameter's default, a literal of its type.
             let (value, at) = match arg {
                 Some((index, at)) => (values[index].take().expect("a bound argument"), at),
                 None => (
@@ -5103,16 +4953,19 @@ impl Pass<'_> {
                     let Some(value) = (if want.contains_open_struct() {
                         param_bounds.push((param.name.clone(), want.clone()));
                         self.generic_value(expr, want, at, scope, syntax.as_ref())
+                    } else if types::has_extension(&want.field("")) {
+                        self.generic_value(expr, want, at, scope, syntax.as_ref())
                     } else {
                         self.value_of_type(expr, &want.arrow(), at, scope)
                     }) else {
                         return failed;
                     };
-                    if let (Some(allowed), true) = (&param.values, given) {
-                        match self.literal_in(&value, allowed, param, at, &strings) {
-                            Some(true) => {}
-                            Some(false) => guards.push((value.clone(), param)),
-                            None => return failed,
+                    if given && want.is_narrow_string() {
+                        if let Some((_, Some(range))) = strings.iter().find(|(arg, _)| *arg == at) {
+                            self.model.enum_values.push(EnumValue {
+                                range: *range,
+                                param: param.name.clone(),
+                            });
                         }
                     }
                     bindings.push((param.name.clone(), value));
@@ -5181,7 +5034,7 @@ impl Pass<'_> {
             specialized = local;
             &specialized
         };
-        let mut rows = if let Some(def) = &function.external {
+        let rows = if let Some(def) = &function.external {
             let Some(rows) = self.external_table(function, def, bindings, tables, columns, range)
             else {
                 return failed;
@@ -5207,10 +5060,6 @@ impl Pass<'_> {
                 self.resolving.pop();
             }
             rows
-        };
-        rows.plan = match (rows.plan.take(), guards.is_empty()) {
-            (Some(plan), false) => checked_once(plan, &guards),
-            (plan, _) => plan,
         };
         if rows.plan.is_some() {
             let arguments = function
@@ -5263,33 +5112,6 @@ impl Pass<'_> {
         let alias =
             alias_name(alias).or_else(|| Some((function.name.clone(), path.syntax().text_range())));
         self.close(rows, alias, false, range)
-    }
-
-    /// Whether `value`, the argument at `at` of `param`, whose values are `allowed`, is a literal
-    /// of them, which the editor marks at its string in `strings`: `Some(false)` when it is not a
-    /// literal, and `None` after the error of a literal outside them.
-    fn literal_in(
-        &mut self,
-        value: &Expr,
-        allowed: &[ScalarValue],
-        param: &Param,
-        at: TextRange,
-        strings: &[(TextRange, Option<TextRange>)],
-    ) -> Option<bool> {
-        let Some(literal) = literal_value(value) else {
-            return Some(false);
-        };
-        if !allowed.contains(&literal) {
-            self.error(at, takes_one_of(&param.name, allowed));
-            return None;
-        }
-        if let Some((_, Some(range))) = strings.iter().find(|(arg, _)| *arg == at) {
-            self.model.enum_values.push(EnumValue {
-                range: *range,
-                param: param.name.clone(),
-            });
-        }
-        Some(true)
     }
 
     /// The query of the body of the table function `function`, or `None` with an error at
@@ -6501,15 +6323,6 @@ fn name_range(stmt: &ast::Stmt) -> TextRange {
     })
 }
 
-fn js_allowed(values: &[ScalarValue], value: &ScalarValue) -> bool {
-    let Ok(bytes) = avenger_sql_js_functions::option_bytes(value) else {
-        return false;
-    };
-    values
-        .iter()
-        .any(|v| avenger_sql_js_functions::option_bytes(v).is_ok_and(|b| b == bytes))
-}
-
 /// Whether `value`, an argument in its parameter's type, is one value for the call: a literal,
 /// a variable or a query parameter, or a cast or a negation of one.
 pub(super) fn one_value(value: &Expr) -> bool {
@@ -6544,47 +6357,4 @@ pub(super) fn literal_value(expr: &Expr) -> Option<ScalarValue> {
         Expr::Negative(expr) => literal_value(expr)?.arithmetic_negate().ok(),
         _ => None,
     }
-}
-
-/// The text of `value` in a message, as a GoogleSQL literal writes it.
-fn value_text(value: &ScalarValue) -> String {
-    match value.try_as_str().flatten() {
-        Some(text) => format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'")),
-        None => value.to_string(),
-    }
-}
-
-/// The error of an argument of the parameter `name` outside its values `allowed`, as the
-/// library's check of a parameter's values writes it.
-fn takes_one_of(name: &str, allowed: &[ScalarValue]) -> String {
-    let values: Vec<String> = allowed.iter().map(value_text).collect();
-    format!("`{name}` takes one of {}", values.join(", "))
-}
-
-/// `result`, which fails the query with the error of the parameter `name` where `arg` is not one
-/// of `allowed`, a `NULL` included.
-fn values_guard(arg: Expr, allowed: &[ScalarValue], name: &str, result: Expr) -> Expr {
-    use datafusion::{functions::expr_fn::coalesce, logical_expr::lit};
-    let listed = (allowed.iter()).map(|value| Expr::Literal(value.clone(), None));
-    let invalid = Expr::Not(Box::new(coalesce(vec![
-        arg.in_list(listed.collect(), false),
-        lit(false),
-    ])));
-    let message = crate::library::lit_str(&takes_one_of(name, allowed));
-    crate::library::error::error_when(invalid, result, "{}", vec![message])
-}
-
-/// The rows of `plan`, after one row that checks each argument of `guards` against its
-/// parameter's values, so that the query fails once for an argument outside them, whatever rows
-/// `plan` gives. The row has no columns, so the rows keep the columns of `plan`.
-fn checked_once(plan: LogicalPlan, guards: &[(Expr, &Param)]) -> Option<LogicalPlan> {
-    use datafusion::logical_expr::lit;
-    let check = (guards.iter()).fold(lit(true), |check, (arg, param)| {
-        let allowed = param.values.as_deref().unwrap_or_default();
-        values_guard(arg.clone(), allowed, &param.name, check)
-    });
-    (LogicalPlanBuilder::empty(true).filter(check))
-        .and_then(|row| row.cross_join(plan))
-        .and_then(|rows| rows.build())
-        .ok()
 }

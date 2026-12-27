@@ -25,8 +25,6 @@ pub enum OptionType {
     Bool,
     /// `ARRAY<STRING>`.
     StringArray,
-    /// An array of literals of the type of the parameter that the option belongs to.
-    ParameterArray,
     /// `ARRAY<STRUCT<STRING, STRING>>`, as pairs of a query and its result.
     Examples,
     /// The value of the option of a channel function of the option's name, as `scale(...)` or
@@ -41,7 +39,6 @@ impl fmt::Display for OptionType {
             OptionType::Int64 => "INT64",
             OptionType::Bool => "BOOL",
             OptionType::StringArray => "ARRAY<STRING>",
-            OptionType::ParameterArray => "ARRAY of the parameter's type",
             OptionType::Examples => "ARRAY<STRUCT<STRING, STRING>>",
             OptionType::ChannelOption => "the value of a channel function's option",
         })
@@ -389,15 +386,6 @@ pub const FILE_OPTIONS: &[FileOption] = &[
         places: &[OptionPlace::Parameter],
         formats: &[],
         meaning: "Other component arguments that cannot be supplied together with this parameter.",
-        values: &[],
-    },
-    FileOption {
-        name: "values",
-        ty: OptionType::ParameterArray,
-        required: false,
-        places: &[OptionPlace::Parameter],
-        formats: &[],
-        meaning: "The values that the argument of the parameter can take, as `values = ['zero', 'center']`. A literal argument outside them is an error of the call, and any other argument outside them fails the query when it runs.",
         values: &[],
     },
     FileOption {
@@ -767,8 +755,6 @@ enum Value {
     Int(i64),
     Bool(bool),
     Strings(Vec<(String, TextRange)>),
-    /// The elements of an array, which the analysis plans in the type of their parameter.
-    Exprs(Vec<ast::Expr>),
     /// The pairs of a query and its result of `examples`.
     Examples(Vec<(String, String)>),
     /// The value of a channel function's option, which the analysis plans.
@@ -860,7 +846,6 @@ fn of_type(value: &Value, ty: OptionType) -> bool {
             | (Value::Int(_), OptionType::Int64)
             | (Value::Bool(_), OptionType::Bool)
             | (Value::Strings(_), OptionType::StringArray)
-            | (Value::Exprs(_), OptionType::ParameterArray)
             | (Value::Examples(_), OptionType::Examples)
             | (Value::Expr(_), OptionType::ChannelOption)
     )
@@ -873,7 +858,6 @@ fn type_name(value: &Value) -> &'static str {
         Value::Int(_) => "INT64",
         Value::Bool(_) => "BOOL",
         Value::Strings(_) => "ARRAY<STRING>",
-        Value::Exprs(_) => "ARRAY",
         Value::Examples(_) => "ARRAY<STRUCT<STRING, STRING>>",
         Value::Expr(_) => "an expression",
         Value::Null => "NULL",
@@ -1006,10 +990,6 @@ impl<'a> Reader<'a> {
             self.set.push(option.name);
             let value_range = expr.range();
             let value = match option.ty {
-                OptionType::ParameterArray => match &expr {
-                    ast::Expr::ArrayExpr(array) => Ok(Value::Exprs(array.exprs().collect())),
-                    _ => value(&expr),
-                },
                 OptionType::Examples => examples(&expr),
                 OptionType::ChannelOption => match value(&expr) {
                     Ok(Value::Null) => Ok(Value::Null),
@@ -1176,8 +1156,6 @@ pub(crate) fn column_syntax(
 /// `description` is for the editor, which reads it from the syntax.
 pub(crate) struct ParameterOptions {
     pub excludes: Vec<(String, TextRange)>,
-    /// The elements of `values`, and the range of the option's value.
-    pub values: Option<(Vec<ast::Expr>, TextRange)>,
 }
 
 /// The options of a parameter in `options`, with the errors of the options.
@@ -1189,14 +1167,6 @@ pub(crate) fn parameter_options(
     if let Some(options) = options {
         reader.read(options.syntax(), "a parameter");
     }
-    let values = match reader.entry("values") {
-        Some(Entry {
-            value: Value::Exprs(exprs),
-            value_range,
-            ..
-        }) => Some((exprs.clone(), *value_range)),
-        _ => None,
-    };
     let excludes = match reader.entry("excludes") {
         Some(Entry {
             value: Value::Strings(items),
@@ -1204,18 +1174,7 @@ pub(crate) fn parameter_options(
         }) => items.clone(),
         _ => Vec::new(),
     };
-    ParameterOptions { values, excludes }
-}
-
-/// The elements of the `values` of `options`, a parameter's options, as their text, without the
-/// errors of the list, as an editor reads a parameter from its syntax.
-pub fn options_values(options: &ast::Options) -> Vec<String> {
-    let values = parameter_options(Some(options), &mut Vec::new()).values;
-    let exprs = values.map(|(exprs, _)| exprs).unwrap_or_default();
-    exprs
-        .iter()
-        .map(|expr| expr.syntax().text().to_string())
-        .collect()
+    ParameterOptions { excludes }
 }
 
 /// The `description` of `options`, when it is a string literal, without the errors of the list,
@@ -1275,7 +1234,7 @@ pub fn option_literals(list: &SyntaxNode) -> Vec<(String, String, String)> {
                     .collect();
                 format!("[{}]", pairs.join(", "))
             }
-            Value::Exprs(_) | Value::Expr(_) | Value::Null => continue,
+            Value::Expr(_) | Value::Null => continue,
         };
         options.push((
             option.name.to_string(),

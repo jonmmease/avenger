@@ -33,10 +33,9 @@ CREATE PRIVATE FUNCTION zero_end(v FLOAT64) OVER w AS (
 CREATE PUBLIC FUNCTION stack(
   value FLOAT64
     OPTIONS (description = 'The number of each row. A `NULL` or `NaN` value has no layer and adds nothing to its stack.'),
-  offset STRING DEFAULT 'zero' NOT AGGREGATE
+  offset 'zero' | 'normalize' | 'center' DEFAULT 'zero' NOT AGGREGATE
     OPTIONS (
-      description = "Where each stack starts: `'zero'`, where positive values stack up from zero and negative values down from zero, `'normalize'`, where the absolute values stack from 0 to 1 as fractions of their stack's total, or `'center'`, where the absolute values stack centered on zero.",
-      values = ['zero', 'normalize', 'center'])
+      description = "Where each stack starts: `'zero'`, where positive values stack up from zero and negative values down from zero, `'normalize'`, where the absolute values stack from 0 to 1 as fractions of their stack's total, or `'center'`, where the absolute values stack centered on zero.")
 ) OVER w
 RETURNS STRUCT<start FLOAT64, `end` FLOAT64>
 AS (

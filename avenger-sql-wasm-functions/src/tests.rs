@@ -23,7 +23,6 @@ pub(crate) fn def(kind: Kind) -> Definition {
         params: vec![Parameter {
             name: "x".into(),
             ty: ValueType::Float64,
-            allowed: None,
             constant: false,
         }],
         output: ValueType::Float64,
@@ -40,7 +39,6 @@ pub(crate) fn def(kind: Kind) -> Definition {
         d.params.push(Parameter {
             name: "neighbors".into(),
             ty: ValueType::Int64,
-            allowed: None,
             constant: true,
         });
         d.output = ValueType::Struct(vec![

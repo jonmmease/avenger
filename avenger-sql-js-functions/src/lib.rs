@@ -142,23 +142,6 @@ impl Definition {
             {
                 return exec_err!("Invalid JavaScript parameter");
             }
-            if let Some(allowed) = &p.allowed {
-                let mut seen = std::collections::HashSet::new();
-                if allowed.is_empty() {
-                    return exec_err!("Empty JavaScript option list");
-                }
-                for bytes in allowed {
-                    let mut rest = bytes.as_slice();
-                    let value = codec::decode(&mut rest, &p.ty)?;
-                    if value.is_null()
-                        || !rest.is_empty()
-                        || !seen.insert(bytes)
-                        || option_bytes(&value)? != *bytes
-                    {
-                        return exec_err!("Invalid JavaScript option");
-                    }
-                }
-            }
         }
         Ok(())
     }

@@ -262,13 +262,6 @@ impl Acc {
         for chunk in rows.chunks(8192) {
             selected.clear();
             for &i in chunk {
-                if !merge {
-                    for (col, p) in columns.iter().zip(&self.call.definition.params) {
-                        if p.allowed.is_some() {
-                            check_allowed(p, &ScalarValue::try_from_array(col, i)?)?
-                        }
-                    }
-                }
                 if !merge
                     && !self.call.respect_nulls
                     && inputs

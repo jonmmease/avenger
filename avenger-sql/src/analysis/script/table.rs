@@ -1533,7 +1533,7 @@ impl Pass<'_> {
                 ParamTy::OutputName(_) => continue,
                 ParamTy::Table => guest::Input::Rows,
                 ParamTy::Selector(s) => {
-                    let ty = s.ty.as_ref().and_then(external_type);
+                    let ty = s.ty.as_ref().and_then(external_param_type);
                     if ty.is_none() && (s.ty.is_some() || typed) {
                         self.error(range, "Expected a typed external column selector");
                         return None;
@@ -1544,8 +1544,8 @@ impl Pass<'_> {
                         guest::Input::Column(ty)
                     }
                 }
-                ParamTy::Value(t) if external_type(t).is_some() => {
-                    guest::Input::Scalar(external_type(t)?)
+                ParamTy::Value(t) if external_param_type(t).is_some() => {
+                    guest::Input::Scalar(external_param_type(t)?)
                 }
                 _ => {
                     self.error(
@@ -1609,7 +1609,7 @@ impl Pass<'_> {
                 ParamTy::OutputName(_) => continue,
                 ParamTy::Table => roles.push(Role::Rows),
                 ParamTy::Value(t) => {
-                    roles.push(Role::Scalar(external_type(t)?));
+                    roles.push(Role::Scalar(external_param_type(t)?));
                     args.push(values.next()?.1);
                 }
                 ParamTy::Selector(_) => {
@@ -1625,7 +1625,7 @@ impl Pass<'_> {
                             self.error(at, "Unsupported external input field");
                             return None;
                         };
-                        let Some(t) = external_type(&ty) else {
+                        let Some(t) = external_param_type(&ty) else {
                             self.error(
                                 at,
                                 format!("Unsupported external input field {}", col.name),
