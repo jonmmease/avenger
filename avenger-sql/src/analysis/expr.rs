@@ -7172,10 +7172,22 @@ impl Pass<'_> {
             })
             .collect::<Vec<_>>();
         let mut inputs = Vec::with_capacity(args.len());
-        for (i, (_, arg)) in args.iter().enumerate() {
+        for (i, (name, arg)) in args.iter().enumerate() {
             inputs.push(match arg {
                 Arg::Value(value) if !is_chart_expr(value, arg_scope.schema) => {
-                    self.call_input(value, syntax.get(i).and_then(Option::as_ref), arg_scope)
+                    let is_find_mode = matches!(
+                        library::array::Op::named(fname),
+                        Some(library::array::Op::Find | library::array::Op::Offset)
+                    ) && (name
+                        .as_deref()
+                        .is_some_and(|n| n.eq_ignore_ascii_case("find_mode"))
+                        || (name.is_none() && i == 2));
+                    let arg_syntax = if is_find_mode {
+                        None
+                    } else {
+                        syntax.get(i).and_then(Option::as_ref)
+                    };
+                    self.call_input(value, arg_syntax, arg_scope)
                 }
                 _ => None,
             });
@@ -7670,9 +7682,13 @@ impl Pass<'_> {
                     .and_then(|form| form.signature.args.first())
                     .filter(|first| !first.named_only);
                 match first.map(|first| &first.accept) {
-                    Some(library::Accept::OneOf(values)) => string
-                        .as_ref()
-                        .is_some_and(|string| values.contains(string)),
+                    Some(accept) if accept.is_string_enum() => {
+                        accept.string_enum_values().is_some_and(|values| {
+                            string
+                                .as_deref()
+                                .is_some_and(|string| values.contains(&string))
+                        })
+                    }
                     Some(library::Accept::Value(ty)) => fits(ty),
                     _ => false,
                 }

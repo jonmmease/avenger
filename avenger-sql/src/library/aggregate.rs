@@ -490,7 +490,7 @@ fn masks(name: &str, summary: &str, op: super::bitwise::Op) -> Function {
         .form("(value: INT64) -> INT64", move |call| {
             Ok(aggregate(op.integer(), vec![call.arg(0)]))
         })
-        .form("(value: BYTES[, mode => ONEOF('STRICT', 'PAD')]) -> BYTES",move |call| {
+        .form("(value: BYTES[, mode => CONST 'STRICT' | 'PAD']) -> BYTES",move |call| {
             Ok(aggregate(super::bitwise::bytes::udaf(op),vec![call.arg(0)]))
         })
         .distinct()

@@ -1,5 +1,10 @@
 MODULE avenger.distribution OPTIONS (description = 'The marks of the distributions of numbers, as box plots.');
 
+CREATE PUBLIC TYPE SymbolShape AS
+  'circle' | 'square' | 'cross' | 'diamond'
+  | 'triangle-up' | 'triangle-down' | 'triangle-right' | 'triangle-left'
+  | 'arrow' | 'wedge' | 'triangle' | 'star' | 'wye' | 'pentagon' | 'star-4';
+
 CREATE PUBLIC AGGREGATE FUNCTION mark_boxplot(
   x ANY TYPE OPTIONS (description = 'The category of each row: one box for each value.'),
   y FLOAT64 OPTIONS (description = 'The number of each row.'),
@@ -14,7 +19,7 @@ CREATE PUBLIC AGGREGATE FUNCTION mark_boxplot(
   median_stroke_width FLOAT64 DEFAULT NULL NOT AGGREGATE OPTIONS (description = 'The width of the median, in pixels, which wins over the stylesheet.'),
   whiskers_stroke STRING DEFAULT NULL NOT AGGREGATE OPTIONS (description = 'The stroke of the whiskers, which wins over the stylesheet and `color`.'),
   whiskers_stroke_width FLOAT64 DEFAULT NULL NOT AGGREGATE OPTIONS (description = 'The width of the whiskers, in pixels, which wins over the stylesheet.'),
-  outliers_shape STRING DEFAULT NULL NOT AGGREGATE OPTIONS (description = 'The shape of the symbol of each outlier, as `circle` or `cross`, which wins over the stylesheet.'),
+  outliers_shape SymbolShape DEFAULT NULL NOT AGGREGATE OPTIONS (description = 'The shape of the symbol of each outlier, as `circle` or `cross`, which wins over the stylesheet.'),
   outliers_size FLOAT64 DEFAULT NULL NOT AGGREGATE OPTIONS (description = 'The area of the symbol of each outlier, in square pixels, which wins over the stylesheet.'),
   outliers_fill STRING DEFAULT NULL NOT AGGREGATE OPTIONS (description = 'The fill of the symbol of each outlier, which wins over the stylesheet and `color`.')
 )

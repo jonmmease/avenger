@@ -67,7 +67,7 @@ pub(super) fn function() -> Function {
             };
             args.push(FormArg {
                 param: "mode".into(),
-                accept: Accept::OneOf(vec!["STRICT".into(), "TRUNCATE".into(), "PAD".into()]),
+                accept: Accept::Const(Ty::string_enum(["STRICT", "TRUNCATE", "PAD"])),
                 arity: Arity::Optional,
                 named_only: true,
                 writes: false,

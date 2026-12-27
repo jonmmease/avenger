@@ -539,7 +539,7 @@ fn a_parameter_that_takes_constructors_writes_its_forms() {
     // shorthand by position and its other parameters by name.
     assert_eq!(
         forms(&library, "scale", "pin").unwrap(),
-        "```googlesql\npin => pin(value: ANY, position => 'low' | 'mid' | 'high')\n```"
+        "```googlesql\npin => pin(value: ANY, position => 'high' | 'low' | 'mid')\n```"
     );
     // The elements of an array whose element holds only a choice take the choice's members.
     let tools = forms(&library, "mark_bar", "tools").unwrap();
@@ -875,7 +875,7 @@ fn each_public_prelude_function_has_its_entry_in_the_library() {
     assert_eq!(stack.examples.len(), 1);
     let form = stack.forms[0].signature.render("stack");
     assert!(
-        form.contains("offset: 'zero' | 'normalize' | 'center']"),
+        form.contains("offset: 'center' | 'normalize' | 'zero']"),
         "{form}"
     );
 }

@@ -2200,3 +2200,61 @@ async fn match_as_binding_and_narrowing_on_partial_struct_patterns() {
         tuple_null.warnings
     );
 }
+#[test]
+fn enum_params_accept_typed_enums_and_reject_plain_string() {
+    // mark_boxplot outliers_shape uses SymbolShape.
+    let ok_box = "IMPORT MODULE avenger.distribution.*;
+        FROM UNNEST([STRUCT('a' AS k, 1.0 AS v)])
+        |> AGGREGATE mark_boxplot(k, v, outliers_shape => 'cross') AS chart";
+    let errs = pass::errors(ok_box);
+    assert!(errs.is_empty(), "{errs:?}");
+
+    let bad_box = "IMPORT MODULE avenger.distribution.*;
+        FROM UNNEST([STRUCT('a' AS k, 1.0 AS v)])
+        |> AGGREGATE mark_boxplot(k, v, outliers_shape => 'hexagon') AS chart";
+    let errs = pass::errors(bad_box);
+    assert!(
+        !errs.is_empty(),
+        "expected compile-time error for invalid outliers_shape"
+    );
+
+    // Typed enum variable flows into chart enum option; plain STRING is rejected.
+    let ok_var = "DECLARE side 'top' | 'bottom' DEFAULT 'top';
+        FROM UNNEST([STRUCT(1.0 AS x, 2.0 AS y)])
+        |> AGGREGATE mark_symbol(x => x(x, axis => axis(orient => side)), y => y) AS chart";
+    let errs = pass::errors(ok_var);
+    assert!(errs.is_empty(), "{errs:?}");
+
+    let bad_var = "DECLARE side STRING DEFAULT 'top';
+        FROM UNNEST([STRUCT(1.0 AS x, 2.0 AS y)])
+        |> AGGREGATE mark_symbol(x => x(x, axis => axis(orient => side)), y => y) AS chart";
+    let errs = pass::errors(bad_var);
+    assert!(
+        !errs.is_empty(),
+        "expected plain STRING variable to be rejected for axis orient"
+    );
+
+    let bad_subset = "DECLARE side 'top' | 'center' DEFAULT 'top';
+        FROM UNNEST([STRUCT(1.0 AS x, 2.0 AS y)])
+        |> AGGREGATE mark_symbol(x => x(x, axis => axis(orient => side)), y => y) AS chart";
+    let errs = pass::errors(bad_subset);
+    assert!(
+        !errs.is_empty(),
+        "expected incompatible enum union to be rejected for axis orient"
+    );
+
+    // Typed NULL and untyped NULL on enum chart options, named/reordered ARRAY_FIND, and SymbolShape import.
+    for ok_extra in [
+        "IMPORT MODULE avenger.distribution.*;
+         DECLARE s SymbolShape DEFAULT 'cross';
+         FROM UNNEST([STRUCT('a' AS k, 1.0 AS v)])
+         |> AGGREGATE mark_boxplot(k, v, outliers_shape => s) AS chart",
+        "FROM UNNEST([STRUCT(1.0 AS x, 2.0 AS y)])
+         |> AGGREGATE mark_symbol(x => x(x, axis => axis(orient => CAST(NULL AS 'bottom' | 'left' | 'right' | 'top'))), y => y) AS chart",
+        "FROM one_row |> SELECT ARRAY_FIND(find_mode => +2, array => [2, 1, 2], value => 2) AS i",
+        "FROM one_row |> SELECT ARRAY_FIND(find_mode => 'LAST', value => 1.5, array => [1, 2]) AS i",
+    ] {
+        let errs = pass::errors(ok_extra);
+        assert!(errs.is_empty(), "{ok_extra}: {errs:?}");
+    }
+}

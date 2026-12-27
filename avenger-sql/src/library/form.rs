@@ -11,7 +11,7 @@
 //! argument only by name. A type is a GoogleSQL type, `ARRAY<...>`, `STRUCT<name TYPE, ...>`,
 //! `ANY`, or a type variable that the `where` clause gives a set of types. An argument can also
 //! take `PART(DATE)`, `PART(DATETIME)` or `PART(FIXED)`, a date part of the set; `CONST TYPE`, a
-//! literal of the type; or `ONEOF('a', 'b')`, one of the strings.
+//! literal of the type; or a string-enum union `'a' | 'b'`, one of the strings.
 //!
 //! Resolution follows GoogleSQL's coercion. A literal coerces as its value can, as a string
 //! literal to a `DATE`; `NULL` fits any type; `INT64` widens to `FLOAT64`, `NUMERIC` and
@@ -134,8 +134,39 @@ impl Ty {
         )
     }
 
+    /// The string values of a singleton string literal or pure string-enum union.
+    pub fn string_enum_values(&self) -> Option<Vec<&str>> {
+        match self {
+            Ty::StringLiteral(s) => Some(vec![s.as_str()]),
+            Ty::Union(variants)
+                if !variants.is_empty()
+                    && variants.iter().all(|v| matches!(v, Ty::StringLiteral(_))) =>
+            {
+                Some(
+                    variants
+                        .iter()
+                        .filter_map(|v| match v {
+                            Ty::StringLiteral(s) => Some(s.as_str()),
+                            _ => None,
+                        })
+                        .collect(),
+                )
+            }
+            _ => None,
+        }
+    }
+
+    /// Build a canonical string-enum union (or singleton string literal) from literal values.
+    pub fn string_enum(values: impl IntoIterator<Item = impl Into<String>>) -> Ty {
+        let variants: Vec<Ty> = values
+            .into_iter()
+            .map(|v| Ty::StringLiteral(v.into()))
+            .collect();
+        Ty::union(variants).expect("string enum has valid distinct literals")
+    }
+
     /// Whether this type is a singleton string literal or pure string-literal enum.
-    pub(crate) fn is_narrow_string(&self) -> bool {
+    pub fn is_narrow_string(&self) -> bool {
         matches!(self, Ty::StringLiteral(_)) || self.is_string_enum()
     }
 
@@ -699,10 +730,21 @@ pub enum Accept {
     Value(Ty),
     /// A literal of the type.
     Const(Ty),
-    /// A string literal of the set.
-    OneOf(Vec<String>),
     /// A date part of the set.
     Part(PartSet),
+}
+
+impl Accept {
+    pub fn string_enum_values(&self) -> Option<Vec<&str>> {
+        match self {
+            Self::Value(ty) | Self::Const(ty) => ty.string_enum_values(),
+            _ => None,
+        }
+    }
+
+    pub fn is_string_enum(&self) -> bool {
+        matches!(self, Self::Value(ty) | Self::Const(ty) if ty.is_narrow_string())
+    }
 }
 
 /// How many arguments an argument of a form takes.
@@ -788,10 +830,6 @@ impl Signature {
             Accept::Columns(Some(ty)) => format!("COLUMNS<{}>", ty.substitute(&single)),
             Accept::Value(ty) => ty.substitute(&single).to_string(),
             Accept::Const(ty) => format!("CONST {}", ty.substitute(&single)),
-            Accept::OneOf(values) => {
-                let values: Vec<String> = values.iter().map(|v| format!("'{v}'")).collect();
-                values.join(" | ")
-            }
             Accept::Part(set) => match set {
                 PartSet::Date => "DATE PART".to_string(),
                 PartSet::Datetime => "DATE OR TIME PART".to_string(),
@@ -1212,12 +1250,16 @@ impl Signature {
             match (&self.args[*index].accept, observed) {
                 (Accept::Part(_), Observed::Part(_)) => {}
                 (Accept::Columns(_), Observed::Value(_)) => {}
-                (Accept::OneOf(_), Observed::Value(_)) => {}
                 (
                     Accept::Value(want) | Accept::Const(want) | Accept::Measure(want),
                     Observed::Value(input),
                 ) => {
-                    input.collect(want, &mut by_var).then_some(())?;
+                    if !(want.is_narrow_string()
+                        && input.literal
+                        && matches!(input.ty, Ty::String | Ty::StringLiteral(_)))
+                    {
+                        input.collect(want, &mut by_var).then_some(())?;
+                    }
                 }
                 _ => return None,
             }
@@ -1234,7 +1276,16 @@ impl Signature {
         for (slot, observed) in args {
             if let Observed::Value(input) = observed {
                 let target = self.arg_type(*slot, &resolution)?;
-                let distance = input.cost(&target)?;
+                let distance = match input.cost(&target) {
+                    Some(distance) => distance,
+                    None if target.is_narrow_string()
+                        && input.literal
+                        && matches!(input.ty, Ty::String | Ty::StringLiteral(_)) =>
+                    {
+                        100
+                    }
+                    None => return None,
+                };
                 if distance > 0 {
                     let offset = if input.literal || input.ty == Ty::Null {
                         2
@@ -1258,7 +1309,6 @@ impl Signature {
             Accept::Value(ty) | Accept::Const(ty) | Accept::Measure(ty) => {
                 Some(ty.substitute(&resolution.vars))
             }
-            Accept::OneOf(_) => Some(Ty::String),
             Accept::Columns(_) => Some(Ty::Any),
             Accept::Lambda { .. } | Accept::Part(_) => None,
         }
@@ -1371,7 +1421,7 @@ impl<'a> Parser<'a> {
                 let mut set = Vec::new();
                 if !self.eat("ANY") {
                     loop {
-                        set.push(self.ty()?);
+                        set.push(self.ty_atom()?);
                         if !self.eat("|") {
                             break;
                         }
@@ -1443,19 +1493,6 @@ impl<'a> Parser<'a> {
         } {
             self.position += "COLUMNS".len();
             Accept::Columns(None)
-        } else if self.eat("ONEOF(") {
-            let mut values = Vec::new();
-            loop {
-                self.expect("'")?;
-                let end = self.rest().find('\'').ok_or("an unclosed string")?;
-                values.push(self.rest()[..end].to_string());
-                self.position += end + 1;
-                if !self.eat(",") {
-                    break;
-                }
-            }
-            self.expect(")")?;
-            Accept::OneOf(values)
         } else {
             Accept::Value(self.ty()?)
         };
@@ -1473,6 +1510,43 @@ impl<'a> Parser<'a> {
     }
 
     fn ty(&mut self) -> Result<Ty, String> {
+        let first = self.ty_atom()?;
+        if !self.eat("|") {
+            return Ok(first);
+        }
+        let mut variants = vec![first];
+        loop {
+            variants.push(self.ty_atom()?);
+            if !self.eat("|") {
+                break;
+            }
+        }
+        Ty::union(variants)
+    }
+
+    fn string_literal(&mut self) -> Result<String, String> {
+        let mut out = String::new();
+        let mut chars = self.rest().char_indices();
+        while let Some((idx, ch)) = chars.next() {
+            match ch {
+                '\\' => {
+                    let (_, escaped) = chars.next().ok_or("an unclosed string")?;
+                    out.push(escaped);
+                }
+                '\'' => {
+                    self.position += idx + 1;
+                    return Ok(out);
+                }
+                other => out.push(other),
+            }
+        }
+        Err("an unclosed string".to_string())
+    }
+
+    fn ty_atom(&mut self) -> Result<Ty, String> {
+        if self.eat("'") {
+            return Ok(Ty::StringLiteral(self.string_literal()?));
+        }
         let word = self.word()?;
         let ty = match word.as_str() {
             "INT64" => Ty::Int64,

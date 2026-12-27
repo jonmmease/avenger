@@ -11,7 +11,7 @@ use avenger_sql::{
     data::{
         options_description, Compression, DefinitionKind, FileOption, Format, OptionType,
     },
-    library::{entry, Accept, Arity, Family, FormArg, Function, FunctionKind, Need, Over},
+    library::{entry, Arity, Family, FormArg, Function, FunctionKind, Need, Over},
     types::{field_name, googlesql_name},
 };
 use avenger_sql_syntax::{
@@ -3205,7 +3205,8 @@ fn positional_param(function: &Function, position: usize) -> Option<String> {
             .nth(position)?;
         let constructors = (function.param_named(&arg.param))
             .is_some_and(|param| !param.takes.constructors.is_empty());
-        (matches!(arg.accept, Accept::OneOf(_)) || constructors).then(|| arg.param.clone())
+        let is_enum = arg.accept.is_string_enum();
+        (is_enum || constructors).then(|| arg.param.clone())
     })
 }
 
@@ -3353,22 +3354,8 @@ fn push_enum_items(
 
 /// The string-literal values of a string-literal or string-enum union type, in declaration order.
 fn string_enum_values(ty: &Ty) -> Option<Vec<String>> {
-    match ty {
-        Ty::StringLiteral(s) => Some(vec![s.clone()]),
-        Ty::Union(variants) => {
-            let mut out = Vec::new();
-            for variant in variants {
-                let Ty::StringLiteral(s) = variant else {
-                    return None;
-                };
-                if !out.contains(s) {
-                    out.push(s.clone());
-                }
-            }
-            (!out.is_empty()).then_some(out)
-        }
-        _ => None,
-    }
+    ty.string_enum_values()
+        .map(|vs| vs.into_iter().map(str::to_string).collect())
 }
 
 /// The name of the chart's option of a column whose value starts after `before`, the `=` of its

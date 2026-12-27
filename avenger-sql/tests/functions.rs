@@ -315,18 +315,25 @@ fn ours(name: &str, form: &Form) -> Vec<Vec<String>> {
                 _ if matches!(name, "BIT_AND" | "BIT_OR" | "BIT_XOR") && arg.param == "mode" => {
                     "BITWISE_AGG_MODE".into()
                 }
-                Accept::Value(ty) | Accept::Const(ty) => show(ty),
                 Accept::Measure(ty) => format!("MEASURE<{}>", show(ty)),
                 Accept::Columns(None) => "COLUMNS".to_string(),
                 Accept::Columns(Some(ty)) => format!("COLUMNS<{}>", show(ty)),
-                Accept::OneOf(_)
-                    if matches!(name, "ARRAY_FIND" | "ARRAY_OFFSET")
+                Accept::Value(ty) | Accept::Const(ty)
+                    if ty.is_narrow_string()
+                        && matches!(name, "ARRAY_FIND" | "ARRAY_OFFSET")
                         && arg.param == "find_mode" =>
                 {
                     "ARRAY_FIND_MODE".to_string()
                 }
-                Accept::OneOf(_) if name == "ARRAY_SORT" => arg.param.to_ascii_uppercase(),
-                Accept::OneOf(_) => "STRING".to_string(),
+                Accept::Value(ty) | Accept::Const(ty)
+                    if ty.is_narrow_string() && name == "ARRAY_SORT" =>
+                {
+                    arg.param.to_ascii_uppercase()
+                }
+                Accept::Value(ty) | Accept::Const(ty) if ty.is_narrow_string() => {
+                    "STRING".to_string()
+                }
+                Accept::Value(ty) | Accept::Const(ty) => show(ty),
                 Accept::Lambda { .. } => return vec![], // Compared with the full result signature below.
                 Accept::Part(_) => "DATE_TIME_PART".to_string(),
             };
@@ -610,7 +617,7 @@ fn lambda_forms_match_google_sql() {
                     assert_eq!(arg.arity, Arity::Optional);
                     assert_eq!(
                         arg.accept,
-                        Accept::OneOf(vec!["FIRST".into(), "LAST".into()])
+                        Accept::Const(Ty::string_enum(["FIRST", "LAST"]))
                     );
                     ", [ARRAY_FIND_MODE]"
                 }
@@ -636,7 +643,7 @@ fn lambda_forms_match_google_sql() {
         assert_eq!(mode.param, "mode");
         assert_eq!(
             mode.accept,
-            Accept::OneOf(vec!["STRICT".into(), "TRUNCATE".into(), "PAD".into()])
+            Accept::Const(Ty::string_enum(["STRICT", "TRUNCATE", "PAD"]))
         );
         let mut parts = Vec::new();
         let mut elements = vec![];

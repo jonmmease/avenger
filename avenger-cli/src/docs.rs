@@ -604,8 +604,8 @@ fn filter<'a>(results: Vec<Match<'a>>, options: &Options) -> Vec<Match<'a>> {
                         (form.signature.args.iter()).any(|arg| match &arg.accept {
                             Accept::Value(t) | Accept::Const(t) | Accept::Measure(t) => {
                                 same(&t.to_string(), ty)
+                                    || (t.is_narrow_string() && same("STRING", ty))
                             }
-                            Accept::OneOf(_) => same("STRING", ty),
                             Accept::Columns(Some(t)) => {
                                 same(&t.to_string(), ty) || same("COLUMNS", ty)
                             }
