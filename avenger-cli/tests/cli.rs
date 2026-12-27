@@ -59,7 +59,7 @@ fn check_with_events_lists_stream_sources_and_input_statements() {
     std::fs::write(
         root.join(path),
         "DECLARE n INT64 DEFAULT 0;
-        CREATE STREAM clicks AS (FROM avenger.events |> WHERE type='click');
+        CREATE STREAM clicks AS (FROM avenger.events |> WHERE event.type='click');
         SET n=avenger.previous.n+(FROM STREAM_NEW(clicks) |> AGGREGATE COUNT(*));
         FROM one_row |> SELECT n",
     )

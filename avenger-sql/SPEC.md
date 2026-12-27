@@ -557,7 +557,7 @@ through the panel and close it on exit. Escape returns focus to the trigger.
 An outside press dismisses the panel without activating the chart behind it.
 Edits and button actions take effect immediately and leave the panel open.
 
-`popup_open` and `popup_close` carry the trigger's `mark_id`. Each opening
+`popup_open` and `popup_close` carry the trigger's `event.mark_id`. Each opening
 gets a fresh opaque `popup_session` string, shared by its close and nested
 control interactions. The declaring script or component receives its own
 semantic events, including only the matching occurrence of a repeated
@@ -630,7 +630,7 @@ FROM UNNEST(['Apples', 'Blood oranges', 'Cherries']) AS fruit
 - Both functions omit NULL children. If every supplied child disappears, or `layout_agg` receives no rows, the result is an empty chart. `item(NULL, reserve => TRUE, flex_basis => 64, flex_shrink => 0)` keeps a blank slot with no hit target. A child hidden by `display: none` follows the same rule.
 - A stylesheet can set omitted options. For example, `layout { gap: 8px; align-items: center }` centers every row's children vertically. Use `item(child, classes => ['main'])` with `.main { flex: 1 1 120px }` to style one occurrence. A plot's `plot-area` controls the drawing surface within its outer box. Explicit SQL options override ordinary CSS declarations. An author rule with `!important` overrides SQL.
 - `text_box(value)` draws a formatted scalar label. For example, `text_box(score, format => '%.1f', measure_over => [0, 100], min_width => 36, text_align => 'end')` reserves the widest of the actual value, the formatted candidates and 36 pixels. The candidates must convert to the value's type without loss. An empty string or NULL keeps a line of height. Use `syntax => 'plain_lines'` for explicit line breaks or typst for markup. `text_align` positions the text at the start, center or end of the reserved space.
-- A layout with `interactive => TRUE` needs an `id`. Its entire box takes hits, including padding and internal gaps. Interactive children take priority. Use `interactive => FALSE` on decorative marks. In `layout` supply `keys => ['item_id']` to identify repeated occurrences of `id => 'choice'`. The key columns must be available at the call, grouped in an aggregate query, non-null and unique together within each partition. An event has a `mark_id`, `mark_type` of `layout`, and typed keys such as `keys.choice.item_id`. It has no plotted position, domain or mark instance. An aggregate row or column can be one unkeyed target. To target individual items, put a keyed row or column inside the aggregate.
+- A layout with `interactive => TRUE` needs an `id`. Its entire box takes hits, including padding and internal gaps. Interactive children take priority. Use `interactive => FALSE` on decorative marks. In `layout` supply `keys => ['item_id']` to identify repeated occurrences of `id => 'choice'`. The key columns must be available at the call, grouped in an aggregate query, non-null and unique together within each partition. An event has `event.mark_id`, `event.mark_type` of `layout`, and typed keys such as `keys.choice.item_id`. It has no plotted position, domain or mark instance. An aggregate row or column can be one unkeyed target. To target individual items, put a keyed row or column inside the aggregate.
 
 #### Grid templates and placement
 
@@ -960,7 +960,7 @@ CREATE COMPONENT counter(
 BEGIN
     INSERT INTO on_change
     FROM STREAM_NEW(avenger.events)
-    |> WHERE type = 'click' AND mark_id = 'button'
+    |> WHERE event.type = 'click' AND event.mark_id = 'button'
     |> AGGREGATE COUNT(*) AS delta
     |> WHERE delta > 0
     |> SELECT avenger.previous.n_clicks + delta AS value;
@@ -1002,7 +1002,7 @@ FROM UNNEST([STRUCT('Apples' AS fruit, apples AS n), ('Pears', pears)])
 - `INOUT name SELECTION [DEFAULT NULL]` is a selection target. The call passes a declared selection with `&`, and the body reads it by the parameter's name in a select tool, a `WHERE`, a restyle, and `selected`. The body can also assign a predicate to the target with `SET`. Several instances can write one selection. With `DEFAULT NULL`, omitting `&name` binds a private empty selection local to that instance.
 - `id` names the instance, as a nonempty string literal without whitespace or dots. Ids ignore case, so two ids that differ only in case are an error. A call without an `id` takes one that names the component and its number, such as `counter_1`, and skips the ids that the script writes. The marks and the widgets of the view have ids qualified by the instance, as `apples.button`, and so do its plots, axes, legends, and compositions. Each component or tool ID has one defining call per scope, even across Quarto cells. Several charts can read its outputs. Separate parent instances can each name a child `button`. A call above its definition is an error. So is a facet of charts that show one instance in two panels, as the charts of the rows of an `EXTEND` that calls a component, when the query runs.
 - A component takes no name of a function, and a function no name of a component. The body reads its parameters, its own variables and tables by their names, and the script's temporary tables and functions, so it declares no name of a parameter. It reads none of the script's variables, and none of the pipe `WITH` names of the query that calls it. The variables and the tables that it creates are private to the instance. An error of the body appears at the instance's call, after the name of the component.
-- In `avenger.events`, a body reads `mark_id` as the id of its own mark, as `'button'`, and as `NULL` on a mark outside the instance, so `counter` counts only the clicks on its own button. `keys.button` and `inverted.button` take the local id too. A component reads pointer moves anywhere on the charts. A visible SQL tool reads pointer input across the plots of its own chart, including empty space. Both read keyboard input while their instance has focus, as `OPTIONS (focusable = TRUE)` below describes. The script reads the instance's id in `mark_id`, as `'apples'`, for an event on any mark of the instance. A body takes a `SET` on a schedule and `avenger.previous`.
+- In `avenger.events`, a body reads `event.mark_id` as the id of its own mark, as `'button'`, and as `NULL` on a mark outside the instance, so `counter` counts only the clicks on its own button. `keys.button` and `inverted.button` take the local id too. A component reads pointer moves anywhere on the charts. A visible SQL tool reads pointer input across the plots of its own chart, including empty space. Both read keyboard input while their instance has focus, as `OPTIONS (focusable = TRUE)` below describes. The script reads the instance's id in `event.mark_id`, as `'apples'`, for an event on any mark of the instance. A body takes a `SET` on a schedule and `avenger.previous`.
 - In a stylesheet, the element `component` is the instance of a `CREATE COMPONENT` and `tool` is the instance of a `CREATE TOOL`, whose id is the instance's id: `component#apples mark#button` selects the mark `button` of the component instance `apples`, `tool#mean mark#rule` selects the mark `rule` of the tool instance `mean`, and `#button` selects the mark `button` of every instance.
 - In the script, `exclude => 'mass'` skips every selection writer of the instance `mass`, and `exclude => 'mass.bars'` skips one of them. In the body, `exclude => 'bars'` names the instance's own mark.
 
@@ -1144,7 +1144,7 @@ CREATE TOOL mean_rule(
 BEGIN
     INSERT INTO on_click
     FROM STREAM_NEW(avenger.events)
-    |> WHERE type = 'click' AND mark_id = 'rule'
+    |> WHERE event.type = 'click' AND event.mark_id = 'rule'
     |> AGGREGATE COUNT(*) AS delta
     |> WHERE delta > 0
     |> SELECT avenger.previous.n_clicks + delta AS value;
@@ -1249,7 +1249,7 @@ OPTIONS (orient = 'bottom')
 BEGIN
     INSERT INTO on_change
     FROM STREAM_NEW(avenger.events)
-    |> WHERE type IN ('mouse_down', 'cursor_moved') AND inverted.track.x IS NOT NULL
+    |> WHERE event.type IN ('mouse_down', 'cursor_moved') AND inverted.track.x IS NOT NULL
     |> ORDER BY seq DESC
     |> LIMIT 1
     |> SELECT ROUND(inverted.track.x / 50) * 50 AS value;
@@ -1302,8 +1302,8 @@ Use `OPTIONS (focusable = TRUE, activation_keys = ['Space', 'Enter'])` to style 
 `OPTIONS (focusable = TRUE)` gives each instance a keyboard stop. Tab visits components, tools and native widgets in composition order. A focusable parent precedes its children. Shift+Tab visits the same stops in reverse. A shared widget appears once at its first declaration. CSS placement and reflow leave that order unchanged. Hidden, disabled, fully clipped and zero-size controls have no stop.
 
 - A press focuses the deepest eligible owner of the target, including marks and labels in private parts. On empty plot space or a host mark, a single eligible tool takes focus. With zero or several eligible tools the nearest focusable containing component takes focus, or focus clears. A press outside a control clears focus. Escape cancels the current gesture and retains focus.
-- Only the focused body receives keyboard rows. It receives its own `focus` and `blur` transitions with `mark_id = '.'`. A focus row from Tab retains `key = 'Tab'`. On a handoff the outgoing body receives blur before the incoming body receives focus. A held key cannot transfer its repeat or release to the next control.
-- A body sees `focused = '.'` for itself. On ordinary rows it sees an immediate part or widget by its local ID and a deeper descendant by the immediate part ID. Other owners, including another panel of the same call, appear as `NULL`. The script sees the public instance ID even when focus moves between private parts. Both transitions remain observable.
+- Only the focused body receives keyboard rows. It receives its own `focus` and `blur` transitions with `event.mark_id = '.'`. A focus row from Tab retains `event.key = 'Tab'`. On a handoff the outgoing body receives blur before the incoming body receives focus. A held key cannot transfer its repeat or release to the next control.
+- A body sees `event.focused = '.'` for itself. On ordinary rows it sees an immediate part or widget by its local ID and a deeper descendant by the immediate part ID. Other owners, including another panel of the same call, appear as `NULL`. The script sees the public instance ID even when focus moves between private parts. Both transitions remain observable.
 - A key row carries the domains of the visible plots inside its owner, including private parts. For example, the parent can read the x domain of its low knob’s points with ``domain.`lo.points`.x``. Pointer position and inversion still refer to the pointer target.
 - The body of an instance without the option reads no key row and no `focus` or `blur` row, and a test of `type` against one of their types is an error, with a help that adds the option.
 - An instance is one stop of the Tab key, also when its view holds several plots.
@@ -1325,7 +1325,7 @@ OPTIONS (focusable = TRUE)
 BEGIN
     INSERT INTO on_change
     FROM STREAM_NEW(avenger.events)
-    |> WHERE (type = 'click' AND mark_id = 'thumb') OR (type = 'key_release' AND key = 'Space')
+    |> WHERE (event.type = 'click' AND event.mark_id = 'thumb') OR (event.type = 'key_release' AND event.key = 'Space')
     |> AGGREGATE COUNT(*) AS delta
     |> WHERE delta > 0
     |> SELECT avenger.previous.v + delta AS value;
@@ -1352,9 +1352,9 @@ FROM one_row
 - A part's head, which checks its call and binds its targets and its `NOT AGGREGATE` arguments, and its body run after the body of its instance and before its view, as an instance of the script runs before the statement that calls it. Its targets name the variables of its instance, as `&lo` names the target `lo` of `span`, and its arguments read the parameters of its instance. A part's own variables are those of its instance's id, its own id, and their names, as `r.hi.v`.
 - A variable keeps one writer through the parts: two parts that write one target of their instance, and a part that writes a variable that a `SET` or a widget of a component above it also writes, are errors at the call of the instance.
 - A part's id is its own `id`, or `{component}_{n}` counted among the calls of the view. In the chart, its marks have its id after its instance's, as `r.lo.thumb` for an instance `r` of `span`.
-- Each body reads the `mark_id` of its own marks by their ids and of each part as the part's id, so a click on `r.lo.thumb` is on `thumb` in the body of `knob`, on `lo` in the body of `span`, and on `r` in the script. A part's id that the id of a mark of the view also takes is an error.
+- Each body reads the `event.mark_id` of its own marks by their ids and of each part as the part's id, so a click on `r.lo.thumb` is on `thumb` in the body of `knob`, on `lo` in the body of `span`, and on `r` in the script. A part's id that the id of a mark of the view also takes is an error.
 - `exclude => 'r'` in the script skips the clauses of every selection writer of `r` and of its parts, and the body of `span` skips those of one part by the part's id, as `exclude => 'lo'`.
-- When focus moves from `lo` to `hi`, the script sees `blur` and `focus` with `mark_id = 'r'` and `focused = 'r'`. In `lo`, the blur has `mark_id = '.'` and `focused IS NULL`. In `hi`, both fields of the focus row are `'.'`.
+- When focus moves from `lo` to `hi`, the script sees `blur` and `focus` with `event.mark_id = 'r'` and `event.focused = 'r'`. In `lo`, the blur has `event.mark_id = '.'` and `event.focused IS NULL`. In `hi`, both fields of the focus row are `'.'`.
 - A part's `component` or `tool` stands under its instance's, so `component#r component#lo mark#thumb` selects the `thumb` of one part and `component#r mark#thumb` selects the `thumb` of each. Each focusable part styles its own outline.
 - A component that calls itself, directly or through other components, is an error at the call that closes the cycle. A control part in `controls => [...]` of a view that draws as a control itself is an error, since a control holds no controls.
 - The view of a module's component calls the components of its module, its private ones too, and those that the module's imports bind, so the public components of a module can share private parts.
@@ -1785,7 +1785,7 @@ DECLARE picked STRING;
 
 CREATE STREAM taps AS (
   FROM avenger.events
-  |> WHERE type = 'click' AND mark_id = 'bars'
+  |> WHERE event.type = 'click' AND event.mark_id = 'bars'
   |> SELECT keys.bars.species AS choice
 );
 SET picked = STREAM_REDUCE(taps, avenger.previous.picked, (s, e) -> e.choice);
@@ -1795,11 +1795,23 @@ FROM penguins
 |> AGGREGATE mark_bar(x => species, y => COUNT(*), id => 'bars', keys => ['species']) AS chart
 ```
 
-- A row has `seq`, the place of its event from 1, `ts`, its time, and `type`: `mouse_down`, `mouse_up`, `mouse_cancel`, `cursor_moved`, `cursor_left`, `mouse_wheel`, `key_press`, `key_release`, `click`, `double_click`, `focus`, `blur`, `reload`, or `viewport`. It has the `button` of a press, a release, or a click, the `key` of a key event, the modifier keys `shift`, `alt`, `ctrl`, and `meta`, and whether a tool of the chart `consumed` the input. `px` and `py` are the position of the pointer in the pixels of its chart, `mark_id` is the `id` of the mark under the pointer, `mark_type` the mark function that drew it, as `mark_symbol`, and `mark_role` the roles from the root of the chart down to the mark, joined by dots, as `boxplot.outliers`, or `NULL` when no node on the path has a role. `instance` is the index of the instance there. The name in `focused` identifies the owner before the event, or after the move on a `focus` or `blur` row, subject to the reader's scope. On these transition rows `mark_id` names the owner gaining or losing focus.
-- After `py`, `wheel_x` and `wheel_y` are the horizontal and vertical amounts of a `mouse_wheel` row in notches, as `FLOAT64`. One line or 100 logical pixels is one notch. Positive amounts move content right and down respectively. Both values are present, including zero for a stationary axis. Other rows have `NULL` in both columns. A pinch on a page gives vertical travel of one notch for each factor of 1.2 by which the fingers spread. The amounts have no navigation limit.
-- Consecutive wheel rows of one chart with the same `shift`, `alt`, `ctrl` and `meta` combine until the host takes the rows. The row holds the sum on each axis, even when it is zero, and `consumed` is true if any input was consumed. All other input fields come from the latest row. An intervening move or any other row starts a new run. The log gives each combined row one `seq`. A native window takes rows once per frame. A browser can take rows after each input, so row counts can differ for the same travel.
-- A mark with an `id` has a field of its name in four struct columns. `keys.bars` holds the `keys` of the mark `bars`, with the names and the types of their columns, in the rows of an event on an instance of the mark. `inverted.bars` holds the position of the pointer through the scales of the mark, as `inverted.bars.x`, in the rows of an event in a plot that draws the mark, on an instance or not. `domain.bars` holds the domains of the scales of its positions, as arrays, in the same rows and in key rows while its instance has the keyboard focus, and a navigation changes them from the row after its input. `size.bars` holds `STRUCT<width FLOAT64, height FLOAT64, pixel_ratio FLOAT64, plot_area STRUCT<width FLOAT64, height FLOAT64>>` on `type = 'viewport'` rows, scoped through the same component and panel boundary (`mark_id` is qualified outside a component instance and local inside it). A `layout` or `layout_agg` with an `id` (interactive or not) also exposes `size.<id>`, with `width` and `height` reporting its inner content box (excluding padding and border) and `plot_area` as `NULL`. For coordinate plots (`cartesian`, `canvas`, `polar`, `geo`), `width` and `height` report the outer chart box (including axes, legends, and titles), `plot_area` reports the inner drawable coordinate rectangle (excluding axes, legends, titles, canvas gutters, insets, and active clip bounds), and `domain.<id>` is populated from the same evaluation snapshot so pan, zoom, and resize updates stay atomic. `pixel_ratio` reports physical screen pixels per logical CSS pixel (`pixels_per_point` in native windows, `window.device_pixel_ratio()` in browsers, and `1.0` in headless runs unless configured otherwise). A facet with an `id` has a field in the struct column `facet`, as `facet.panels.island`, which holds the key of the panel of the event.
-- Viewport subscriptions are derived statically: capture tracks only the qualified IDs named in `size.<id>`, or all `id`-bearing layouts and plot layers when a query mentions `'viewport'` without naming `size.<id>`. Scripts that reference neither leave viewport capture and settling disabled. Subscribed elements emit on initial mount, when any reported width or height (outer box or `plot_area`) changes by at least `0.5` logical pixels, when `pixel_ratio` changes, or when a plot layer's domains change. Queued `viewport` rows coalesce per `(panel, mark_id)` so at most one latest row per element is delivered per settle pass. Hosts run up to `max_settle_passes = 2` follow-up layout/query passes before presenting a frame or exporting static output; if `viewport` rows remain queued at the cap, the host presents the current frame, drops the pending rows, and emits a warning naming the oscillating IDs. To avoid oscillation, components reading `size.<id>` should take their outer size from their parent rather than from children derived from `size.<id>`.
+- A row has `seq`, the place of its event from 1, `ts`, its time, `consumed` (whether a tool of the chart consumed the input), `popup_session` (when associated with a popup session), and `event`, a closed tagged union of type `avenger.events.Event`. Import `avenger.events.*` with `IMPORT MODULE avenger.events.*;` when naming event types such as `Event`, `PointerButtonEvent`, `PointerMoveEvent`, `PointerEndEvent`, `WheelEvent`, `KeyEvent`, `FocusEvent`, `ActionEvent`, `PopupEvent`, `ViewportEvent`, `ReloadEvent`, `MouseButton`, or `Modifiers`. Discriminant checks such as `event.type = 'click'` and struct patterns such as `{ type: 'click', ... }` narrow `event` without any import.
+- Variants of `event avenger.events.Event`:
+  - `PointerButtonEvent`: `type 'mouse_down' | 'mouse_up' | 'click' | 'double_click'`, `button MouseButton` (`'left' | 'middle' | 'right' | 'back' | 'forward' | 'other'`), `px`, `py`, `modifiers Modifiers` (`STRUCT<shift BOOL, alt BOOL, ctrl BOOL, meta BOOL>`), `mark_id`, `mark_type`, `mark_role`, `instance`.
+  - `PointerMoveEvent`: `type 'cursor_moved'`, `px`, `py`, `modifiers`, `mark_id`, `mark_type`, `mark_role`, `instance`.
+  - `PointerEndEvent`: `type 'cursor_left' | 'mouse_cancel'`.
+  - `WheelEvent`: `type 'mouse_wheel'`, `wheel_x`, `wheel_y`, `px`, `py`, `modifiers`, `mark_id`, `mark_type`, `mark_role`, `instance`.
+  - `KeyEvent`: `type 'key_press' | 'key_release'`, `key`, `modifiers`, `focused`.
+  - `FocusEvent`: `type 'focus' | 'blur'`, `mark_id`, `focused`, `key`.
+  - `ActionEvent`: `type 'activate' | 'input' | 'submit'`, `mark_id`.
+  - `PopupEvent`: `type 'popup_open' | 'popup_close'`, `mark_id`, `session`.
+  - `ViewportEvent`: `type 'viewport'`, `mark_id`.
+  - `ReloadEvent`: `type 'reload'`.
+- `event.px` and `event.py` are the position of the pointer in the pixels of its chart, `event.mark_id` is the `id` of the mark under the pointer, `event.mark_type` the mark function that drew it, as `mark_symbol`, and `event.mark_role` the roles from the root of the chart down to the mark, joined by dots, as `boxplot.outliers`, or `NULL` when no node on the path has a role. `event.instance` is the index of the instance there. The name in `event.focused` identifies the owner before the event, or after the move on a `focus` or `blur` row, subject to the reader's scope. On these transition rows `event.mark_id` names the owner gaining or losing focus.
+- On `mouse_wheel` rows, `event.wheel_x` and `event.wheel_y` are the horizontal and vertical amounts in notches, as `FLOAT64`. One line or 100 logical pixels is one notch. Positive amounts move content right and down respectively. Both values are present, including zero for a stationary axis. A pinch on a page gives vertical travel of one notch for each factor of 1.2 by which the fingers spread. The amounts have no navigation limit.
+- Consecutive wheel rows of one chart with the same `modifiers` (`shift`, `alt`, `ctrl` and `meta`) combine until the host takes the rows. The row holds the sum on each axis, even when it is zero, and `consumed` is true if any input was consumed. All other input fields come from the latest row. An intervening move or any other row starts a new run. The log gives each combined row one `seq`. A native window takes rows once per frame. A browser can take rows after each input, so row counts can differ for the same travel.
+- A mark with an `id` has a field of its name in four struct columns. `keys.bars` holds the `keys` of the mark `bars`, with the names and the types of their columns, in the rows of an event on an instance of the mark. `inverted.bars` holds the position of the pointer through the scales of the mark, as `inverted.bars.x`, in the rows of an event in a plot that draws the mark, on an instance or not. `domain.bars` holds the domains of the scales of its positions, as arrays, in the same rows and in key rows while its instance has the keyboard focus, and a navigation changes them from the row after its input. `size.bars` holds `STRUCT<width FLOAT64, height FLOAT64, pixel_ratio FLOAT64, plot_area STRUCT<width FLOAT64, height FLOAT64>>` on `event.type = 'viewport'` rows, scoped through the same component and panel boundary (`event.mark_id` is qualified outside a component instance and local inside it). A `layout` or `layout_agg` with an `id` (interactive or not) also exposes `size.<id>`, with `width` and `height` reporting its inner content box (excluding padding and border) and `plot_area` as `NULL`. For coordinate plots (`cartesian`, `canvas`, `polar`, `geo`), `width` and `height` report the outer chart box (including axes, legends, and titles), `plot_area` reports the inner drawable coordinate rectangle (excluding axes, legends, titles, canvas gutters, insets, and active clip bounds), and `domain.<id>` is populated from the same evaluation snapshot so pan, zoom, and resize updates stay atomic. `pixel_ratio` reports physical screen pixels per logical CSS pixel (`pixels_per_point` in native windows, `window.device_pixel_ratio()` in browsers, and `1.0` in headless runs unless configured otherwise). A facet with an `id` has a field in the struct column `facet`, as `facet.panels.island`, which holds the key of the panel of the event.
+- Viewport subscriptions are derived statically: capture tracks only the qualified IDs named in `size.<id>`, or all `id`-bearing layouts and plot layers when a query mentions `'viewport'` or `ViewportEvent` without naming `size.<id>`. Scripts that reference neither leave viewport capture and settling disabled. Subscribed elements emit on initial mount, when any reported width or height (outer box or `plot_area`) changes by at least `0.5` logical pixels, when `pixel_ratio` changes, or when a plot layer's domains change. Queued `viewport` rows coalesce per `(panel, mark_id)` so at most one latest row per element is delivered per settle pass. Hosts run up to `max_settle_passes = 2` follow-up layout/query passes before presenting a frame or exporting static output; if `viewport` rows remain queued at the cap, the host presents the current frame, drops the pending rows, and emits a warning naming the oscillating IDs. To avoid oscillation, components reading `size.<id>` should take their outer size from their parent rather than from children derived from `size.<id>`.
 - A statement has the fields of the marks and of the facets that it names, which are those of the other statements of the script, above the read or below it. So a read of the events of a mark stands in another statement than the mark.
 - A chart follows the events of its own mark through a name with a declared type, as `picked` above: the read stands above the statement of the mark, which reads the variable. The declaration is the type of a `DECLARE`, or the column list of a temporary table, as `CREATE TABLE picked (species STRING) AS ...`. Without it, the read has an error that names the declaration to add. A statement of a mark that does not read the result of the read needs no declaration.
 ### From input to chart state
@@ -1852,8 +1864,9 @@ offset of 16 rows (`NULL` when fewer than `n` prior rows exist); `NEXT` is not a
 DECLARE span FLOAT64 DEFAULT 0.0;
 CREATE STREAM drags AS (
     FROM avenger.events
-    |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel')
-    |> SELECT type, px AS x, py AS y
+    |> WHERE event.type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel')
+    |> SELECT event.type AS type, IF(event.type IN ('mouse_down', 'cursor_moved', 'mouse_up'), event.px, CAST(NULL AS FLOAT64)) AS x,
+        IF(event.type IN ('mouse_down', 'cursor_moved', 'mouse_up'), event.py, CAST(NULL AS FLOAT64)) AS y
     |> MATCH_RECOGNIZE(
         MEASURES
             CLASSIFIER() AS action,
@@ -1887,10 +1900,10 @@ independently. Combine sources with `STREAM_MERGE` before reading them in one st
 ```sql
 DECLARE total INT64 DEFAULT 0;
 CREATE STREAM steps AS (
-    FROM avenger.events |> WHERE type = 'click' |> SELECT 1 AS delta
+    FROM avenger.events |> WHERE event.type = 'click' |> SELECT 1 AS delta
 );
 CREATE STREAM resets AS (
-    FROM avenger.events |> WHERE type = 'key_press' AND key = 'Escape'
+    FROM avenger.events |> WHERE event.type = 'key_press' AND event.key = 'Escape'
     |> SELECT TRUE AS reset_total
 );
 CREATE STREAM actions AS (FROM STREAM_MERGE(steps, resets));
@@ -1912,7 +1925,7 @@ See the [events report](../examples/quarto-events/reports/events.av.qmd) for dra
 and a game that discards old pipes.
 
 A grouped component sees pointer movement across panels. Start a gesture on a local mark
-using `mark_id`, or test a local inverted position for a plot background. The instance
+using `event.mark_id`, or test a local inverted position for a plot background. The instance
 can then observe the release outside its panel. Keyboard rows follow focus. Scheduled
 writes inside a component stay private to their instance.
 
@@ -1924,7 +1937,7 @@ values, table rows, selections and timer deadlines. Each named stream continues 
 new streams start with empty queues and fresh pattern matchers. Unread events,
 partial matches, `PREV` history and producer failures end with the old graph.
 
-The first input to the rebuilt graph is one `type = 'reload'` row in `avenger.events`.
+The first input to the rebuilt graph is one `event.type = 'reload'` row in `avenger.events`.
 Every component instance can see it. It has no pointer target or key. An unfiltered
 `COUNT(*)` over `NEW_EVENTS(avenger.events)` includes this row. Input-driven statements can
 respond before the first redraw. Frame and timer statements wait for their next tick.
@@ -1961,7 +1974,7 @@ DECLARE clicks INT64 DEFAULT 0;
 DECLARE delta INT64 DEFAULT 0;
 SET clicks = avenger.previous.clicks + (
     FROM STREAM_NEW(avenger.events)
-    |> WHERE type = 'click'
+    |> WHERE event.type = 'click'
     |> AGGREGATE COUNT(*)
 );
 SET delta = clicks - avenger.previous.clicks;
@@ -2011,8 +2024,8 @@ CREATE TABLE balls (x FLOAT64, y FLOAT64) OPTIONS (every = 'frame') AS (
   |> WHERE y < 400
   |> UNION ALL (
        FROM STREAM_NEW(avenger.events)
-       |> WHERE type = 'click'
-       |> SELECT px AS x, py AS y
+       |> WHERE event.type = 'click'
+       |> SELECT event.px AS x, event.py AS y
      )
 );
 

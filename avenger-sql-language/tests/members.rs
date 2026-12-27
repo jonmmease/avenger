@@ -533,7 +533,7 @@ OPTIONS (description = 'Counts the clicks of a button')
 BEGIN
     INSERT INTO clicks
     FROM STREAM_NEW(avenger.events)
-    |> WHERE type = 'click' AND mark_id = 'button'
+    |> WHERE event.type = 'click' AND event.mark_id = 'button'
     |> SELECT 1 AS delta;
     FROM one_row
     |> AGGREGATE mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), fill => value(color), id => 'button') AS chart;

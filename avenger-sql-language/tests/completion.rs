@@ -1086,7 +1086,7 @@ fn a_dot_after_a_struct_column_of_the_events_completes_the_marks_of_the_script()
     // The same after a struct column of the events since the last tick of a statement.
     let (completions, _) = complete(&format!(
         "{EVENT_MARKS}CREATE TABLE picked (species STRING) OPTIONS (every = 'frame') AS (
-  FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' |> SELECT keys.$0
+  FROM STREAM_NEW(avenger.events) |> WHERE event.type = 'click' |> SELECT keys.$0
 )"
     ));
     assert_eq!(labels(&completions, CompletionKind::Field), ["dots"]);

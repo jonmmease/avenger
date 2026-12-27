@@ -296,7 +296,7 @@ FROM pts
 DECLARE x0 TIMESTAMP;
 SET x0 = (
     FROM STREAM_NEW(avenger.events)
-    |> WHERE type = 'viewport'
+    |> WHERE event.type = 'viewport'
     |> SELECT domain.raster.x[SAFE_OFFSET(0)]
     |> LIMIT 1
 );

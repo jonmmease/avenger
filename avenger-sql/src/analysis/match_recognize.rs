@@ -1698,8 +1698,9 @@ impl Pass<'_> {
             }
         };
         let aggregates = find_aggregate_exprs(&measure_exprs);
+        let (aliased_aggregates, agg_aliases) = rows::alias_exprs(&aggregates, "__mr_agg_");
         let plan = LogicalPlanBuilder::from(plan)
-            .aggregate(groups.clone(), aggregates.clone())
+            .aggregate(groups.clone(), aliased_aggregates)
             .and_then(|b| b.build());
         let plan: LogicalPlan = match plan {
             Ok(plan) => plan,
@@ -1731,7 +1732,7 @@ impl Pass<'_> {
             .map(|(e, (_, at))| (e, *at))
             .zip(matched.output_names.iter().skip(partitions))
         {
-            let rebased = rows::rebase(expr, &aggregates)
+            let rebased = rows::rebase_aliased(expr, &agg_aliases)
                 .and_then(|expr| super::query::regroup(expr, &grouped));
             let rebased = match rebased {
                 Ok(expr) => expr,

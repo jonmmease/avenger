@@ -14,11 +14,11 @@ OPTIONS (focusable = TRUE, activation_keys = ['ArrowUp', 'ArrowRight', 'ArrowDow
 BEGIN
     CREATE STREAM actions AS (
         FROM avenger.events
-        |> WHERE (type = 'click' AND mark_id IN ('up', 'down'))
-          OR (type = 'key_press' AND key IN ('ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp'))
+        |> WHERE (event.type = 'click' AND event.mark_id IN ('up', 'down'))
+          OR (event.type = 'key_press' AND event.key IN ('ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp'))
         |> SELECT CASE
-            WHEN type = 'click' THEN IF(mark_id = 'up', 1, -1)
-            WHEN key IN ('ArrowRight', 'ArrowUp') THEN 1
+            WHEN event.type = 'click' THEN IF(event.mark_id = 'up', 1, -1)
+            WHEN event.type = 'key_press' AND event.key IN ('ArrowRight', 'ArrowUp') THEN 1
             ELSE -1
         END AS delta
     );

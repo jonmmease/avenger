@@ -1394,7 +1394,7 @@ fn the_first_click_reaches_a_selection_operand_after_the_initial_draw() {
     let target = dir.path().join("clicks.av.sql");
     let script = dir.path().join("steps.txt");
     fs::write(&target,"DECLARE picked SELECTION;
-        DECLARE clicks INT64 DEFAULT 0; SET clicks = avenger.previous.clicks + (FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' |> AGGREGATE COUNT(*)); SET picked = x <= clicks;
+        DECLARE clicks INT64 DEFAULT 0; SET clicks = avenger.previous.clicks + (FROM STREAM_NEW(avenger.events) |> WHERE event.type = 'click' |> AGGREGATE COUNT(*)); SET picked = x <= clicks;
         FROM UNNEST([1,2,3]) AS x
         |> AGGREGATE mark_symbol(x => x, y => x, opacity => IF(picked, value(1.0), value(0.2))) AS chart").unwrap();
     fs::write(
@@ -1945,8 +1945,8 @@ BEGIN
   DECLARE seen STRING DEFAULT 'none';
   CREATE STREAM moves AS (
     FROM avenger.events
-    |> WHERE type IN ('cursor_moved', 'cursor_left')
-    |> SELECT type, mark_id
+    |> WHERE event.type IN ('cursor_moved', 'cursor_left')
+    |> SELECT event.type AS type, IF(event.type = 'cursor_moved', event.mark_id, CAST(NULL AS STRING)) AS mark_id
   );
   SET hovered = IFNULL((
     FROM STREAM_NEW(moves)
@@ -1957,8 +1957,8 @@ BEGIN
 
   CREATE STREAM presses AS (
     FROM avenger.events
-    |> WHERE type = 'key_press'
-    |> SELECT mark_id, inverted.thumb.x AS value_at_press
+    |> WHERE event.type = 'key_press'
+    |> SELECT event.focused AS mark_id, inverted.thumb.x AS value_at_press
   );
   SET seen = IFNULL((
     FROM STREAM_NEW(presses)
@@ -2013,7 +2013,7 @@ fn crossing_panels_records_both_hits_and_the_gap() {
 fn pager_and_playback_respond_to_real_keys() {
     let pager = "DECLARE page INT64 DEFAULT 0;
         SET page = avenger.previous.page + (FROM STREAM_NEW(avenger.events)
-          |> WHERE type='key_press' AND key='ArrowRight' |> AGGREGATE COUNT(*));
+          |> WHERE event.type='key_press' AND event.key='ArrowRight' |> AGGREGATE COUNT(*));
         FROM UNNEST([1,2]) AS n |> AGGREGATE mark_symbol(x=>n,y=>page) AS chart";
     let trace = replay(
         pager,
@@ -2062,15 +2062,15 @@ fn pointer_crossings_and_keys_have_the_same_scope_in_siblings_and_panels() {
     ] {
         let sql = source.replace("BEGIN", "BEGIN
             DECLARE clicks, hits INT64 DEFAULT 0;
-            SET clicks = avenger.previous.clicks + (FROM STREAM_NEW(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*));
-            SET hits = avenger.previous.hits + (FROM STREAM_NEW(avenger.events) |> WHERE type='click' AND mark_id='thumb' |> AGGREGATE COUNT(*));");
+            SET clicks = avenger.previous.clicks + (FROM STREAM_NEW(avenger.events) |> WHERE event.type='click' |> AGGREGATE COUNT(*));
+            SET hits = avenger.previous.hits + (FROM STREAM_NEW(avenger.events) |> WHERE event.type='click' AND event.mark_id='thumb' |> AGGREGATE COUNT(*));");
         let trace = replay(&sql,&format!("move {a}\nshow variables\nmove {b}\nshow variables\nmove {gap}\nshow variables\nclick {a}\nmove {b}\nkey ArrowRight\nshow variables"));
         assert_eq!(pair(&trace[0], "hovered"), ["thumb", ""]);
         assert_eq!(pair(&trace[1], "hovered"), ["", "thumb"]);
         assert_eq!(pair(&trace[2], "hovered"), ["", ""]);
         assert_eq!(pair(&trace[3], "clicks"), [1, 1]);
         assert_eq!(pair(&trace[3], "hits"), [1, 0]);
-        assert_eq!(pair(&trace[3], "seen"), ["missing missing", "none"]);
+        assert_eq!(pair(&trace[3], "seen"), [". missing", "none"]);
     }
 }
 
@@ -2566,7 +2566,7 @@ fn focus_visits_private_buttons_and_only_one_handles_space() {
           BEGIN
             INSERT INTO on_press
             FROM STREAM_NEW(avenger.events)
-            |> WHERE type = 'key_release' AND key = 'Space' AND focused = '.'
+            |> WHERE event.type = 'key_release' AND event.key = 'Space' AND event.focused = '.'
             |> AGGREGATE COUNT(*) AS value
             |> WHERE value > 0;
             FROM one_row |> SELECT text_box('button') AS chart;
@@ -3003,7 +3003,7 @@ fn listbox_cancels_a_press_when_rows_reorder_before_release() {
 DECLARE reverse_order BOOL DEFAULT FALSE;
 DECLARE order_dir 'ascending' | 'descending' DEFAULT 'ascending';
 DECLARE picked STRING DEFAULT 'none' WITH STREAM;
-SET reverse_order = IF((FROM STREAM_NEW(avenger.events) |> WHERE type = 'mouse_down' |> AGGREGATE COUNT(*)) > 0, NOT avenger.previous.reverse_order, avenger.previous.reverse_order);
+SET reverse_order = IF((FROM STREAM_NEW(avenger.events) |> WHERE event.type = 'mouse_down' |> AGGREGATE COUNT(*)) > 0, NOT avenger.previous.reverse_order, avenger.previous.reverse_order);
 SET order_dir = IF(reverse_order, 'descending', 'ascending');
 FROM UNNEST(['a','b']) AS code
 |> AGGREGATE listbox(picked, &picked, col => code, sort => order_dir, title => '', id=>'sizes') AS chart;",
@@ -3538,9 +3538,9 @@ fn scrolling_a_popup_moves_plot_keys_and_inversions_without_clicking_through() {
     let sql="DECLARE hits INT64 DEFAULT 0;
 DECLARE picked INT64 DEFAULT 0;
 DECLARE last_y FLOAT64 DEFAULT 0.0;
-SET picked = IFNULL((FROM STREAM_NEW(avenger.events) |> WHERE type='click' AND mark_id='front' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT keys.front.i), avenger.previous.picked);
-SET last_y = IFNULL((FROM STREAM_NEW(avenger.events) |> WHERE type='click' AND mark_id='front' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT inverted.front.y), avenger.previous.last_y);
-SET hits = avenger.previous.hits + (FROM STREAM_NEW(avenger.events) |> WHERE type='click' AND mark_id='behind' |> AGGREGATE COUNT(*));
+SET picked = IFNULL((FROM STREAM_NEW(avenger.events) |> WHERE event.type='click' AND event.mark_id='front' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT keys.front.i), avenger.previous.picked);
+SET last_y = IFNULL((FROM STREAM_NEW(avenger.events) |> WHERE event.type='click' AND event.mark_id='front' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT inverted.front.y), avenger.previous.last_y);
+SET hits = avenger.previous.hits + (FROM STREAM_NEW(avenger.events) |> WHERE event.type='click' AND event.mark_id='behind' |> AGGREGATE COUNT(*));
 FROM UNNEST([1,2,3]) AS i
 |> AGGREGATE layout(
   popup(text_box('Inspect'), mark_canvas_rect(x=>0,y=>(i-1)*80,width=>120,height=>80,fill=>value('#147848'), keys=>['i'],id=>'front',coord=>canvas(view_box=>[120,240])),id=>'menu'),
@@ -3726,7 +3726,7 @@ fn checkboxes_cursor_after_upstream_filter_removes_active_item() {
          DECLARE picked ARRAY<STRING> DEFAULT [] WITH STREAM;
          DECLARE narrow BOOL DEFAULT FALSE;
          SET narrow = IF(
-           (FROM STREAM_NEW(avenger.events) |> WHERE type = 'key_press' AND key = 'f' |> AGGREGATE COUNT(*)) > 0,
+           (FROM STREAM_NEW(avenger.events) |> WHERE event.type = 'key_press' AND event.key = 'f' |> AGGREGATE COUNT(*)) > 0,
            TRUE,
            avenger.previous.narrow
          );
@@ -3760,13 +3760,13 @@ fn viewport_zero_flash_mount_and_zero_lag_resize() {
          DECLARE h FLOAT64;
          SET w = IFNULL((
            FROM STREAM_NEW(avenger.events)
-           |> WHERE type = 'viewport' AND size.frame.width IS NOT NULL
+           |> WHERE event.type = 'viewport' AND size.frame.width IS NOT NULL
            |> ORDER BY seq DESC |> LIMIT 1
            |> SELECT size.frame.width
          ), avenger.previous.w);
          SET h = IFNULL((
            FROM STREAM_NEW(avenger.events)
-           |> WHERE type = 'viewport' AND size.frame.height IS NOT NULL
+           |> WHERE event.type = 'viewport' AND size.frame.height IS NOT NULL
            |> ORDER BY seq DESC |> LIMIT 1
            |> SELECT size.frame.height
          ), avenger.previous.h);
@@ -3832,13 +3832,13 @@ fn viewport_plot_area_and_domain_pair_after_navigate() {
          DECLARE dx_low FLOAT64;
          SET pw = IFNULL((
            FROM STREAM_NEW(avenger.events)
-           |> WHERE type = 'viewport' AND size.dots.plot_area.width IS NOT NULL
+           |> WHERE event.type = 'viewport' AND size.dots.plot_area.width IS NOT NULL
            |> ORDER BY seq DESC |> LIMIT 1
            |> SELECT size.dots.plot_area.width
          ), avenger.previous.pw);
          SET dx_low = IFNULL((
            FROM STREAM_NEW(avenger.events)
-           |> WHERE type = 'viewport' AND domain.dots.x IS NOT NULL
+           |> WHERE event.type = 'viewport' AND domain.dots.x IS NOT NULL
            |> ORDER BY seq DESC |> LIMIT 1
            |> SELECT domain.dots.x[1]
          ), avenger.previous.dx_low);
@@ -3889,7 +3889,7 @@ fn viewport_oscillation_warns_after_max_settle_passes() {
         "DECLARE toggle BOOL DEFAULT FALSE;
          SET toggle = IFNULL((
            FROM STREAM_NEW(avenger.events)
-           |> WHERE type = 'viewport' AND size.osc.height IS NOT NULL
+           |> WHERE event.type = 'viewport' AND size.osc.height IS NOT NULL
            |> ORDER BY seq DESC |> LIMIT 1
            |> SELECT size.osc.height < 25.0
          ), avenger.previous.toggle);

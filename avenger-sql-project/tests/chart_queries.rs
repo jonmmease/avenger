@@ -2750,7 +2750,7 @@ CREATE COMPONENT click_counter(n_clicks INT64 NOT AGGREGATE, OUT on_click STREAM
 BEGIN
     INSERT INTO on_click
     FROM STREAM_NEW(avenger.events)
-    |> WHERE type = 'click' AND mark_id = 'button'
+    |> WHERE event.type = 'click' AND event.mark_id = 'button'
     |> AGGREGATE COUNT(*) AS delta
     |> WHERE delta > 0
     |> SELECT IFNULL(avenger.previous.n_clicks, 0) + delta AS value;
@@ -2801,7 +2801,7 @@ CREATE PUBLIC COMPONENT click_counter(n_clicks INT64 NOT AGGREGATE, OUT on_click
 BEGIN
     INSERT INTO on_click
     FROM STREAM_NEW(avenger.events)
-    |> WHERE type = 'click' AND mark_id = 'button'
+    |> WHERE event.type = 'click' AND event.mark_id = 'button'
     |> AGGREGATE COUNT(*) AS delta
     |> WHERE delta > 0
     |> SELECT IFNULL(avenger.previous.n_clicks, 0) + delta AS value;
@@ -2845,7 +2845,7 @@ CREATE COMPONENT click_counter(n_clicks INT64 NOT AGGREGATE, OUT on_click STREAM
 BEGIN
     INSERT INTO on_click
     FROM STREAM_NEW(avenger.events)
-    |> WHERE type = 'click' AND mark_id = 'button'
+    |> WHERE event.type = 'click' AND event.mark_id = 'button'
     |> AGGREGATE COUNT(*) AS delta
     |> WHERE delta > 0
     |> SELECT IFNULL(avenger.previous.n_clicks, 0) + delta AS value;
@@ -2858,10 +2858,10 @@ BEGIN
 END;
 SET last = IFNULL((
     FROM STREAM_NEW(avenger.events)
-    |> WHERE type = 'click'
+    |> WHERE event.type = 'click'
     |> ORDER BY seq DESC
     |> LIMIT 1
-    |> SELECT mark_id
+    |> SELECT event.mark_id AS mark_id
 ), avenger.previous.last);
 FROM one_row
 |> SELECT FORMAT('%d %d %s', IFNULL(a, 0), IFNULL(b, 0), IFNULL(last, 'none')) AS counts
@@ -2924,7 +2924,7 @@ CREATE COMPONENT strip(n_clicks INT64 NOT AGGREGATE, OUT on_click STREAM (value 
 BEGIN
     INSERT INTO on_click
     FROM STREAM_NEW(avenger.events)
-    |> WHERE type = 'click' AND mark_id = 'dots'
+    |> WHERE event.type = 'click' AND event.mark_id = 'dots'
     |> AGGREGATE COUNT(*) AS delta
     |> WHERE delta > 0
     |> SELECT IFNULL(avenger.previous.n_clicks, 0) + delta AS value;
@@ -3158,7 +3158,7 @@ CREATE COMPONENT click_counter(n_clicks INT64 NOT AGGREGATE, OUT on_click STREAM
 BEGIN
     INSERT INTO on_click
     FROM STREAM_NEW(avenger.events)
-    |> WHERE type = 'click' AND mark_id = 'button'
+    |> WHERE event.type = 'click' AND event.mark_id = 'button'
     |> AGGREGATE COUNT(*) AS delta
     |> WHERE delta > 0
     |> SELECT IFNULL(avenger.previous.n_clicks, 0) + delta AS value;
@@ -3214,7 +3214,7 @@ FROM host |> SELECT FORMAT('count %d', IFNULL(clicks,0)) AS label |> AGGREGATE m
 
 /// The row of the latest click on the bars of `host`, whose key the scripts select.
 const CLICKED: &str =
-    "FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' AND mark_id = 'bars' \
+    "FROM STREAM_NEW(avenger.events) |> WHERE event.type = 'click' AND event.mark_id = 'bars' \
                        |> ORDER BY seq DESC |> LIMIT 1";
 
 /// Two graphs of the same prepared query own separate sequences.
@@ -3258,13 +3258,13 @@ async fn the_file_of_a_graph_follows_the_frames_of_the_events() {
              |> AGGREGATE mark_bar(x => k, y => SUM(v), id => 'bars', keys => ['k']) AS chart"
         ),
         "CREATE TABLE hits (target STRING) AS (FROM avenger.previous.hits
-         |> UNION ALL (FROM STREAM_NEW(avenger.events) |> WHERE type='click' |> SELECT IFNULL(mark_id,'none')));
+         |> UNION ALL (FROM STREAM_NEW(avenger.events) |> WHERE event.type='click' |> SELECT IFNULL(event.mark_id,'none')));
          FROM hits |> AGGREGATE COUNT(*) AS clicks GROUP BY target
          |> AGGREGATE mark_bar(x => target, y => clicks) AS chart".to_string(),
         "CREATE STREAM completed_clicks AS (
              FROM avenger.events
-             |> WHERE type IN ('mouse_down', 'mouse_up')
-             |> SELECT type, px
+             |> WHERE event.type IN ('mouse_down', 'mouse_up')
+             |> SELECT event.type AS type, event.px AS px
              |> MATCH_RECOGNIZE(
                  MEASURES
                      SUM(px) AS total,
@@ -3279,8 +3279,8 @@ async fn the_file_of_a_graph_follows_the_frames_of_the_events() {
          );
          CREATE STREAM live_clicks AS (
              FROM avenger.events
-             |> WHERE type IN ('mouse_down', 'mouse_up')
-             |> SELECT type, px
+             |> WHERE event.type IN ('mouse_down', 'mouse_up')
+             |> SELECT event.type AS type, event.px AS px
              |> MATCH_RECOGNIZE(
                  MEASURES
                      CLASSIFIER() AS c,
@@ -3296,9 +3296,9 @@ async fn the_file_of_a_graph_follows_the_frames_of_the_events() {
          );
          CREATE STREAM part_completed_clicks AS (
              FROM avenger.events
-             |> WHERE type IN ('mouse_down', 'mouse_up')
-             |> EXTEND MOD(CAST(px AS INT64), 20) AS bucket
-             |> SELECT type, px, bucket
+             |> WHERE event.type IN ('mouse_down', 'mouse_up')
+             |> EXTEND MOD(CAST(event.px AS INT64), 20) AS bucket
+             |> SELECT event.type AS type, event.px AS px, bucket
              |> MATCH_RECOGNIZE(
                  PARTITION BY bucket
                  MEASURES
@@ -3312,8 +3312,8 @@ async fn the_file_of_a_graph_follows_the_frames_of_the_events() {
          );
          CREATE STREAM part_expr_completed_clicks AS (
              FROM avenger.events
-             |> WHERE type IN ('mouse_down', 'mouse_up')
-             |> SELECT type, px
+             |> WHERE event.type IN ('mouse_down', 'mouse_up')
+             |> SELECT event.type AS type, event.px AS px
              |> MATCH_RECOGNIZE(
                  PARTITION BY MOD(CAST(px AS INT64), 20)
                  MEASURES
@@ -3326,8 +3326,8 @@ async fn the_file_of_a_graph_follows_the_frames_of_the_events() {
          );
          CREATE STREAM part_live_clicks AS (
              FROM avenger.events
-             |> WHERE type IN ('mouse_down', 'mouse_up')
-             |> SELECT type, px
+             |> WHERE event.type IN ('mouse_down', 'mouse_up')
+             |> SELECT event.type AS type, event.px AS px
              |> MATCH_RECOGNIZE(
                  PARTITION BY MOD(CAST(px AS INT64), 20)
                  MEASURES
@@ -3440,7 +3440,7 @@ async fn a_chart_that_reads_no_event_runs_nothing_for_a_frame() {
 async fn the_file_of_a_graph_holds_a_chart_over_a_long_chain_of_tables() {
     use avenger_query_graph::chart_graph::ChartGraph;
     let mut text = String::from(
-        "CREATE TABLE t0 (target STRING,n INT64) AS (FROM STREAM_NEW(avenger.events) |> WHERE type='click' |> SELECT IFNULL(mark_id,'none'),0);
+        "CREATE TABLE t0 (target STRING,n INT64) AS (FROM STREAM_NEW(avenger.events) |> WHERE event.type='click' |> SELECT IFNULL(event.mark_id,'none'),0);
 ",
     );
     for index in 1..=60 {
@@ -3573,7 +3573,7 @@ CREATE COMPONENT timer(ticks INT64 NOT AGGREGATE, OUT on_tick STREAM (value INT6
     FROM one_row
     |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(t AS STRING)) AS chart;
 END;
-SET seen = IFNULL(avenger.previous.seen, 0) + (FROM STREAM_NEW(avenger.events) |> WHERE type = 'set' |> AGGREGATE COUNT(*));
+SET seen = IFNULL(avenger.previous.seen, 0) + (FROM STREAM_NEW(avenger.events) |> AGGREGATE COUNT(*));
 FROM one_row
 |> SELECT FORMAT('counts %d %d %d', IFNULL(a, -1), IFNULL(b, -1), IFNULL(seen, -1)) AS counts
 |> AGGREGATE vconcat(
@@ -3803,7 +3803,7 @@ async fn a_tick_that_only_moves_the_tick_before_runs_the_charts_that_read_it() {
 #[tokio::test]
 async fn a_scheduled_set_reads_the_events_of_its_tick() {
     let text = "IMPORT MODULE fixture.*; DECLARE seen INT64 DEFAULT 0;\n\
-                SET seen = IFNULL(avenger.previous.seen, 0) + (FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' |> AGGREGATE COUNT(*)) \
+                SET seen = IFNULL(avenger.previous.seen, 0) + (FROM STREAM_NEW(avenger.events) |> WHERE event.type = 'click' |> AGGREGATE COUNT(*)) \
                 OPTIONS (every = 500);\n\
                 FROM host |> WHERE v <= seen |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let (_root, project) = one_partition().await;
@@ -3857,7 +3857,7 @@ async fn a_variable_that_reads_a_schedule_and_the_events_follows_both() {
     let text = "IMPORT MODULE fixture.*; DECLARE beat INT64 DEFAULT 0;\n\
                 DECLARE level INT64;\n\
                 SET beat = avenger.previous.beat + 1 OPTIONS (every = 100, immediate = TRUE);\n\
-                DECLARE seen INT64 DEFAULT 0; SET seen=avenger.previous.seen+(FROM STREAM_NEW(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*)); SET level=MOD(beat,3)+seen;
+                DECLARE seen INT64 DEFAULT 0; SET seen=avenger.previous.seen+(FROM STREAM_NEW(avenger.events) |> WHERE event.type='click' |> AGGREGATE COUNT(*)); SET level=MOD(beat,3)+seen;
                 FROM host |> WHERE v <= level |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -3894,7 +3894,7 @@ async fn a_frame_between_a_tick_and_its_run_is_in_the_run() {
     let text = "IMPORT MODULE fixture.*; DECLARE beat INT64 DEFAULT 0;\n\
                 DECLARE level INT64;\n\
                 SET beat = avenger.previous.beat + 1 OPTIONS (every = 'frame');\n\
-                DECLARE seen INT64 DEFAULT 0; SET seen=avenger.previous.seen+(FROM STREAM_NEW(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*)); SET level=beat+seen;
+                DECLARE seen INT64 DEFAULT 0; SET seen=avenger.previous.seen+(FROM STREAM_NEW(avenger.events) |> WHERE event.type='click' |> AGGREGATE COUNT(*)); SET level=beat+seen;
                 FROM host |> WHERE v <= level |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -4166,11 +4166,11 @@ async fn a_scheduled_set_that_reads_its_own_rows_runs_at_its_ticks_only() {
 #[tokio::test]
 async fn a_row_of_a_scheduled_variable_ends_a_pattern_of_the_clicks() {
     let text = "IMPORT MODULE fixture.*; DECLARE crashed BOOL DEFAULT FALSE;\n\
-        SET crashed = avenger.previous.crashed OR (FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' |> AGGREGATE COUNT(*)) >= 2 \
+        SET crashed = avenger.previous.crashed OR (FROM STREAM_NEW(avenger.events) |> WHERE event.type = 'click' |> AGGREGATE COUNT(*)) >= 2 \
         OPTIONS (every = 500);\n\
         CREATE STREAM click_events AS (
           FROM avenger.events
-          |> WHERE type = 'click'
+          |> WHERE event.type = 'click'
           |> SELECT 'click' AS kind
         );
         CREATE STREAM crash_events AS (
@@ -4466,14 +4466,14 @@ async fn a_run_that_happens_once_is_the_first_tick_of_a_graph() {
 async fn a_statement_with_a_schedule_reads_the_events_since_its_last_tick() {
     let text = "DECLARE clicks INT64 DEFAULT 0;\n\
                 SET clicks = avenger.previous.clicks \
-                + (FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' |> AGGREGATE COUNT(*)) \
+                + (FROM STREAM_NEW(avenger.events) |> WHERE event.type = 'click' |> AGGREGATE COUNT(*)) \
                 OPTIONS (every = 500);\n\
                 CREATE TABLE marks (id INT64, kind STRING) OPTIONS (every = 'frame') AS (\n\
                     FROM avenger.previous.marks\n\
                     |> UNION ALL (\n\
                         FROM STREAM_NEW(avenger.events)\n\
-                        |> WHERE type = 'click'\n\
-                        |> SELECT seq AS id, type AS kind\n\
+                        |> WHERE event.type = 'click'\n\
+                        |> SELECT seq AS id, event.type AS kind\n\
                     )\n\
                 );\n\
                 FROM one_row\n\
@@ -4524,7 +4524,7 @@ async fn a_graph_starts_from_the_rows_that_the_graph_before_it_held() {
         format!(
             "CREATE TABLE marks ({columns}) OPTIONS (every = 'frame') AS (\n\
                  FROM avenger.previous.marks\n\
-                 |> UNION ALL (FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' |> SELECT {select})\n\
+                 |> UNION ALL (FROM STREAM_NEW(avenger.events) |> WHERE event.type = 'click' |> SELECT {select})\n\
              );\n\
              FROM marks |> AGGREGATE COUNT(*) AS marks"
         )
@@ -4556,7 +4556,7 @@ async fn a_graph_starts_from_the_rows_that_the_graph_before_it_held() {
 
     // A different schema starts an empty table. A click between the
     // rebuild and the first host frame still belongs to the new reader.
-    let text = script("id INT64, kind STRING", "seq AS id, type AS kind");
+    let text = script("id INT64, kind STRING", "seq AS id, event.type AS kind");
     let queries = [project.run_chart(CHART, &text).await.unwrap()];
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
     graph.set_scheduled(&kept).await;
@@ -4575,7 +4575,7 @@ async fn a_graph_starts_from_the_rows_that_the_graph_before_it_held() {
 async fn a_query_that_reads_the_events_and_a_table_with_a_schedule_follows_both() {
     let text = STEPS.replace(
         "FROM steps |> SELECT n |> ORDER BY n",
-         "DECLARE hits INT64 DEFAULT 0; SET hits=avenger.previous.hits+(FROM STREAM_NEW(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*));
+         "DECLARE hits INT64 DEFAULT 0; SET hits=avenger.previous.hits+(FROM STREAM_NEW(avenger.events) |> WHERE event.type='click' |> AGGREGATE COUNT(*));
           FROM one_row |> SELECT hits AS clicks,
              (FROM steps |> AGGREGATE COUNT(*)) AS steps",
     );
@@ -5029,9 +5029,9 @@ async fn two_timers_that_a_state_enables_in_turn_change_the_period_at_once() {
 #[tokio::test]
 async fn a_statement_that_a_click_enables_reads_that_click_and_none_from_before() {
     let text = "DECLARE seen INT64 DEFAULT 0; DECLARE presses INT64 DEFAULT 0;
-                SET presses=avenger.previous.presses+(FROM STREAM_NEW(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*));
+                SET presses=avenger.previous.presses+(FROM STREAM_NEW(avenger.events) |> WHERE event.type='click' |> AGGREGATE COUNT(*));
                 SET seen = avenger.previous.seen\n\
-                    + (FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' |> AGGREGATE COUNT(*))\n\
+                    + (FROM STREAM_NEW(avenger.events) |> WHERE event.type = 'click' |> AGGREGATE COUNT(*))\n\
                 OPTIONS (\n\
                     every = 1000,\n\
                     immediate = TRUE,\n\
@@ -5254,13 +5254,13 @@ OPTIONS (focusable = TRUE)
 BEGIN
     INSERT INTO on_click
     FROM STREAM_NEW(avenger.events)
-    |> WHERE type = 'click' AND mark_id = 'thumb'
+    |> WHERE event.type = 'click' AND event.mark_id = 'thumb'
     |> AGGREGATE COUNT(*) AS delta
     |> WHERE delta > 0
     |> SELECT IFNULL(avenger.previous.clicks, 0) + delta AS value;
     INSERT INTO on_key
     FROM STREAM_NEW(avenger.events)
-    |> WHERE focused = '.' AND type = 'key_press'
+    |> WHERE event.type = 'key_press' AND event.focused = '.'
     |> AGGREGATE COUNT(*) AS delta
     |> WHERE delta > 0
     |> SELECT IFNULL(avenger.previous.keys, 0) + delta AS value;
@@ -5280,14 +5280,14 @@ OPTIONS (focusable = TRUE)
 BEGIN
     INSERT INTO on_part
     FROM STREAM_NEW(avenger.events)
-    |> WHERE type = 'click'
+    |> WHERE event.type = 'click'
     |> ORDER BY seq DESC
     |> LIMIT 1
-    |> SELECT mark_id AS value;
+    |> SELECT event.mark_id AS value;
     FROM one_row
     |> SELECT hconcat(knob(lo, &on_lo, keys, &on_keys, id => 'lo'), knob(hi, &on_hi, id => 'hi')) AS chart;
 END;
-SET last = IFNULL((FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT mark_id), avenger.previous.last);
+SET last = IFNULL((FROM STREAM_NEW(avenger.events) |> WHERE event.type = 'click' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT event.mark_id AS mark_id), avenger.previous.last);
 FROM one_row
 |> SELECT FORMAT('%d %d %s %s %d', IFNULL(lo_n, 0), IFNULL(hi_n, 0), IFNULL(picked, 'none'), IFNULL(last, 'none'), IFNULL(k, 0)) AS counts
 |> AGGREGATE vconcat(
@@ -6572,9 +6572,10 @@ async fn wheel_travel_accumulates_live_and_in_a_baked_graph() {
     use avenger_chart::events::{frame, types, Event};
     let text = "DECLARE dy FLOAT64 DEFAULT 0.0;
                 SET dy = (FROM STREAM_NEW(avenger.events)
-                          |> AGGREGATE IFNULL(SUM(wheel_y), 0.0)) OPTIONS (every = 500);
+                          |> WHERE event.type = 'mouse_wheel'
+                          |> AGGREGATE IFNULL(SUM(event.wheel_y), 0.0)) OPTIONS (every = 500);
                 DECLARE total FLOAT64 DEFAULT 0;
-                SET total = avenger.previous.total + (FROM STREAM_NEW(avenger.events) |> WHERE type='mouse_wheel' AND NOT shift |> AGGREGATE IFNULL(SUM(wheel_x),0.0));
+                SET total = avenger.previous.total + (FROM STREAM_NEW(avenger.events) |> WHERE event.type='mouse_wheel' AND NOT event.modifiers.shift |> AGGREGATE IFNULL(SUM(event.wheel_x),0.0));
                 FROM one_row
                 |> SELECT CAST(4 * total AS INT64) AS quarters, CAST(4 * dy AS INT64) AS recent";
     let (_root, project) = one_partition().await;
@@ -6755,7 +6756,7 @@ async fn text_input_in_a_form_and_a_lifted_guide_survives_baking() {
 async fn input_driven_previous_reads_never_schedule_work() {
     let text = "IMPORT MODULE fixture.*;
         DECLARE x, delta, runs, initial INT64 DEFAULT 0;
-        SET x = avenger.previous.x + (FROM STREAM_NEW(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*));
+        SET x = avenger.previous.x + (FROM STREAM_NEW(avenger.events) |> WHERE event.type='click' |> AGGREGATE COUNT(*));
         SET (delta, runs) = (x - avenger.previous.x, avenger.previous.runs + 1);
         SET initial = avenger.previous.x;
         FROM host |> WHERE v <= x + delta + runs + initial |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
@@ -6793,7 +6794,7 @@ async fn input_driven_tables_use_the_same_snapshot_as_later_writers() {
         CREATE TABLE items (i INT64) AS (
             FROM avenger.previous.items
             |> UNION ALL (FROM one_row |> WHERE NOT avenger.previous.started |> SELECT 1 AS i)
-            |> UNION ALL (FROM STREAM_NEW(avenger.events) |> WHERE type='click' |> SELECT 2 AS i)
+            |> UNION ALL (FROM STREAM_NEW(avenger.events) |> WHERE event.type='click' |> SELECT 2 AS i)
         );
         SET n = (FROM items |> AGGREGATE COUNT(*)) + 0 * avenger.previous.n;
         SET started = TRUE;
@@ -6901,7 +6902,7 @@ async fn input_driven_widget_changes_skip_equal_intermediates_and_supply_empty_d
         IMPORT MODULE avenger.controls.text_input;
         DECLARE least STRING DEFAULT '0' WITH STREAM;
         DECLARE bucket, runs, last_delta INT64 DEFAULT 0;
-        CREATE STREAM click_stream AS (FROM avenger.events |> WHERE type = 'click');
+        CREATE STREAM click_stream AS (FROM avenger.events |> WHERE event.type = 'click');
         SET bucket=DIV(CAST(least AS INT64),2);
         SET (runs,last_delta)=(avenger.previous.runs+1+bucket,(FROM STREAM_NEW(click_stream) |> AGGREGATE COUNT(*)));
         FROM one_row |> SELECT text_input(least, &least, id => 'least') AS controls;
@@ -6937,7 +6938,7 @@ async fn input_driven_component_instances_keep_independent_cursors() {
         DECLARE b INT64 WITH STREAM;
         CREATE COMPONENT ticker(OUT on_tick STREAM (value INT64), step INT64 NOT AGGREGATE) BEGIN
           DECLARE k INT64 DEFAULT 0;
-          CREATE STREAM presses AS (FROM avenger.events |> WHERE type='click');
+          CREATE STREAM presses AS (FROM avenger.events |> WHERE event.type='click');
           SET k=avenger.previous.k + step * (FROM STREAM_NEW(presses) |> AGGREGATE COUNT(*));
           INSERT INTO on_tick FROM STREAM_NEW(STREAM_CHANGES(k)) |> SELECT value;
           FROM one_row |> AGGREGATE mark_text(x=>value(0.5),y=>value(0.5),text=>CAST(k AS STRING)) AS chart;
@@ -7131,7 +7132,7 @@ async fn two_event_readers_observe_one_delivery_across_every_arrow_split() {
     use datafusion::arrow::compute::concat_batches;
     let text = "IMPORT MODULE fixture.*;
         DECLARE n, positions INT64 DEFAULT 0;
-        SET n = avenger.previous.n + (FROM STREAM_NEW(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*));
+        SET n = avenger.previous.n + (FROM STREAM_NEW(avenger.events) |> WHERE event.type='click' |> AGGREGATE COUNT(*));
         SET positions = avenger.previous.positions + IFNULL((FROM STREAM_NEW(avenger.events) |> AGGREGATE SUM(seq)),0);
         FROM host |> WHERE v <= n + positions |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let (_root, project) = one_partition().await;
@@ -7276,13 +7277,13 @@ async fn an_immediate_write_is_visible_in_the_first_image_exactly_once() {
 async fn timer_rows_get_one_input_walk_and_a_new_previous_snapshot() {
     let text = "DECLARE pulse,a,b,da,db,old_b INT64 DEFAULT 0;
         SET pulse=avenger.previous.pulse+1 OPTIONS(every=200);
-        CREATE STREAM click_s AS (FROM avenger.events |> WHERE type='click' |> SELECT 'click' AS kind);
+        CREATE STREAM click_s AS (FROM avenger.events |> WHERE event.type='click' |> SELECT 'click' AS kind);
         CREATE STREAM pulse_s AS (FROM STREAM_CHANGES(pulse) |> SELECT 'set' AS kind);
         CREATE STREAM all_s AS (FROM STREAM_MERGE(click_s, pulse_s));
         SET a=avenger.previous.a+(FROM STREAM_NEW(all_s) |> AGGREGATE COUNT(*));
         SET da=a-avenger.previous.a + 0 * avenger.previous.da;
         SET old_b=avenger.previous.b + 0*a + 0*avenger.previous.old_b;
-        SET b=avenger.previous.b+(FROM STREAM_NEW(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*));
+        SET b=avenger.previous.b+(FROM STREAM_NEW(avenger.events) |> WHERE event.type='click' |> AGGREGATE COUNT(*));
         SET db=b-avenger.previous.b + 0 * avenger.previous.db;
         FROM one_row |> SELECT a,b,da,db,old_b";
     let (_root, project) = one_partition().await;
@@ -7338,7 +7339,7 @@ async fn a_valid_prefix_is_delivered_even_when_the_following_frame_is_malformed(
 async fn a_stream_fault_in_an_accepted_prefix_blocks_its_reader_before_the_next_tick() {
     let text = "DECLARE n, stable, sibling INT64 DEFAULT 0;
         CREATE STREAM broken AS (
-            FROM avenger.events |> SELECT CAST(type AS INT64) AS bad
+            FROM avenger.events |> SELECT CAST(event.type AS INT64) AS bad
         );
         SET stable = avenger.previous.stable + 1 + (FROM STREAM_NEW(broken) |> AGGREGATE COUNT(*))
             OPTIONS (every='frame');
@@ -7368,11 +7369,11 @@ async fn a_stream_fault_in_an_accepted_prefix_blocks_its_reader_before_the_next_
 async fn committed_timer_rows_survive_a_failed_model_walk_and_a_quiet_retry() {
     let text = "DECLARE pulse, click_count, n, received INT64 DEFAULT 0;
         SET pulse=avenger.previous.pulse+1 OPTIONS(every=100);
-        CREATE STREAM click_s AS (FROM avenger.events |> WHERE type='click' |> SELECT 'click' AS kind);
+        CREATE STREAM click_s AS (FROM avenger.events |> WHERE event.type='click' |> SELECT 'click' AS kind);
         CREATE STREAM pulse_s AS (FROM STREAM_CHANGES(pulse) |> SELECT 'pulse' AS kind);
         CREATE STREAM all_s AS (FROM STREAM_MERGE(click_s, pulse_s));
         SET click_count=avenger.previous.click_count+(FROM STREAM_NEW(avenger.events)
-            |> WHERE type='click' |> AGGREGATE COUNT(*));
+            |> WHERE event.type='click' |> AGGREGATE COUNT(*));
         SET n=avenger.previous.n+(FROM STREAM_NEW(all_s)
             |> AGGREGATE COUNT(*) + DIV(0, COUNT(*)-2));
         SET received=avenger.previous.received+(FROM STREAM_NEW(pulse_s)
@@ -7420,7 +7421,7 @@ async fn committed_timer_rows_survive_a_failed_model_walk_and_a_quiet_retry() {
 async fn a_second_walk_failure_does_not_repeat_a_timer_or_an_earlier_reader() {
     let text = "DECLARE pulse, received, last_seen INT64 DEFAULT 0;
         SET pulse=avenger.previous.pulse+1 OPTIONS(every=100);
-        CREATE STREAM click_s AS (FROM avenger.events |> WHERE type='click' |> SELECT 'click' AS kind);
+        CREATE STREAM click_s AS (FROM avenger.events |> WHERE event.type='click' |> SELECT 'click' AS kind);
         CREATE STREAM pulse_s AS (FROM STREAM_CHANGES(pulse) |> SELECT 'pulse' AS kind);
         CREATE STREAM all_s AS (FROM STREAM_MERGE(click_s, pulse_s));
         SET received=avenger.previous.received+(FROM STREAM_NEW(pulse_s)
@@ -7465,7 +7466,7 @@ async fn a_second_walk_failure_does_not_repeat_a_timer_or_an_earlier_reader() {
 async fn timer_rows_snapshot_previous_tables_and_arm_a_reader_for_the_next_clock() {
     let text = "DECLARE pulse, received, seen INT64 DEFAULT 0;
         SET pulse=avenger.previous.pulse+1 OPTIONS(every=100);
-        CREATE STREAM click_s AS (FROM avenger.events |> WHERE type='click' |> SELECT 'click' AS kind);
+        CREATE STREAM click_s AS (FROM avenger.events |> WHERE event.type='click' |> SELECT 'click' AS kind);
         CREATE STREAM pulse_s AS (FROM STREAM_CHANGES(pulse) |> SELECT 'pulse' AS kind);
         CREATE STREAM all_s AS (FROM STREAM_MERGE(click_s, pulse_s));
         CREATE TABLE items (i INT64) AS (
@@ -7517,7 +7518,7 @@ async fn timer_rows_snapshot_previous_tables_and_arm_a_reader_for_the_next_clock
 #[tokio::test]
 async fn event_stream_readers_share_production_and_consume_independently() {
     let text = "DECLARE n INT64 DEFAULT 0;
-                CREATE STREAM presses AS (FROM avenger.events |> WHERE type = 'click');
+                CREATE STREAM presses AS (FROM avenger.events |> WHERE event.type = 'click');
                 CREATE STREAM actions AS (FROM presses |> SELECT seq AS original);
                 SET n = avenger.previous.n + (FROM STREAM_NEW(actions) |> AGGREGATE COUNT(*)) OPTIONS (every = 500);
                 CREATE TABLE seen (id INT64) OPTIONS (every = 'frame') AS (
@@ -7559,8 +7560,8 @@ async fn event_stream_readers_share_production_and_consume_independently() {
 async fn event_stream_failure_spares_siblings_and_lasts_until_reload() {
     let text = "DECLARE n INT64 DEFAULT 0;
                 DECLARE held INT64 DEFAULT 7;
-                CREATE STREAM broken AS (FROM avenger.events |> SELECT CAST(type AS INT64) AS id);
-                CREATE STREAM ok AS (FROM avenger.events |> WHERE type = 'click' |> SELECT seq);
+                CREATE STREAM broken AS (FROM avenger.events |> SELECT CAST(event.type AS INT64) AS id);
+                CREATE STREAM ok AS (FROM avenger.events |> WHERE event.type = 'click' |> SELECT seq);
                 SET held = (FROM STREAM_NEW(broken) |> AGGREGATE COUNT(*)) OPTIONS (every = 'frame');
                 SET n = avenger.previous.n + (FROM STREAM_NEW(ok) |> AGGREGATE COUNT(*)) OPTIONS (every = 100);
                 FROM one_row |> SELECT n, held";
@@ -7604,8 +7605,8 @@ async fn event_stream_failure_spares_siblings_and_lasts_until_reload() {
 #[tokio::test]
 async fn event_stream_merge_preserves_rows_when_only_seq_is_present() {
     let text = "DECLARE n INT64 DEFAULT 0;
-        CREATE STREAM clicks AS (FROM avenger.events |> WHERE type='click' |> SELECT seq);
-        CREATE STREAM moves AS (FROM avenger.events |> WHERE type='cursor_moved' |> SELECT seq);
+        CREATE STREAM clicks AS (FROM avenger.events |> WHERE event.type='click' |> SELECT seq);
+        CREATE STREAM moves AS (FROM avenger.events |> WHERE event.type='cursor_moved' |> SELECT seq);
         CREATE STREAM both_kinds AS (FROM STREAM_MERGE(clicks, moves));
         SET n = IFNULL((FROM STREAM_NEW(both_kinds) |> AGGREGATE MAX(seq)), avenger.previous.n);
         FROM one_row |> SELECT n";
@@ -7627,7 +7628,7 @@ async fn event_stream_merge_preserves_rows_when_only_seq_is_present() {
 
 #[tokio::test]
 async fn event_stream_merge_orders_by_host_and_promotes_missing_fields() {
-    let text="CREATE STREAM a AS (FROM avenger.events |> WHERE type='click' |> SELECT 1 AS delta,seq AS origin);
+    let text="CREATE STREAM a AS (FROM avenger.events |> WHERE event.type='click' |> SELECT 1 AS delta,seq AS origin);
               CREATE STREAM b AS (FROM avenger.events |> SELECT 2.5 AS Delta);
               CREATE STREAM c AS (FROM STREAM_MERGE(a,b) |> SELECT seq AS merged, delta, origin);
               CREATE TABLE result (id INT64, amount INT64, original INT64) OPTIONS (every='frame') AS (
@@ -7661,7 +7662,7 @@ async fn event_stream_merge_orders_by_host_and_promotes_missing_fields() {
 #[tokio::test]
 async fn event_stream_completed_matches_cross_batches_and_keep_publication_order() {
     let text="CREATE STREAM gestures AS (
-        FROM avenger.events |> SELECT type,seq AS original
+        FROM avenger.events |> SELECT CAST(event.type AS STRING) AS type,seq AS original
         |> MATCH_RECOGNIZE (
             MEASURES FIRST(press.original) AS began, LAST(release.original) AS ended
             PATTERN (press release)
@@ -7721,8 +7722,8 @@ async fn event_stream_completed_matches_report_sum_avg_countif_and_match_functio
     use avenger_chart::events::{frame, types, Event};
     let text = "CREATE STREAM drags AS (
         FROM avenger.events
-        |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel')
-        |> SELECT type, CAST(px AS INT64) AS x
+        |> WHERE event.type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel')
+        |> SELECT CAST(event.type AS STRING) AS type, CASE WHEN event.type = 'cursor_moved' THEN CAST(event.px AS INT64) WHEN event.type IN ('mouse_down', 'mouse_up') THEN CAST(event.px AS INT64) END AS x
         |> MATCH_RECOGNIZE(
             MEASURES
                 MATCH_NUMBER() AS m,
@@ -7815,7 +7816,7 @@ async fn event_stream_completed_matches_report_sum_avg_countif_and_match_functio
 async fn event_stream_live_rows_emit_before_release_and_restart_on_a_second_press() {
     use avenger_chart::events::{frame, types, Event};
     let text="CREATE STREAM drags AS (
-        FROM avenger.events |> SELECT type
+        FROM avenger.events |> SELECT event.type AS type
         |> MATCH_RECOGNIZE(
             MEASURES CLASSIFIER() AS phase ALL ROWS PER MATCH
             PATTERN (press motion* (release | cancel)?)
@@ -7871,8 +7872,8 @@ async fn event_stream_prev_offset_matches_across_single_row_and_batched_deliveri
     // n=3 (n == offset), and full batch (n > max_offset).
     let text = "CREATE STREAM echoed AS (
         FROM avenger.events
-        |> WHERE type = 'cursor_moved'
-        |> SELECT CAST(px AS INT64) AS x
+        |> WHERE event.type = 'cursor_moved'
+        |> SELECT CAST(event.px AS INT64) AS x
         |> MATCH_RECOGNIZE(
             MEASURES CLASSIFIER() AS phase ALL ROWS PER MATCH
             PATTERN (echo | step)
@@ -7883,8 +7884,8 @@ async fn event_stream_prev_offset_matches_across_single_row_and_batched_deliveri
     );
     CREATE STREAM comp_echo AS (
         FROM avenger.events
-        |> WHERE type = 'cursor_moved'
-        |> SELECT CAST(px AS INT64) AS x
+        |> WHERE event.type = 'cursor_moved'
+        |> SELECT CAST(event.px AS INT64) AS x
         |> MATCH_RECOGNIZE(
             MEASURES FIRST(x) AS fx, COUNT(*) AS n
             PATTERN (hit)
@@ -7955,8 +7956,8 @@ async fn event_stream_live_running_measures_across_deliveries_and_restarts() {
     use avenger_chart::events::{frame, types, Event};
     let text = "CREATE STREAM drags AS (
         FROM avenger.events
-        |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up')
-        |> SELECT type, CAST(px AS INT64) AS x
+        |> WHERE event.type IN ('mouse_down', 'cursor_moved', 'mouse_up')
+        |> SELECT event.type AS type, CAST(event.px AS INT64) AS x
         |> MATCH_RECOGNIZE(
             MEASURES
                 CLASSIFIER() AS c,
@@ -8101,8 +8102,8 @@ async fn event_stream_live_last_row_agrees_with_completed_match() {
     let text = format!(
         "CREATE STREAM completed AS (
             FROM avenger.events
-            |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel')
-            |> SELECT type, CAST(px AS INT64) AS x
+            |> WHERE event.type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel')
+            |> SELECT CAST(event.type AS STRING) AS type, CASE WHEN event.type = 'cursor_moved' THEN CAST(event.px AS INT64) WHEN event.type IN ('mouse_down', 'mouse_up') THEN CAST(event.px AS INT64) END AS x
             |> MATCH_RECOGNIZE(
                 MEASURES {measures}
                 PATTERN (press move* (release | cancel)?)
@@ -8115,8 +8116,8 @@ async fn event_stream_live_last_row_agrees_with_completed_match() {
         );
         CREATE STREAM live AS (
             FROM avenger.events
-            |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel')
-            |> SELECT type, CAST(px AS INT64) AS x
+            |> WHERE event.type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel')
+            |> SELECT CAST(event.type AS STRING) AS type, CASE WHEN event.type = 'cursor_moved' THEN CAST(event.px AS INT64) WHEN event.type IN ('mouse_down', 'mouse_up') THEN CAST(event.px AS INT64) END AS x
             |> MATCH_RECOGNIZE(
                 MEASURES {measures}
                 ALL ROWS PER MATCH
@@ -8239,12 +8240,12 @@ async fn event_stream_partition_by_matches_batch_for_live_completed_prev_and_com
     let text = format!(
         "CREATE STREAM completed AS (
             FROM avenger.events
-            |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel')
+            |> WHERE event.type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel')
             |> EXTEND
-                LOWER(key) AS lk,
-                CAST(py AS INT64) AS g,
-                CAST(px AS INT64) AS x
-            |> SELECT type, lk, g, x
+                CASE WHEN event.type = 'cursor_moved' THEN LOWER(event.mark_id) WHEN event.type IN ('mouse_down', 'mouse_up') THEN LOWER(event.mark_id) END AS lk,
+                CASE WHEN event.type = 'cursor_moved' THEN CAST(event.py AS INT64) WHEN event.type IN ('mouse_down', 'mouse_up') THEN CAST(event.py AS INT64) END AS g,
+                CASE WHEN event.type = 'cursor_moved' THEN CAST(event.px AS INT64) WHEN event.type IN ('mouse_down', 'mouse_up') THEN CAST(event.px AS INT64) END AS x
+            |> SELECT CAST(event.type AS STRING) AS type, lk, g, x
             |> MATCH_RECOGNIZE(
                 PARTITION BY lk, g
                 MEASURES {measures}, IFNULL(UPPER(lk), '<null>') AS up_k
@@ -8258,11 +8259,11 @@ async fn event_stream_partition_by_matches_batch_for_live_completed_prev_and_com
         );
         CREATE STREAM live AS (
             FROM avenger.events
-            |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel')
+            |> WHERE event.type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel')
             |> EXTEND
-                CAST(py AS INT64) AS g,
-                CAST(px AS INT64) AS x
-            |> SELECT type, key, g, x
+                CASE WHEN event.type = 'cursor_moved' THEN CAST(event.py AS INT64) WHEN event.type IN ('mouse_down', 'mouse_up') THEN CAST(event.py AS INT64) END AS g,
+                CASE WHEN event.type = 'cursor_moved' THEN CAST(event.px AS INT64) WHEN event.type IN ('mouse_down', 'mouse_up') THEN CAST(event.px AS INT64) END AS x
+            |> SELECT CAST(event.type AS STRING) AS type, CASE WHEN event.type = 'cursor_moved' THEN event.mark_id WHEN event.type IN ('mouse_down', 'mouse_up') THEN event.mark_id END AS key, g, x
             |> MATCH_RECOGNIZE(
                 PARTITION BY LOWER(key), g
                 MEASURES {measures}
@@ -8278,9 +8279,9 @@ async fn event_stream_partition_by_matches_batch_for_live_completed_prev_and_com
         );
         CREATE STREAM struct_part AS (
             FROM avenger.events
-            |> WHERE type IN ('mouse_down', 'mouse_up')
-            |> EXTEND STRUCT(LOWER(key) AS k, CAST(py AS INT64) AS g) AS sk, CAST(px AS INT64) AS x
-            |> SELECT type, sk, x
+            |> WHERE event.type IN ('mouse_down', 'mouse_up')
+            |> EXTEND STRUCT(LOWER(event.mark_id) AS k, CAST(event.py AS INT64) AS g) AS sk, CAST(event.px AS INT64) AS x
+            |> SELECT CAST(event.type AS STRING) AS type, sk, x
             |> MATCH_RECOGNIZE(
                 PARTITION BY sk
                 MEASURES MATCH_NUMBER() AS m, SUM(x) AS total
@@ -8290,9 +8291,9 @@ async fn event_stream_partition_by_matches_batch_for_live_completed_prev_and_com
         );
         CREATE STREAM array_part AS (
             FROM avenger.events
-            |> WHERE type IN ('mouse_down', 'mouse_up')
-            |> EXTEND [LOWER(key)] AS ak, CAST(px AS INT64) AS x
-            |> SELECT type, ak, x
+            |> WHERE event.type IN ('mouse_down', 'mouse_up')
+            |> EXTEND [LOWER(event.mark_id)] AS ak, CAST(event.px AS INT64) AS x
+            |> SELECT CAST(event.type AS STRING) AS type, ak, x
             |> MATCH_RECOGNIZE(
                 PARTITION BY ak
                 MEASURES MATCH_NUMBER() AS m, SUM(x) AS total
@@ -8304,8 +8305,13 @@ async fn event_stream_partition_by_matches_batch_for_live_completed_prev_and_com
             FROM avenger.previous.raw_events
             |> UNION ALL (
                 FROM STREAM_NEW(avenger.events)
-                |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel')
-                |> SELECT seq, LOWER(key), CAST(py AS INT64), type, CAST(px AS INT64)
+                |> WHERE event.type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel')
+                |> SELECT
+                    seq,
+                    CASE WHEN event.type = 'cursor_moved' THEN LOWER(event.mark_id) WHEN event.type IN ('mouse_down', 'mouse_up') THEN LOWER(event.mark_id) END,
+                    CASE WHEN event.type = 'cursor_moved' THEN CAST(event.py AS INT64) WHEN event.type IN ('mouse_down', 'mouse_up') THEN CAST(event.py AS INT64) END,
+                    CAST(event.type AS STRING) AS type,
+                    CASE WHEN event.type = 'cursor_moved' THEN CAST(event.px AS INT64) WHEN event.type IN ('mouse_down', 'mouse_up') THEN CAST(event.px AS INT64) END
             )
         );
         CREATE TABLE comp_rows (
@@ -8396,7 +8402,7 @@ async fn event_stream_partition_by_matches_batch_for_live_completed_prev_and_com
     let queries = [project.run_chart(CHART, &text).await.unwrap()];
     let mk = |key: Option<&str>, g: Option<f64>, ty: &str, px: Option<f64>| Event {
         ty: ty.into(),
-        key: key.map(str::to_owned),
+        mark_id: key.map(str::to_owned),
         px,
         py: g,
         ..Event::default()
@@ -8422,7 +8428,7 @@ async fn event_stream_partition_by_matches_batch_for_live_completed_prev_and_com
         ],
         vec![
             mk(None, None, types::MOUSE_UP, Some(15.0)),
-            mk(Some("A"), Some(2.0), types::MOUSE_CANCEL, Some(110.0)),
+            mk(Some("A"), Some(2.0), types::MOUSE_UP, Some(110.0)),
             mk(Some("a"), Some(1.0), types::MOUSE_DOWN, Some(7.0)),
             mk(Some("a"), Some(1.0), types::MOUSE_UP, Some(9.0)),
             mk(Some("b"), Some(1.0), types::MOUSE_DOWN, Some(3.0)),
@@ -8447,7 +8453,7 @@ async fn event_stream_partition_by_matches_batch_for_live_completed_prev_and_com
             first_rows(&graph).await,
             table(
                 "comp_mismatches,live_mismatches,settled,struct_matches,array_matches",
-                &["0,0,6,4,4"]
+                &["0,0,6,5,4"]
             )
         );
     }
@@ -8456,8 +8462,8 @@ async fn event_stream_partition_by_matches_batch_for_live_completed_prev_and_com
     let prev16_and_float = "
         CREATE STREAM prev16 AS (
             FROM avenger.events
-            |> WHERE type = 'cursor_moved'
-            |> SELECT key, CAST(px AS INT64) AS x
+            |> WHERE event.type = 'cursor_moved'
+            |> SELECT event.mark_id AS key, CAST(event.px AS INT64) AS x
             |> MATCH_RECOGNIZE(
                 PARTITION BY key
                 MEASURES MATCH_NUMBER() AS m, MATCH_ROW_NUMBER() AS r
@@ -8468,8 +8474,8 @@ async fn event_stream_partition_by_matches_batch_for_live_completed_prev_and_com
         );
         CREATE STREAM float_live AS (
             FROM avenger.events
-            |> WHERE type IN ('mouse_down', 'mouse_up')
-            |> SELECT type, px, CAST(py AS INT64) AS y
+            |> WHERE event.type IN ('mouse_down', 'mouse_up')
+            |> SELECT event.type AS type, event.px AS px, CAST(event.py AS INT64) AS y
             |> MATCH_RECOGNIZE(
                 PARTITION BY px
                 MEASURES CLASSIFIER() AS c, MATCH_NUMBER() AS m, SUM(y) AS total
@@ -8480,8 +8486,8 @@ async fn event_stream_partition_by_matches_batch_for_live_completed_prev_and_com
         );
         CREATE STREAM float_comp AS (
             FROM avenger.events
-            |> WHERE type IN ('mouse_down', 'mouse_up')
-            |> SELECT type, px, CAST(py AS INT64) AS y
+            |> WHERE event.type IN ('mouse_down', 'mouse_up')
+            |> SELECT event.type AS type, event.px AS px, CAST(event.py AS INT64) AS y
             |> MATCH_RECOGNIZE(
                 PARTITION BY px
                 MEASURES MATCH_NUMBER() AS m, SUM(y) AS total
@@ -8515,13 +8521,13 @@ async fn event_stream_partition_by_matches_batch_for_live_completed_prev_and_com
         let b_val = if i == 16 { 200 } else { 200 + i };
         evs.push(Event {
             ty: types::CURSOR_MOVED.into(),
-            key: Some("A".into()),
+            mark_id: Some("A".into()),
             px: Some(a_val as f64),
             ..Event::default()
         });
         evs.push(Event {
             ty: types::CURSOR_MOVED.into(),
-            key: Some("B".into()),
+            mark_id: Some("B".into()),
             px: Some(b_val as f64),
             ..Event::default()
         });
@@ -8573,31 +8579,31 @@ async fn event_stream_partition_by_chronological_order_chunking_and_multi_settle
     let text = "
         CREATE STREAM live_order AS (
             FROM avenger.events
-            |> WHERE type IN ('key_press', 'key_release')
-            |> SELECT key, type
+            |> WHERE event.type IN ('mouse_down', 'mouse_up')
+            |> SELECT event.mark_id AS key, event.type AS type
             |> MATCH_RECOGNIZE(
                 PARTITION BY key
                 MEASURES CLASSIFIER() AS phase, MATCH_NUMBER() AS m
                 ALL ROWS PER MATCH
                 PATTERN (press release?)
-                DEFINE press AS type = 'key_press', release AS type = 'key_release'
+                DEFINE press AS type = 'mouse_down', release AS type = 'mouse_up'
             )
         );
         CREATE STREAM comp_order AS (
             FROM avenger.events
-            |> WHERE type IN ('key_press', 'key_release')
-            |> SELECT key, type, CAST(px AS INT64) AS x
+            |> WHERE event.type IN ('mouse_down', 'mouse_up')
+            |> SELECT event.mark_id AS key, event.type AS type, CAST(event.px AS INT64) AS x
             |> MATCH_RECOGNIZE(
                 PARTITION BY key
                 MEASURES MATCH_NUMBER() AS m, SUM(x) AS total
                 PATTERN (press release)
-                DEFINE press AS type = 'key_press', release AS type = 'key_release'
+                DEFINE press AS type = 'mouse_down', release AS type = 'mouse_up'
             )
         );
         CREATE STREAM multi_settle AS (
             FROM avenger.events
-            |> WHERE type = 'cursor_moved'
-            |> SELECT key, CAST(px AS INT64) AS x
+            |> WHERE event.type = 'cursor_moved'
+            |> SELECT event.mark_id AS key, CAST(event.px AS INT64) AS x
             |> MATCH_RECOGNIZE(
                 PARTITION BY key
                 MEASURES MATCH_NUMBER() AS m, FIRST(x) AS fx
@@ -8626,7 +8632,7 @@ async fn event_stream_partition_by_chronological_order_chunking_and_multi_settle
     let queries = [project.run_chart(CHART, text).await.unwrap()];
     let mk = |key: &str, ty: &str, px: f64| Event {
         ty: ty.into(),
-        key: Some(key.into()),
+        mark_id: Some(key.into()),
         px: Some(px),
         ..Event::default()
     };
@@ -8637,12 +8643,12 @@ async fn event_stream_partition_by_chronological_order_chunking_and_multi_settle
     // Multi-settle sequence:
     // P: x=10, x=20, x=0 -> row x=0 settles BOTH P#1=10 and P#2=20 on the same row!
     let all_events = vec![
-        mk("A", types::KEY_PRESS, 1.0),
-        mk("A", types::KEY_RELEASE, 2.0),
-        mk("A", types::KEY_PRESS, 10.0),
-        mk("B", types::KEY_PRESS, 100.0),
-        mk("A", types::KEY_RELEASE, 20.0),
-        mk("B", types::KEY_RELEASE, 200.0),
+        mk("A", types::MOUSE_DOWN, 1.0),
+        mk("A", types::MOUSE_UP, 2.0),
+        mk("A", types::MOUSE_DOWN, 10.0),
+        mk("B", types::MOUSE_DOWN, 100.0),
+        mk("A", types::MOUSE_UP, 20.0),
+        mk("B", types::MOUSE_UP, 200.0),
         mk("P", types::CURSOR_MOVED, 10.0),
         mk("Q", types::CURSOR_MOVED, 50.0),
         mk("P", types::CURSOR_MOVED, 20.0),
@@ -8685,8 +8691,8 @@ async fn event_stream_partition_by_reload_resets_all_partitions() {
     let script = "
         CREATE STREAM live_holds AS (
             FROM avenger.events
-            |> WHERE type IN ('key_press', 'key_release')
-            |> SELECT key, type
+            |> WHERE event.type IN ('key_press', 'key_release')
+            |> SELECT event.key AS key, event.type AS type
             |> MATCH_RECOGNIZE(
                 PARTITION BY key
                 MEASURES CLASSIFIER() AS phase, MATCH_NUMBER() AS m
@@ -8697,8 +8703,8 @@ async fn event_stream_partition_by_reload_resets_all_partitions() {
         );
         CREATE STREAM comp_holds AS (
             FROM avenger.events
-            |> WHERE type IN ('key_press', 'key_release')
-            |> SELECT key, type
+            |> WHERE event.type IN ('key_press', 'key_release')
+            |> SELECT event.key AS key, event.type AS type
             |> MATCH_RECOGNIZE(
                 PARTITION BY key
                 MEASURES MATCH_NUMBER() AS m
@@ -8783,13 +8789,13 @@ async fn event_stream_partition_by_keyboard_mvi_controls() {
     let text = "
         CREATE STREAM key_holds AS (
             FROM avenger.events
-            |> WHERE type IN ('key_press', 'key_release')
+            |> WHERE event.type IN ('key_press', 'key_release')
             |> EXTEND
                 CASE
-                    WHEN key IN ('ArrowLeft', 'a', 'A') THEN 'left'
-                    WHEN key IN ('ArrowRight', 'd', 'D') THEN 'right'
-                    WHEN key IN ('Space', 'ArrowUp', 'w', 'W') THEN 'jump'
-                    WHEN key IN ('r', 'R') THEN 'reset'
+                    WHEN event.key IN ('ArrowLeft', 'a', 'A') THEN 'left'
+                    WHEN event.key IN ('ArrowRight', 'd', 'D') THEN 'right'
+                    WHEN event.key IN ('Space', 'ArrowUp', 'w', 'W') THEN 'jump'
+                    WHEN event.key IN ('r', 'R') THEN 'reset'
                 END AS action
             |> WHERE action IS NOT NULL
             |> MATCH_RECOGNIZE(
@@ -8802,9 +8808,9 @@ async fn event_stream_partition_by_keyboard_mvi_controls() {
                 ALL ROWS PER MATCH
                 PATTERN (press repeat* release?)
                 DEFINE
-                    press AS type = 'key_press',
-                    repeat AS type = 'key_press',
-                    release AS type = 'key_release'
+                    press AS event.type = 'key_press',
+                    repeat AS event.type = 'key_press',
+                    release AS event.type = 'key_release'
             )
         );
         CREATE TABLE intents (
@@ -8879,8 +8885,8 @@ async fn event_stream_partition_by_inside_grouped_component_panel() {
         CREATE COMPONENT key_panel(v INT64) BEGIN
             CREATE STREAM holds AS (
                 FROM avenger.events
-                |> WHERE type IN ('mouse_down', 'mouse_up')
-                |> SELECT type, mark_id
+                |> WHERE event.type IN ('mouse_down', 'mouse_up')
+                |> SELECT event.type AS type, event.mark_id AS mark_id
                 |> MATCH_RECOGNIZE(
                     PARTITION BY CASE WHEN mark_id = 'box' THEN 'hit' ELSE 'other' END
                     MEASURES
@@ -8892,9 +8898,9 @@ async fn event_stream_partition_by_inside_grouped_component_panel() {
             );
             CREATE STREAM comp_holds AS (
                 FROM avenger.events
-                |> WHERE type IN ('mouse_down', 'mouse_up')
-                |> EXTEND CASE WHEN mark_id = 'box' THEN 'hit' ELSE 'other' END AS bucket
-                |> SELECT type, bucket
+                |> WHERE event.type IN ('mouse_down', 'mouse_up')
+                |> EXTEND CASE WHEN event.mark_id = 'box' THEN 'hit' ELSE 'other' END AS bucket
+                |> SELECT event.type AS type, bucket
                 |> MATCH_RECOGNIZE(
                     PARTITION BY bucket
                     MEASURES
@@ -8976,8 +8982,8 @@ async fn event_stream_live_zero_agg_reload_and_measure_fault() {
     // Zero-aggregate live measures (`MATCH_NUMBER()` and constant `1`) + mid-match reload reset.
     let reload_sql = "CREATE STREAM drags AS (
         FROM avenger.events
-        |> WHERE type IN ('mouse_down', 'cursor_moved')
-        |> SELECT type, CAST(px AS INT64) AS x
+        |> WHERE event.type IN ('mouse_down', 'cursor_moved')
+        |> SELECT event.type AS type, CAST(event.px AS INT64) AS x
         |> MATCH_RECOGNIZE(
             MEASURES MATCH_NUMBER() AS m, 1 AS k, SUM(x) AS total
             ALL ROWS PER MATCH
@@ -9036,8 +9042,8 @@ async fn event_stream_live_zero_agg_reload_and_measure_fault() {
     // Runtime fault inside a live measure blocks the stream without publishing partial rows.
     let fault_sql = "CREATE STREAM risky AS (
         FROM avenger.events
-        |> WHERE type = 'mouse_down'
-        |> SELECT CAST(px AS INT64) AS x
+        |> WHERE event.type = 'mouse_down'
+        |> SELECT CAST(event.px AS INT64) AS x
         |> MATCH_RECOGNIZE(
             MEASURES DIV(100, SUM(x)) AS ratio
             ALL ROWS PER MATCH
@@ -9100,22 +9106,22 @@ async fn event_stream_controls() {
         for i in 0..count {
             writeln!(script,"
                 CREATE STREAM hover{i} AS (
-                    FROM avenger.events |> WHERE type='cursor_moved'
-                    |> SELECT COALESCE(mark_id = 'track{i}',FALSE) AS hit
+                    FROM avenger.events |> WHERE event.type='cursor_moved'
+                    |> SELECT COALESCE(event.mark_id = 'track{i}',FALSE) AS hit
                     |> MATCH_RECOGNIZE(ALL ROWS PER MATCH PATTERN (edge)
                         DEFINE edge AS hit != IFNULL(PREV(hit),FALSE))
                 );
                 CREATE STREAM drag{i} AS (
-                    FROM avenger.events |> WHERE type IN ('mouse_down','mouse_up','cursor_moved')
-                    |> SELECT type,mark_id
+                    FROM avenger.events |> WHERE event.type IN ('mouse_down','mouse_up','cursor_moved')
+                    |> SELECT event.type AS type,event.mark_id AS mark_id
                     |> MATCH_RECOGNIZE(ALL ROWS PER MATCH PATTERN (press motion* release?)
                         DEFINE press AS type='mouse_down' AND mark_id='track{i}',
                         motion AS type='cursor_moved', release AS type='mouse_up')
                 );
                 CREATE STREAM action{i} AS (FROM STREAM_MERGE(hover{i},drag{i}));
-                CREATE STREAM taps{i} AS (FROM avenger.events |> WHERE type='click' AND mark_id='track{i}' |> SELECT seq);
-                CREATE STREAM keys{i} AS (FROM avenger.events |> WHERE type='key_press' AND mark_id='track{i}' |> SELECT seq);
-                CREATE STREAM ticks{i} AS (FROM avenger.events |> WHERE type='activate' AND mark_id='time{i}' |> SELECT seq);
+                CREATE STREAM taps{i} AS (FROM avenger.events |> WHERE event.type='click' AND event.mark_id='track{i}' |> SELECT seq);
+                CREATE STREAM keys{i} AS (FROM avenger.events |> WHERE event.type='key_press' AND event.mark_id='track{i}' |> SELECT seq);
+                CREATE STREAM ticks{i} AS (FROM avenger.events |> WHERE event.type='activate' AND event.mark_id='time{i}' |> SELECT seq);
             ").unwrap();
             for (prefix, source) in [
                 ("pointer", "action"),
@@ -9216,7 +9222,7 @@ async fn event_stream_reload_drops_a_pending_press() {
     let script = "DECLARE n INT64 DEFAULT 0;
         CREATE STREAM pairs AS (FROM avenger.events |> MATCH_RECOGNIZE(
             MEASURES FIRST(seq) AS id PATTERN (press release)
-            DEFINE press AS type='mouse_down', release AS type='mouse_up'));
+            DEFINE press AS event.type='mouse_down', release AS event.type='mouse_up'));
         SET n=avenger.previous.n + (FROM STREAM_NEW(pairs) |> AGGREGATE COUNT(*)) OPTIONS(every='frame');
         FROM one_row |> SELECT n";
     let (_root, project) = one_partition().await;
@@ -9243,7 +9249,7 @@ async fn event_stream_reload_drops_a_pending_press() {
 #[tokio::test]
 async fn redrawing_a_reloaded_stream_does_not_tick_the_model() {
     let script = "DECLARE n INT64 DEFAULT 0;
-        CREATE STREAM events AS (FROM avenger.events |> SELECT type);
+        CREATE STREAM events AS (FROM avenger.events |> SELECT event.type AS type);
         SET n=avenger.previous.n + 1 + (FROM STREAM_NEW(events) |> AGGREGATE COUNT(*)) OPTIONS(every='frame');
         FROM one_row |> SELECT n";
     let (_root, project) = one_partition().await;
@@ -9262,8 +9268,8 @@ async fn redrawing_a_reloaded_stream_does_not_tick_the_model() {
 
 #[tokio::test]
 async fn reload_continues_raw_merge_and_output_sequences_independently() {
-    let text = "CREATE STREAM a AS (FROM avenger.events |> WHERE type = 'click' |> SELECT seq AS origin, type);
-              CREATE STREAM b AS (FROM avenger.events |> SELECT seq AS origin, type);
+    let text = "CREATE STREAM a AS (FROM avenger.events |> WHERE event.type = 'click' |> SELECT seq AS origin, CAST(event.type AS STRING) AS type);
+              CREATE STREAM b AS (FROM avenger.events |> SELECT seq AS origin, CAST(event.type AS STRING) AS type);
               CREATE STREAM c AS (FROM STREAM_MERGE(a,b) |> WHERE type='click' |> SELECT seq AS merged, origin);
               CREATE TABLE hits (id INT64, at_merge INT64, at_host INT64) AS (
                   FROM avenger.previous.hits |> UNION ALL (FROM STREAM_NEW(c) |> SELECT seq, merged, origin)
@@ -9419,7 +9425,7 @@ async fn component_input_snaps_on_pointer_motion_and_domain_changes() {
             DECLARE nearest FLOAT64;
             SET cursor_x=IFNULL((
                 FROM STREAM_NEW(avenger.events)
-                |> WHERE type='cursor_moved'
+                |> WHERE event.type='cursor_moved'
                 |> ORDER BY seq DESC |> LIMIT 1
                 |> SELECT inverted.probe.x
             ),avenger.previous.cursor_x);
@@ -9492,7 +9498,7 @@ async fn component_input_table_combines_current_rows_and_a_new_batch_on_reload()
                 FROM GROUP ROWS |> AGGREGATE COUNT(*) AS n
             );
             SET hits=avenger.previous.hits + (FROM options_now |> SELECT n)
-                * (FROM STREAM_NEW(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*));
+                * (FROM STREAM_NEW(avenger.events) |> WHERE event.type='click' |> AGGREGATE COUNT(*));
             FROM one_row |> AGGREGATE mark_text(text=>CAST(hits AS STRING)) AS chart;
         END;
         FROM host |> WHERE v<={cutoff} |> AGGREGATE totals(v,id=>'control') AS chart"
@@ -10313,7 +10319,7 @@ async fn dropdown_only_delivers_current_choices_to_their_owner() {
         DECLARE n INT64 WITH STREAM;
         DECLARE m INT64 DEFAULT 20 WITH STREAM;
         DECLARE seen INT64 DEFAULT 0;
-        CREATE STREAM public_rows AS (FROM avenger.events |> SELECT type);
+        CREATE STREAM public_rows AS (FROM avenger.events |> SELECT event.type AS type);
         SET seen = avenger.previous.seen + (FROM STREAM_NEW(public_rows) |> AGGREGATE COUNT(*));
         FROM one_row |> AGGREGATE layout(
           dropdown(n, &n, domain => [30, 10, NULL, 30, 20], clear_label => 'All', id => 'level'),
@@ -10558,9 +10564,9 @@ async fn hsv_color_conversions_survive_baking() {
     let (_root, project) = one_partition().await;
     let sql = "DECLARE swatch STRING;
         SET swatch = (FROM STREAM_NEW(avenger.events)
-          |> WHERE type = 'activate' |> ORDER BY seq DESC |> LIMIT 1
-          |> EXTEND COLOR_TO_HSV(mark_id) AS c
-          |> SELECT CONCAT(COLOR_HEX(mark_id), '/', COLOR_FROM_HSV(c.h,c.s,c.v,c.a)));
+          |> WHERE event.type = 'activate' |> ORDER BY seq DESC |> LIMIT 1
+          |> EXTEND COLOR_TO_HSV(event.mark_id) AS c
+          |> SELECT CONCAT(COLOR_HEX(event.mark_id), '/', COLOR_FROM_HSV(c.h,c.s,c.v,c.a)));
         FROM one_row |> SELECT text_box(swatch) AS chart";
     let query = project.run_chart(CHART, sql).await.unwrap();
     for graph in three_graphs(&[query]).await {

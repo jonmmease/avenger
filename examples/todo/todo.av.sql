@@ -27,7 +27,7 @@ CREATE TABLE tasks (task_id INT64, description STRING, done BOOL, pos INT64) AS 
     |> WITH ev AS (FROM STREAM_NEW(avenger.events))
     |> LEFT JOIN (
         FROM ev
-        |> WHERE type = 'click' AND button = 'left' AND mark_id = 'toggle'
+        |> WHERE event.type = 'click' AND event.button = 'left' AND event.mark_id = 'toggle'
         |> SELECT keys.toggle.task_id AS hit
         |> AGGREGATE count(*) AS presses GROUP BY hit
        ) AS clicks ON tasks.task_id = clicks.hit
@@ -44,7 +44,7 @@ CREATE TABLE tasks (task_id INT64, description STRING, done BOOL, pos INT64) AS 
         pos,
     |> LEFT JOIN (
         FROM ev
-        |> WHERE type = 'click' AND button = 'left' AND mark_id = 'remove'
+        |> WHERE event.type = 'click' AND event.button = 'left' AND event.mark_id = 'remove'
         |> SELECT keys.remove.task_id AS gone
        ) AS deletes ON task_id = deletes.gone
     |> WHERE gone IS NULL
@@ -78,14 +78,14 @@ SET editing = (
         WHEN avenger.previous.editing IS NOT NULL
             AND (
                 FROM ev
-                |> WHERE type = 'key_press' AND key = 'Escape' AND focused = 'editor'
+                |> WHERE event.type = 'key_press' AND event.key = 'Escape' AND event.focused = 'editor'
                 |> AGGREGATE count(*)
             )
                 > 0 THEN NULL
         WHEN avenger.previous.editing IS NOT NULL THEN avenger.previous.editing
         ELSE (
             FROM ev
-            |> WHERE type = 'double_click' AND button = 'left' AND mark_id = 'description'
+            |> WHERE event.type = 'double_click' AND event.button = 'left' AND event.mark_id = 'description'
             |> JOIN tasks ON keys.description.task_id = tasks.task_id
             |> ORDER BY seq DESC
             |> LIMIT 1

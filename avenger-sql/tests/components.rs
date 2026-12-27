@@ -17,12 +17,12 @@ BEGIN
     DECLARE count INT64 DEFAULT 0;
     SET count = (
         FROM STREAM_NEW(avenger.events)
-        |> WHERE type = 'click' AND mark_id = 'button'
+        |> WHERE event.type = 'click' AND event.mark_id = 'button'
         |> AGGREGATE COUNT(*)
     );
     INSERT INTO n_clicks
     FROM STREAM_NEW(avenger.events)
-    |> WHERE type = 'click' AND mark_id = 'button'
+    |> WHERE event.type = 'click' AND event.mark_id = 'button'
     |> AGGREGATE COUNT(*) AS value;
     FROM one_row
     |> SELECT count AS n, color
@@ -528,7 +528,7 @@ FROM one_row |> SELECT panel(query, &query) AS chart";
 const PICKER: &str = "CREATE COMPONENT picker(OUT picked STREAM (value STRING)) BEGIN
     INSERT INTO picked
     FROM STREAM_NEW(avenger.events)
-    |> WHERE type = 'click' AND mark_id = 'dots'
+    |> WHERE event.type = 'click' AND event.mark_id = 'dots'
     |> ORDER BY seq DESC
     |> LIMIT 1
     |> SELECT keys.dots.k AS value;
@@ -626,12 +626,12 @@ BEGIN
     DECLARE count INT64 DEFAULT 0;
     SET count = (
         FROM STREAM_NEW(avenger.events)
-        |> WHERE type = 'click' AND mark_id = 'dots'
+        |> WHERE event.type = 'click' AND event.mark_id = 'dots'
         |> AGGREGATE COUNT(*)
     );
     INSERT INTO n_clicks
     FROM STREAM_NEW(avenger.events)
-    |> WHERE type = 'click' AND mark_id = 'dots'
+    |> WHERE event.type = 'click' AND event.mark_id = 'dots'
     |> AGGREGATE COUNT(*) AS value;
     FROM GROUP ROWS
     |> AGGREGATE layer(
@@ -855,7 +855,7 @@ async fn a_body_reads_the_keys_of_a_mark_of_a_view_over_the_rows_of_its_call() {
 CREATE COMPONENT picker(OUT picked STREAM (value STRING), k STRING) BEGIN
     INSERT INTO picked
     FROM STREAM_NEW(avenger.events)
-    |> WHERE type = 'click' AND mark_id = 'dots'
+    |> WHERE event.type = 'click' AND event.mark_id = 'dots'
     |> ORDER BY seq DESC
     |> LIMIT 1
     |> SELECT keys.dots.k AS value;
@@ -914,7 +914,7 @@ const MARKER: &str =
 BEGIN
     INSERT INTO n_clicks
     FROM STREAM_NEW(avenger.events)
-    |> WHERE type = 'click' AND mark_id = 'rule'
+    |> WHERE event.type = 'click' AND event.mark_id = 'rule'
     |> AGGREGATE COUNT(*) AS value;
     FROM one_row
     |> AGGREGATE layer(
@@ -1028,7 +1028,7 @@ OPTIONS (orient = 'top')
 BEGIN
     INSERT INTO clicks
     FROM STREAM_NEW(avenger.events)
-    |> WHERE type = 'click' AND mark_id = 'box'
+    |> WHERE event.type = 'click' AND event.mark_id = 'box'
     |> AGGREGATE COUNT(*) AS value;
     FROM one_row
     |> AGGREGATE mark_text(x => x(0, axis => FALSE), y => y(0, axis => NULL), text => 'ok', id => 'box') AS chart;
@@ -1386,7 +1386,7 @@ FROM one_row |> WHERE outer_sel |> AGGREGATE COUNT(*) AS n";
 const ANY_PICKER: &str = "CREATE COMPONENT picker<T>(OUT picked STREAM (value T), k T) BEGIN
     INSERT INTO picked
     FROM STREAM_NEW(avenger.events)
-    |> WHERE type = 'click' AND mark_id = 'dots'
+    |> WHERE event.type = 'click' AND event.mark_id = 'dots'
     |> ORDER BY seq DESC
     |> LIMIT 1
     |> SELECT keys.dots.k AS value;
@@ -1516,12 +1516,12 @@ BEGIN
     DECLARE count INT64 DEFAULT 0;
     SET count = (
         FROM STREAM_NEW(avenger.events)
-        |> WHERE type = 'click' AND mark_id = 'button'
+        |> WHERE event.type = 'click' AND event.mark_id = 'button'
         |> AGGREGATE COUNT(*)
     );
     INSERT INTO n_clicks
     FROM STREAM_NEW(avenger.events)
-    |> WHERE type = 'click' AND mark_id = 'button'
+    |> WHERE event.type = 'click' AND event.mark_id = 'button'
     |> AGGREGATE COUNT(*) AS value;
     FROM one_row
     |> SELECT label(count) AS text
@@ -1833,7 +1833,7 @@ fn key_counter(options: &str) -> String {
         "CREATE COMPONENT key_counter(OUT presses STREAM (value INT64)) {options}
 BEGIN
   INSERT INTO presses
-  FROM STREAM_NEW(avenger.events) |> WHERE type = 'key_press' |> AGGREGATE COUNT(*) AS value;
+  FROM STREAM_NEW(avenger.events) |> WHERE event.type = 'key_press' |> AGGREGATE COUNT(*) AS value;
   FROM one_row |> AGGREGATE mark_text(text => 'keys', id => 'label') AS chart;
 END;"
     )
@@ -1855,7 +1855,7 @@ fn a_body_reads_the_keys_only_of_a_component_that_takes_the_keyboard_focus() {
         (
             key_counter(""),
             "Component key_counter does not take the keyboard focus, so its body reads no row of the keys or of the focus, and `type` is never 'key_press'",
-            "type = 'key_press'",
+            "event.type = 'key_press'",
         ),
         (
             key_counter("OPTIONS (focusable = 'yes')"),
@@ -1935,17 +1935,17 @@ BEGIN
   DECLARE last_mark STRING;
   SET last_mark = (
     FROM STREAM_NEW(avenger.events)
-    |> WHERE type IN ('focus', 'blur')
+    |> WHERE event.type IN ('focus', 'blur')
     |> ORDER BY seq DESC
     |> LIMIT 1
-    |> SELECT mark_id
+    |> SELECT event.mark_id
   );
   INSERT INTO last_focus_mark
   FROM STREAM_NEW(avenger.events)
-  |> WHERE type IN ('focus', 'blur')
+  |> WHERE event.type IN ('focus', 'blur')
   |> ORDER BY seq DESC
   |> LIMIT 1
-  |> SELECT mark_id AS value;
+  |> SELECT event.mark_id AS value;
   FROM one_row |> SELECT IFNULL(last_mark, 'none') AS seen_mark |> AGGREGATE mark_text(text => seen_mark) AS chart;
 END;
 FROM one_row |> SELECT watcher(&seen, id => 'my_watch') AS chart";
@@ -1984,13 +1984,13 @@ BEGIN
   DECLARE res STRING;
   SET res = (
     FROM STREAM_NEW(avenger.events)
-    |> WHERE type = 'key_press'
+    |> WHERE event.type = 'key_press'
     |> LIMIT 1
     |> SELECT FORMAT('ends %.0f %.0f', domain.`lo.points`.x[OFFSET(0)], domain.`hi.points`.x[OFFSET(1)])
   );
   INSERT INTO result
   FROM STREAM_NEW(avenger.events)
-  |> WHERE type = 'key_press'
+  |> WHERE event.type = 'key_press'
   |> LIMIT 1
   |> SELECT FORMAT('ends %.0f %.0f', domain.`lo.points`.x[OFFSET(0)], domain.`hi.points`.x[OFFSET(1)]) AS value;
   FROM one_row |> AGGREGATE hconcat(point_view(id => 'lo'), point_view(id => 'hi'),
@@ -2035,16 +2035,19 @@ CREATE COMPONENT pair(OUT result STREAM (value STRING)) OPTIONS (focusable = TRU
 BEGIN
   DECLARE res STRING;
   SET res = (FROM STREAM_NEW(avenger.events)
-    |> AGGREGATE STRING_AGG(IFNULL(focused, '-'), '/' ORDER BY seq));
+    |> WHERE event.type = 'focus'
+    |> AGGREGATE STRING_AGG(IFNULL(event.focused, '-'), '/' ORDER BY seq));
   INSERT INTO result
   FROM STREAM_NEW(avenger.events)
-  |> AGGREGATE STRING_AGG(IFNULL(focused, '-'), '/' ORDER BY seq) AS value;
+  |> WHERE event.type = 'focus'
+  |> AGGREGATE STRING_AGG(IFNULL(event.focused, '-'), '/' ORDER BY seq) AS value;
   FROM one_row |> AGGREGATE hconcat(focus_part(id => 'lo'), focus_part(id => 'long'),
     mark_text(text => IFNULL(res, 'none'))) AS chart;
 END;
 FROM one_row |> SELECT pair(&seen, id => 'lo') AS chart";
     let events = ["", ".lo", ".long.gain", ".gain"].map(|suffix| Event {
-        ty: types::CURSOR_MOVED.into(),
+        ty: types::FOCUS.into(),
+        mark_id: Some("lo".into()),
         focused: Some(format!("lo{suffix}")),
         ..Event::default()
     });
@@ -2078,7 +2081,7 @@ CREATE TOOL watcher(OUT n STREAM (value INT64))
 BEGIN
   INSERT INTO n
   FROM STREAM_NEW(avenger.events)
-  |> AGGREGATE SUM(IF(type = 'mouse_cancel', 10, 1)) AS value;
+  |> AGGREGATE SUM(IF(event.type = 'mouse_cancel', 10, 1)) AS value;
   FROM one_row |> AGGREGATE mark_text(text => 'watching') AS chart;
 END;
 SET total = (FROM STREAM_NEW(avenger.events) |> AGGREGATE COUNT(*));
@@ -3621,7 +3624,7 @@ fn state_rows_allow_a_typed_table_to_wait_on_a_forward_mark_key() {
         DECLARE items ARRAY<T> DEFAULT ARRAY<T>[];
         SET items=ARRAY(FROM GROUP ROWS |> SELECT DISTINCT v);
         CREATE STREAM clicks AS (
-            FROM avenger.events |> WHERE type='click' AND mark_id='opt'
+            FROM avenger.events |> WHERE event.type='click' AND event.mark_id='opt'
             |> SELECT keys.opt.v AS clicked
         );
         CREATE TABLE latest (clicked T) AS (FROM STREAM_NEW(clicks) |> SELECT clicked);
@@ -5088,7 +5091,7 @@ fn generic_in_var_omitted_optional_param_infers_from_out_target() {
         BEGIN
             INSERT INTO on_click
             FROM STREAM_NEW(avenger.events)
-            |> WHERE type = 'activate' AND mark_id = 'b'
+            |> WHERE event.type = 'activate' AND event.mark_id = 'b'
             |> SELECT avenger.previous.value AS value;
             FROM one_row
             |> SELECT text_box(label) AS chart;

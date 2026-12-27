@@ -117,7 +117,7 @@ fn hover_shows_the_parameter_of_a_value_of_a_set() {
         markdown.starts_with("```googlesql\n'normalize'\n```\n\nA value of `offset`: "),
         "{markdown}"
     );
-    assert!(markdown.contains("\n\nValues: 'zero', "), "{markdown}");
+    assert!(markdown.contains("\n\nValues: 'center', "), "{markdown}");
 }
 
 /// A name in the expression of an option of a schedule has the hover of the name in the value
@@ -201,7 +201,7 @@ fn hover_shows_the_forms_of_a_parameter_that_takes_constructors() {
     assert_eq!(range, "pin");
     assert!(
         markdown.starts_with(
-            "```googlesql\npin => pin(value: ANY, position => 'low' | 'mid' | 'high')\n```\n\n\
+            "```googlesql\npin => pin(value: ANY, position => 'high' | 'low' | 'mid')\n```\n\n\
              A parameter of `scale`: "
         ),
         "{markdown}"
@@ -211,7 +211,7 @@ fn hover_shows_the_forms_of_a_parameter_that_takes_constructors() {
     assert_eq!(range, "pin");
     assert!(
         markdown.starts_with(
-            "```googlesql\npin(value: ANY, position => 'low' | 'mid' | 'high') -> BYTES\n```\n\n\
+            "```googlesql\npin(value: ANY, position => 'high' | 'low' | 'mid') -> BYTES\n```\n\n\
              Builds the `pin` of the `scale` of the `y` of `mark_bar(...)`."
         ),
         "{markdown}"

@@ -9,8 +9,8 @@ BEGIN
     DECLARE held INT64 DEFAULT 0;
     CREATE EVENT STREAM presses AS (
         FROM avenger.events
-        |> WHERE type = 'click'
-        |> SELECT CAST(type AS INT64) AS invalid
+        |> WHERE event.type = 'click'
+        |> SELECT CAST(event.type AS INT64) AS invalid
     );
     SET held = held + (FROM NEW_EVENTS(presses) |> AGGREGATE COUNT(*));
     FROM one_row
@@ -26,8 +26,8 @@ BEGIN
     DECLARE transitions INT64 DEFAULT 0;
     CREATE EVENT STREAM phases AS (
         FROM avenger.events
-        |> WHERE type IN ('mouse_down', 'mouse_up')
-        |> SELECT type
+        |> WHERE event.type IN ('mouse_down', 'mouse_up')
+        |> SELECT event.type AS type
         |> MATCH_RECOGNIZE(
             MEASURES CLASSIFIER() AS phase ALL ROWS PER MATCH
             PATTERN (press release?)

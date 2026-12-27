@@ -9,25 +9,25 @@ OPTIONS (focusable = TRUE)
 BEGIN
   CREATE STREAM drag AS (
     FROM avenger.events
-    |> WHERE type IN ('mouse_down', 'mouse_up', 'mouse_cancel', 'cursor_moved')
+    |> WHERE event.type IN ('mouse_down', 'mouse_up', 'mouse_cancel', 'cursor_moved')
     |> EXTEND inverted.thumb.x AS pointed
     |> MATCH_RECOGNIZE(
          ALL ROWS PER MATCH
          PATTERN (press motion* finish?)
          DEFINE
-           press AS type = 'mouse_down' AND button = 'left' AND pointed IS NOT NULL,
-           motion AS type = 'cursor_moved',
-           finish AS type IN ('mouse_up', 'mouse_cancel')
+           press AS event.type = 'mouse_down' AND event.button = 'left' AND pointed IS NOT NULL,
+           motion AS event.type = 'cursor_moved',
+           finish AS event.type IN ('mouse_up', 'mouse_cancel')
        )
-    |> WHERE type IN ('mouse_down', 'cursor_moved') AND pointed IS NOT NULL
+    |> WHERE event.type IN ('mouse_down', 'cursor_moved') AND pointed IS NOT NULL
     |> SELECT CAST(ROUND(pointed) AS INT64) AS next_frame
   );
 
   CREATE STREAM jumps AS (
     FROM avenger.events
-    |> WHERE (type = 'click' AND mark_id = 'reset')
-          OR (type = 'key_press' AND key IN ('Home', 'End'))
-    |> SELECT IF(key = 'End', 100, 0) AS next_frame
+    |> WHERE (event.type = 'click' AND event.mark_id = 'reset')
+          OR (event.type = 'key_press' AND event.key IN ('Home', 'End'))
+    |> SELECT IF(event.type = 'key_press' AND event.key = 'End', 100, 0) AS next_frame
   );
 
   CREATE STREAM actions AS (FROM STREAM_MERGE(drag, jumps));

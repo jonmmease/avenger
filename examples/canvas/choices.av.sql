@@ -2,7 +2,7 @@
 DECLARE checked ARRAY<STRING> DEFAULT [];
 CREATE STREAM taps AS (
   FROM avenger.events
-  |> WHERE type = 'click' AND mark_id = 'choice'
+  |> WHERE event.type = 'click' AND event.mark_id = 'choice'
   |> SELECT keys.choice.item_id AS item
 );
 

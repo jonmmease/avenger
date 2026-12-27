@@ -46,7 +46,7 @@ BEGIN
 
   CREATE STREAM taps AS (
     FROM avenger.events
-    |> WHERE type = 'click' AND button = 'left'
+    |> WHERE event.type = 'click' AND event.button = 'left'
       AND inverted.probe.x IS NOT NULL AND inverted.probe.y IS NOT NULL
     |> SELECT inverted.probe.x AS cx, inverted.probe.y AS cy,
       domain.probe.x[SAFE_OFFSET(0)] AS lx, domain.probe.x[SAFE_OFFSET(1)] AS ux,
@@ -69,8 +69,8 @@ BEGIN
   -- Track hover while pinned, so unpinning reveals the current pointer.
   CREATE STREAM moves AS (
     FROM avenger.events
-    |> WHERE type IN ('cursor_moved', 'cursor_left', 'reload')
-    |> EXTEND type = 'cursor_moved' AND inverted.probe.x IS NOT NULL AND inverted.probe.y IS NOT NULL AS inside
+    |> WHERE event.type IN ('cursor_moved', 'cursor_left', 'reload')
+    |> EXTEND event.type = 'cursor_moved' AND inverted.probe.x IS NOT NULL AND inverted.probe.y IS NOT NULL AS inside
     |> SELECT IF(inside, inverted.probe.x, NULL) AS hx, IF(inside, inverted.probe.y, NULL) AS hy,
       domain.probe.x[SAFE_OFFSET(0)] AS lx, domain.probe.x[SAFE_OFFSET(1)] AS ux,
       domain.probe.y[SAFE_OFFSET(0)] AS ly, domain.probe.y[SAFE_OFFSET(1)] AS uy

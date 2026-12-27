@@ -20,6 +20,7 @@ mod data;
 #[cfg(test)]
 mod ddl;
 mod events;
+pub use events::event_field;
 mod expr;
 mod formats;
 mod generic;
@@ -289,7 +290,7 @@ pub const ONE_ROW: &str = "one_row";
 
 /// The path of the built-in table of the events of a document's charts, in the reserved schema
 /// `avenger`: a row for each event that the apps of the charts capture, in the order of arrival.
-/// A read of it has the columns of [`avenger_chart::events::SCRIPT_COLUMNS`] after `seq`. A host
+/// A read of it has `seq`, `ts`, `consumed`, `popup_session`, and the packed `event` union. A host
 /// that captures events gives the catalog the table of its log under this path, and without one
 /// the table has no row.
 pub const EVENTS: [&str; 2] = ["avenger", "events"];
