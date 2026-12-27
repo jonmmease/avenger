@@ -43,8 +43,40 @@ const MAX_TUPLE_DOMAIN: usize = 256;
 struct Atom {
     /// Index of this atom's variant in the original `Ty::Union`, if `orig_ty` is a union.
     variant_idx: Option<usize>,
-    /// Refined type of this atom (struct string-enum fields expanded to literals when small).
+    /// Refined type of this atom (struct string-enum and small `BOOL` fields expanded when bounded).
     ty: Ty,
+    /// When `ty == Ty::Bool`, distinguishes `TRUE` vs `FALSE`.
+    bool_val: Option<bool>,
+    /// Expanded boolean field values `(lowercased_field_name, value)` for struct atoms.
+    struct_bool_fields: Vec<(String, bool)>,
+}
+
+impl Atom {
+    fn label(&self) -> String {
+        if let Some(b) = self.bool_val {
+            return if b { "TRUE" } else { "FALSE" }.to_string();
+        }
+        if !self.struct_bool_fields.is_empty() {
+            if let Ty::Struct(fs) = &self.ty {
+                let parts: Vec<String> = fs
+                    .iter()
+                    .map(|(n, t)| {
+                        if let Some((_, b)) = self
+                            .struct_bool_fields
+                            .iter()
+                            .find(|(k, _)| k.eq_ignore_ascii_case(n))
+                        {
+                            format!("{n} {}", if *b { "TRUE" } else { "FALSE" })
+                        } else {
+                            format!("{n} {t}")
+                        }
+                    })
+                    .collect();
+                return format!("STRUCT<{}>", parts.join(", "));
+            }
+        }
+        self.ty.to_string()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -112,13 +144,13 @@ impl ProductDomain {
                 continue;
             }
             if cell.len() == 1 {
-                let ty = &self.positions[0].atoms.as_ref().unwrap()[cell[0]].ty;
-                labels.push(ty.to_string());
+                let atom = &self.positions[0].atoms.as_ref().unwrap()[cell[0]];
+                labels.push(atom.label());
             } else {
                 let parts: Vec<String> = cell
                     .iter()
                     .enumerate()
-                    .map(|(p, &ai)| self.positions[p].atoms.as_ref().unwrap()[ai].ty.to_string())
+                    .map(|(p, &ai)| self.positions[p].atoms.as_ref().unwrap()[ai].label())
                     .collect();
                 labels.push(format!("({})", parts.join(", ")));
             }
@@ -207,6 +239,7 @@ impl ProductDomain {
 fn expand_struct_enum_atoms(fields: &[(String, Ty)], variant_idx: Option<usize>) -> Vec<Atom> {
     let mut product = 1usize;
     let mut expandable = Vec::new();
+    let mut enum_capped = false;
     for (i, (_, ty)) in fields.iter().enumerate() {
         if ty.is_string_enum() {
             let Ty::Union(vs) = ty else { unreachable!() };
@@ -214,36 +247,53 @@ fn expand_struct_enum_atoms(fields: &[(String, Ty)], variant_idx: Option<usize>)
             if product <= MAX_STRUCT_ENUM_EXPANSION {
                 expandable.push((i, vs.clone()));
             } else {
-                return vec![Atom {
-                    variant_idx,
-                    ty: Ty::Struct(fields.to_vec()),
-                }];
+                enum_capped = true;
+                break;
             }
         }
     }
-    if expandable.is_empty() {
+    if enum_capped {
         return vec![Atom {
             variant_idx,
             ty: Ty::Struct(fields.to_vec()),
+            bool_val: None,
+            struct_bool_fields: Vec::new(),
         }];
     }
-    let mut states = vec![fields.to_vec()];
+    let mut states: Vec<(Vec<(String, Ty)>, Vec<(String, bool)>)> =
+        vec![(fields.to_vec(), Vec::new())];
     for (field_i, lits) in expandable {
         let mut next = Vec::with_capacity(states.len() * lits.len());
-        for state in &states {
+        for (state, bools) in &states {
             for lit_ty in &lits {
                 let mut cloned = state.clone();
                 cloned[field_i].1 = lit_ty.clone();
-                next.push(cloned);
+                next.push((cloned, bools.clone()));
             }
         }
         states = next;
     }
+    for (fname, ty) in fields {
+        if *ty == Ty::Bool && states.len().saturating_mul(2) <= MAX_STRUCT_ENUM_EXPANSION {
+            let key = fname.to_ascii_lowercase();
+            let mut next = Vec::with_capacity(states.len() * 2);
+            for (state, bools) in &states {
+                for b in [true, false] {
+                    let mut cloned_bools = bools.clone();
+                    cloned_bools.push((key.clone(), b));
+                    next.push((state.clone(), cloned_bools));
+                }
+            }
+            states = next;
+        }
+    }
     states
         .into_iter()
-        .map(|fs| Atom {
+        .map(|(fs, struct_bool_fields)| Atom {
             variant_idx,
             ty: Ty::Struct(fs),
+            bool_val: None,
+            struct_bool_fields,
         })
         .collect()
 }
@@ -255,9 +305,21 @@ fn build_scrutinee_domain(ty: &Ty) -> ScrutineeDomain {
             for (vi, v) in variants.iter().enumerate() {
                 match v {
                     Ty::Struct(fs) => atoms.extend(expand_struct_enum_atoms(fs, Some(vi))),
+                    Ty::Bool => {
+                        for b in [true, false] {
+                            atoms.push(Atom {
+                                variant_idx: Some(vi),
+                                ty: Ty::Bool,
+                                bool_val: Some(b),
+                                struct_bool_fields: Vec::new(),
+                            });
+                        }
+                    }
                     other => atoms.push(Atom {
                         variant_idx: Some(vi),
                         ty: other.clone(),
+                        bool_val: None,
+                        struct_bool_fields: Vec::new(),
                     }),
                 }
             }
@@ -266,11 +328,30 @@ fn build_scrutinee_domain(ty: &Ty) -> ScrutineeDomain {
                 atoms: Some(atoms),
             }
         }
+        Ty::Bool => ScrutineeDomain {
+            orig_ty: ty.clone(),
+            atoms: Some(vec![
+                Atom {
+                    variant_idx: None,
+                    ty: Ty::Bool,
+                    bool_val: Some(true),
+                    struct_bool_fields: Vec::new(),
+                },
+                Atom {
+                    variant_idx: None,
+                    ty: Ty::Bool,
+                    bool_val: Some(false),
+                    struct_bool_fields: Vec::new(),
+                },
+            ]),
+        },
         Ty::StringLiteral(_) => ScrutineeDomain {
             orig_ty: ty.clone(),
             atoms: Some(vec![Atom {
                 variant_idx: None,
                 ty: ty.clone(),
+                bool_val: None,
+                struct_bool_fields: Vec::new(),
             }]),
         },
         Ty::Struct(fs) => ScrutineeDomain {
@@ -421,38 +502,131 @@ struct Scrutinee {
     narrow_path: Option<NarrowPath>,
 }
 
-fn extract_literal_pattern_value(
-    pat: &ast::LiteralPattern,
-) -> Option<(ScalarValue, Ty, Option<String>)> {
+enum LiteralPat {
+    Scalar {
+        scalar: ScalarValue,
+        ty: Ty,
+        str_val: Option<String>,
+        bool_val: Option<bool>,
+    },
+    Typed {
+        node: ast::TypedLiteral,
+        ty: Ty,
+    },
+}
+
+impl LiteralPat {
+    fn ty(&self) -> &Ty {
+        match self {
+            LiteralPat::Scalar { ty, .. } | LiteralPat::Typed { ty, .. } => ty,
+        }
+    }
+
+    fn str_val(&self) -> Option<&str> {
+        match self {
+            LiteralPat::Scalar { str_val, .. } => str_val.as_deref(),
+            LiteralPat::Typed { .. } => None,
+        }
+    }
+
+    fn bool_val(&self) -> Option<bool> {
+        match self {
+            LiteralPat::Scalar { bool_val, .. } => *bool_val,
+            LiteralPat::Typed { .. } => None,
+        }
+    }
+}
+
+fn typed_literal_ty(tl: &ast::TypedLiteral) -> Option<Ty> {
+    if tl.date_kw().is_some() {
+        Some(Ty::Date)
+    } else if tl.time_kw().is_some() {
+        Some(Ty::Time)
+    } else if tl.datetime_kw().is_some() {
+        Some(Ty::Datetime)
+    } else if tl.timestamp_kw().is_some() {
+        Some(Ty::Timestamp)
+    } else if tl.numeric_kw().is_some() || tl.decimal_kw().is_some() {
+        Some(Ty::Numeric)
+    } else if tl.bignumeric_kw().is_some() || tl.bigdecimal_kw().is_some() {
+        Some(Ty::BigNumeric)
+    } else {
+        None
+    }
+}
+
+fn extract_literal_pattern(pat: &ast::LiteralPattern) -> Result<LiteralPat, String> {
+    if let Some(tl) = pat.typed_literal() {
+        let Some(ty) = typed_literal_ty(&tl) else {
+            return Err(format!(
+                "Unsupported typed literal pattern `{}`",
+                tl.syntax().text()
+            ));
+        };
+        return Ok(LiteralPat::Typed { node: tl, ty });
+    }
     let neg = pat
         .syntax()
         .children_with_tokens()
         .any(|c| c.kind() == avenger_sql_syntax::SyntaxKind::MINUS);
-    let lit_node = pat.literal()?;
-    let val = lit_node.string_value();
-    if let Some(s) = val {
-        return Some((
-            ScalarValue::Utf8View(Some(s.clone())),
-            Ty::StringLiteral(s.clone()),
-            Some(s),
-        ));
+    let lit_node = pat
+        .literal()
+        .ok_or_else(|| "Invalid literal pattern".to_string())?;
+    if let Some(s) = lit_node.string_value() {
+        return Ok(LiteralPat::Scalar {
+            scalar: ScalarValue::Utf8View(Some(s.clone())),
+            ty: Ty::StringLiteral(s.clone()),
+            str_val: Some(s),
+            bool_val: None,
+        });
     }
     if let Some(b) = lit_node.bytes_value() {
-        return Some((ScalarValue::Binary(Some(b)), Ty::Bytes, None));
+        return Ok(LiteralPat::Scalar {
+            scalar: ScalarValue::Binary(Some(b)),
+            ty: Ty::Bytes,
+            str_val: None,
+            bool_val: None,
+        });
     }
     if let Some(i) = lit_node.int_value() {
-        let i = i64::try_from(i).ok()?;
-        let v = if neg { i.checked_neg()? } else { i };
-        return Some((ScalarValue::Int64(Some(v)), Ty::Int64, None));
+        let i = i64::try_from(i)
+            .map_err(|_| format!("Integer literal pattern `{}` is out of INT64 range", pat.syntax().text()))?;
+        let v = if neg {
+            i.checked_neg()
+                .ok_or_else(|| format!("Integer literal pattern `{}` is out of INT64 range", pat.syntax().text()))?
+        } else {
+            i
+        };
+        return Ok(LiteralPat::Scalar {
+            scalar: ScalarValue::Int64(Some(v)),
+            ty: Ty::Int64,
+            str_val: None,
+            bool_val: None,
+        });
     }
     if let Some(f) = lit_node.float_value() {
         let v = if neg { -f } else { f };
-        return Some((ScalarValue::Float64(Some(v)), Ty::Float64, None));
+        return Ok(LiteralPat::Scalar {
+            scalar: ScalarValue::Float64(Some(v)),
+            ty: Ty::Float64,
+            str_val: None,
+            bool_val: None,
+        });
     }
-    match lit_node.kind()? {
-        ast::LiteralKind::True => Some((ScalarValue::Boolean(Some(true)), Ty::Bool, None)),
-        ast::LiteralKind::False => Some((ScalarValue::Boolean(Some(false)), Ty::Bool, None)),
-        _ => None,
+    match lit_node.kind() {
+        Some(ast::LiteralKind::True) => Ok(LiteralPat::Scalar {
+            scalar: ScalarValue::Boolean(Some(true)),
+            ty: Ty::Bool,
+            str_val: None,
+            bool_val: Some(true),
+        }),
+        Some(ast::LiteralKind::False) => Ok(LiteralPat::Scalar {
+            scalar: ScalarValue::Boolean(Some(false)),
+            ty: Ty::Bool,
+            str_val: None,
+            bool_val: Some(false),
+        }),
+        _ => Err(format!("Invalid literal pattern `{}`", pat.syntax().text())),
     }
 }
 
@@ -539,6 +713,11 @@ fn atom_matches_literal(atom_ty: &Ty, lit_ty: &Ty) -> bool {
     match (atom_ty, lit_ty) {
         (Ty::String, Ty::StringLiteral(_)) => true,
         (Ty::StringLiteral(a), Ty::StringLiteral(b)) => a == b,
+        (Ty::Float64 | Ty::Numeric | Ty::BigNumeric, Ty::Int64) => true,
+        (Ty::Numeric | Ty::BigNumeric | Ty::Float64, Ty::Float64) => true,
+        (Ty::BigNumeric | Ty::Float64, Ty::Numeric) => true,
+        (Ty::Float64, Ty::BigNumeric) => true,
+        (Ty::Datetime, Ty::Date) => true,
         (Ty::Union(vs), _) if atom_ty.is_string_enum() => {
             vs.iter().any(|v| atom_matches_literal(v, lit_ty))
         }
@@ -660,7 +839,7 @@ impl Pass<'_> {
         let orig_tys: Vec<Ty> = scrutinees.iter().map(|s| s.ty.clone()).collect();
         let mut domain = ProductDomain::from_types(&orig_tys);
 
-        let mut origin_candidates: Vec<Ty> = Vec::new();
+        let mut origin_candidates: Vec<narrow::OriginShape> = Vec::new();
         let mut conds: Vec<Expr> = Vec::new();
         let mut results: Vec<Expr> = Vec::new();
         let mut seen_catch_all = false;
@@ -750,7 +929,7 @@ impl Pass<'_> {
                 };
                 let res_ast = arm.result()?;
                 if let Some(eff) = self.effective_narrowings(body_scope) {
-                    if let Some(orig) = narrow::branch_origin_union(&res_ast, &eff) {
+                    if let Some(orig) = narrow::branch_origin_shape(&res_ast, &eff) {
                         origin_candidates.push(orig);
                     }
                 }
@@ -778,7 +957,7 @@ impl Pass<'_> {
                 ..scope
             };
             if let Some(eff) = self.effective_narrowings(else_scope) {
-                if let Some(orig) = narrow::branch_origin_union(&else_ast, &eff) {
+                if let Some(orig) = narrow::branch_origin_shape(&else_ast, &eff) {
                     origin_candidates.push(orig);
                 }
             }
@@ -1558,27 +1737,82 @@ impl Pass<'_> {
                 is_null_pattern: true,
             }),
             ast::Pattern::LiteralPattern(lp) => {
-                let (scalar, lit_ty, str_opt) = extract_literal_pattern_value(lp)?;
+                let lit_pat = match extract_literal_pattern(lp) {
+                    Ok(p) => p,
+                    Err(msg) => {
+                        self.error(range, msg);
+                        return None;
+                    }
+                };
+                let lit_ty = lit_pat.ty();
+                let str_opt = lit_pat.str_val();
+                let bool_opt = lit_pat.bool_val();
                 if let Ty::Union(orig_vs) = orig_ty {
-                    if let Some(ref s) = str_opt {
-                        let matched_vs: Vec<usize> = orig_vs
+                    let match_res = if str_opt.is_some() {
+                        let str_matches: Vec<usize> = orig_vs
                             .iter()
                             .enumerate()
-                            .filter(|(_, v)| matches!(v, Ty::StringLiteral(vs) if vs == s))
-                            .map(|(i, _)| i)
+                            .filter_map(|(i, v)| match v {
+                                Ty::StringLiteral(s) if Some(s.as_str()) == str_opt => Some(i),
+                                Ty::String => Some(i),
+                                _ => None,
+                            })
                             .collect();
-                        if matched_vs.is_empty() {
-                            self.error(
-                                range,
-                                format!("Literal '{}' cannot match type {orig_ty}", s),
-                            );
+                        let exact_lit = str_matches
+                            .iter()
+                            .copied()
+                            .find(|&i| matches!(orig_vs[i], Ty::StringLiteral(_)));
+                        if let Some(i) = exact_lit {
+                            Ok(i)
+                        } else if str_matches.len() == 1 {
+                            Ok(str_matches[0])
+                        } else if str_matches.is_empty() {
+                            Err(format!("Literal '{}' cannot match type {orig_ty}", str_opt.unwrap()))
+                        } else {
+                            Err(format!(
+                                "Literal '{}' ambiguously matches multiple variants of {orig_ty}",
+                                str_opt.unwrap()
+                            ))
+                        }
+                    } else {
+                        let mut best: Option<(u32, Vec<usize>)> = None;
+                        for (i, v) in orig_vs.iter().enumerate() {
+                            if let Some(cost) = crate::library::form::coercion_value(lit_ty, true, str_opt, v) {
+                                match &mut best {
+                                    None => best = Some((cost, vec![i])),
+                                    Some((bc, idxs)) if cost < *bc => {
+                                        *bc = cost;
+                                        *idxs = vec![i];
+                                    }
+                                    Some((bc, idxs)) if cost == *bc => idxs.push(i),
+                                    _ => {}
+                                }
+                            }
+                        }
+                        match best {
+                            Some((_, idxs)) if idxs.len() == 1 => Ok(idxs[0]),
+                            Some((_, _)) => Err(format!(
+                                "Literal pattern of type {lit_ty} ambiguously matches multiple variants of {orig_ty}"
+                            )),
+                            None => Err(format!(
+                                "Literal pattern of type {lit_ty} cannot match type {orig_ty}"
+                            )),
+                        }
+                    };
+                    let vi = match match_res {
+                        Ok(i) => i,
+                        Err(msg) => {
+                            self.error(range, msg);
                             return None;
                         }
-                        let (pred, _, _) = subset_expr_and_pred(scrutinee, orig_ty, &matched_vs);
+                    };
+                    let variant_ty = &orig_vs[vi];
+                    if matches!(variant_ty, Ty::StringLiteral(_)) {
+                        let (pred, _, _) = subset_expr_and_pred(scrutinee, orig_ty, &[vi]);
                         let matched_atoms = atoms.map(|list| {
                             list.iter()
                                 .enumerate()
-                                .filter(|(_, a)| atom_matches_literal(&a.ty, &lit_ty))
+                                .filter(|(_, a)| a.variant_idx == Some(vi))
                                 .map(|(i, _)| i)
                                 .collect()
                         });
@@ -1588,38 +1822,103 @@ impl Pass<'_> {
                             per_pos_possible_atoms: vec![matched_atoms.clone()],
                             per_pos_atoms: vec![matched_atoms],
                             matches_null: false,
-                            narrowed_ty: lit_ty,
+                            narrowed_ty: variant_ty.clone(),
                             is_null_pattern: false,
                         });
                     }
-                }
-                if let Ty::StringLiteral(expected_s) = orig_ty {
-                    if str_opt.as_deref() != Some(expected_s.as_str()) {
-                        self.error(
-                            range,
-                            format!("Literal pattern cannot match singleton type {orig_ty}"),
-                        );
-                        return None;
+                    if *variant_ty == Ty::Bool {
+                        if let Some(b) = bool_opt {
+                            let (tag_pred, unpacked_val, _) =
+                                subset_expr_and_pred(scrutinee, orig_ty, &[vi]);
+                            let pred = coerce_bool_and(tag_pred, unpacked_val.eq(lit(b)));
+                            let matched_atoms = atoms.map(|list| {
+                                list.iter()
+                                    .enumerate()
+                                    .filter(|(_, a)| {
+                                        a.variant_idx == Some(vi) && a.bool_val == Some(b)
+                                    })
+                                    .map(|(i, _)| i)
+                                    .collect()
+                            });
+                            return Some(CompiledPattern {
+                                predicate: pred,
+                                bindings: Vec::new(),
+                                per_pos_possible_atoms: vec![matched_atoms.clone()],
+                                per_pos_atoms: vec![matched_atoms],
+                                matches_null: false,
+                                narrowed_ty: Ty::Bool,
+                                is_null_pattern: false,
+                            });
+                        }
                     }
+                    let (tag_pred, unpacked_val, _) =
+                        subset_expr_and_pred(scrutinee, orig_ty, &[vi]);
+                    let rhs = self.coerce_literal_pat_expr(&lit_pat, variant_ty)?;
+                    let pred = coerce_bool_and(tag_pred, unpacked_val.eq(rhs));
+                    let possible_atoms = atoms.map(|list| {
+                        list.iter()
+                            .enumerate()
+                            .filter(|(_, a)| a.variant_idx == Some(vi))
+                            .map(|(i, _)| i)
+                            .collect()
+                    });
+                    return Some(CompiledPattern {
+                        predicate: pred,
+                        bindings: Vec::new(),
+                        per_pos_atoms: vec![Some(Vec::new())],
+                        per_pos_possible_atoms: vec![possible_atoms],
+                        matches_null: false,
+                        narrowed_ty: variant_ty.clone(),
+                        is_null_pattern: false,
+                    });
                 }
+                if !atom_matches_literal(orig_ty, lit_ty) {
+                    let msg = if matches!(orig_ty, Ty::StringLiteral(_)) {
+                        format!("Literal pattern cannot match singleton type {orig_ty}")
+                    } else {
+                        format!(
+                            "Literal pattern of type {lit_ty} cannot match scrutinee of type {orig_ty}"
+                        )
+                    };
+                    self.error(range, msg);
+                    return None;
+                }
+                let rhs = self.coerce_literal_pat_expr(&lit_pat, orig_ty)?;
                 let pred = scrutinee
                     .clone()
                     .is_not_null()
-                    .and(scrutinee.clone().eq(Expr::Literal(scalar, None)));
-                let matched_atoms = atoms.map(|list| {
-                    list.iter()
-                        .enumerate()
-                        .filter(|(_, a)| atom_matches_literal(&a.ty, &lit_ty))
-                        .map(|(i, _)| i)
-                        .collect()
-                });
+                    .and(scrutinee.clone().eq(rhs));
+                let matched_atoms = if *orig_ty == Ty::Bool {
+                    atoms.map(|list| {
+                        list.iter()
+                            .enumerate()
+                            .filter(|(_, a)| a.bool_val == bool_opt)
+                            .map(|(i, _)| i)
+                            .collect()
+                    })
+                } else if matches!(orig_ty, Ty::StringLiteral(_)) {
+                    atoms.map(|list| (0..list.len()).collect())
+                } else {
+                    atoms.map(|list| {
+                        list.iter()
+                            .enumerate()
+                            .filter(|(_, a)| atom_matches_literal(&a.ty, lit_ty))
+                            .map(|(i, _)| i)
+                            .collect()
+                    })
+                };
+                let narrowed_ty = if matches!(orig_ty, Ty::StringLiteral(_)) {
+                    lit_ty.clone()
+                } else {
+                    orig_ty.clone()
+                };
                 Some(CompiledPattern {
                     predicate: pred,
                     bindings: Vec::new(),
                     per_pos_possible_atoms: vec![matched_atoms.clone()],
                     per_pos_atoms: vec![matched_atoms],
                     matches_null: false,
-                    narrowed_ty: lit_ty,
+                    narrowed_ty,
                     is_null_pattern: false,
                 })
             }
@@ -1634,25 +1933,13 @@ impl Pass<'_> {
                     self.compile_pattern(&inner_ast, scrutinee, active_ty, orig_ty, atoms)?;
                 let name = ap.name()?;
                 let text = name.text()?;
-                let (val, val_ty) = if compiled.is_null_pattern {
-                    (Expr::Literal(ScalarValue::Null, None), Ty::Null)
-                } else if let Ty::Union(_) = orig_ty {
-                    let idxs = matching_variant_indices(orig_ty, &compiled.narrowed_ty);
-                    if idxs.is_empty() {
-                        (scrutinee.clone(), compiled.narrowed_ty.clone())
-                    } else {
-                        let (_, v, t) = subset_expr_and_pred(scrutinee, orig_ty, &idxs);
-                        (v, t)
-                    }
-                } else {
-                    (scrutinee.clone(), compiled.narrowed_ty.clone())
-                };
-                compiled.bindings.push(PatBinding {
-                    name: text,
-                    at: name.syntax().text_range(),
-                    expr: val,
-                    ty: val_ty,
-                });
+                compiled.bindings.push(build_as_binding(
+                    text,
+                    name.syntax().text_range(),
+                    scrutinee,
+                    orig_ty,
+                    &compiled,
+                ));
                 Some(compiled)
             }
             ast::Pattern::OrPattern(or) => {
@@ -1756,14 +2043,14 @@ impl Pass<'_> {
             .collect();
 
         // Collect literal field constraints first for variant disambiguation & errors.
-        let mut lit_constraints: Vec<(String, String)> = Vec::new();
+        let mut lit_constraints: Vec<(String, Vec<String>)> = Vec::new();
         let mut mentioned_names: Vec<String> = Vec::new();
         for fe in &field_entries {
             let fname = fe.name()?.text()?;
             mentioned_names.push(fname.to_ascii_lowercase());
-            if let Some(ast::Pattern::LiteralPattern(lp)) = fe.pattern() {
-                if let Some(s) = lp.literal().and_then(|l| l.string_value()) {
-                    lit_constraints.push((fname.to_ascii_lowercase(), s));
+            if let Some(sub) = fe.pattern() {
+                if let Some(lits) = extract_string_literal_set(&sub) {
+                    lit_constraints.push((fname.to_ascii_lowercase(), lits));
                 }
             }
         }
@@ -1809,6 +2096,7 @@ impl Pass<'_> {
 
         let mut matching_variants: Vec<(Option<usize>, Vec<(String, Ty)>)> = Vec::new();
         let mut missing_field_hint: Option<Vec<String>> = None;
+        let mut missing_by_field_lit: Vec<(usize, String, Vec<String>)> = Vec::new();
         for (vi, fs) in &candidates {
             let has_all_mentioned = mentioned_names
                 .iter()
@@ -1816,11 +2104,13 @@ impl Pass<'_> {
             if !has_all_mentioned {
                 continue;
             }
-            let lits_ok = lit_constraints.iter().all(|(k, want)| {
+            let lits_ok = lit_constraints.iter().all(|(k, wants)| {
                 let Some(ft) = struct_field_ty(fs, k) else {
                     return false;
                 };
-                atom_matches_literal(ft, &Ty::StringLiteral(want.clone()))
+                wants
+                    .iter()
+                    .any(|want| atom_matches_literal(ft, &Ty::StringLiteral(want.clone())))
             });
             if !lits_ok {
                 continue;
@@ -1842,7 +2132,24 @@ impl Pass<'_> {
                     .collect();
                 if !missing.is_empty() {
                     if missing_field_hint.is_none() {
-                        missing_field_hint = Some(missing);
+                        missing_field_hint = Some(missing.clone());
+                    }
+                    for (fi, fe) in field_entries.iter().enumerate() {
+                        let Some(k) = fe.name().and_then(|n| n.text()) else {
+                            continue;
+                        };
+                        let Some(ft) = struct_field_ty(fs, &k) else {
+                            continue;
+                        };
+                        if let Some(sub) = fe.pattern() {
+                            if let Some(lits) = extract_string_literal_set(&sub) {
+                                for l in lits {
+                                    if atom_matches_literal(ft, &Ty::StringLiteral(l.clone())) {
+                                        missing_by_field_lit.push((fi, l, missing.clone()));
+                                    }
+                                }
+                            }
+                        }
                     }
                     continue;
                 }
@@ -1870,6 +2177,8 @@ impl Pass<'_> {
         }
 
         // Compile each matching variant independently, then combine.
+        let is_union_scrutinee = matches!(orig_ty, Ty::Union(_));
+        let mut field_alt_hits: Vec<Option<Vec<bool>>> = vec![None; field_entries.len()];
         let mut per_variant: Vec<(Expr, Vec<PatBinding>, Option<usize>, Ty)> = Vec::new();
         for (vi, fs) in &matching_variants {
             let (base_pred, struct_expr) = match vi {
@@ -1884,7 +2193,7 @@ impl Pass<'_> {
             };
             let mut v_pred = base_pred;
             let mut v_bindings = Vec::new();
-            for fe in &field_entries {
+            for (fi, fe) in field_entries.iter().enumerate() {
                 let name_node = fe.name()?;
                 let fname = name_node.text()?;
                 let (canonical_name, ft) = fs
@@ -1894,13 +2203,12 @@ impl Pass<'_> {
                 let raw_get = get_field(struct_expr.clone(), canonical_name.as_str());
                 let field_val = crate::library::form::preserve_field(raw_get, &field_meta);
                 if let Some(sub_pat) = fe.pattern() {
-                    let sub_domain = build_scrutinee_domain(ft);
-                    let sub = self.compile_pattern(
+                    let sub = self.compile_struct_field_pattern(
                         &sub_pat,
                         &field_val,
                         ft,
-                        ft,
-                        sub_domain.atoms.as_deref(),
+                        is_union_scrutinee,
+                        &mut field_alt_hits[fi],
                     )?;
                     v_pred = coerce_bool_and(v_pred, sub.predicate);
                     v_bindings.extend(sub.bindings);
@@ -1919,6 +2227,47 @@ impl Pass<'_> {
                 }
             }
             per_variant.push((v_pred, v_bindings, *vi, Ty::Struct(fs.clone())));
+        }
+
+        // Report any cross-variant or-pattern alternative that matched zero variants.
+        for (fi, (fe, hits_opt)) in field_entries.iter().zip(&field_alt_hits).enumerate() {
+            let Some(hits) = hits_opt else {
+                continue;
+            };
+            let Some(sub_pat) = fe.pattern() else {
+                continue;
+            };
+            let Some(alts) = unwrap_or_pattern_alts(&sub_pat) else {
+                continue;
+            };
+            for (alt, matched) in alts.iter().zip(hits) {
+                if !matched {
+                    let alt_lit = extract_string_literal_set(alt)
+                        .and_then(|v| v.into_iter().next());
+                    let alt_missing = alt_lit.as_deref().and_then(|lit_s| {
+                        missing_by_field_lit
+                            .iter()
+                            .find(|(mfi, ml, _)| *mfi == fi && ml == lit_s)
+                            .map(|(_, _, ms)| ms)
+                    });
+                    if let Some(missing) = alt_missing {
+                        self.report(
+                            alt.syntax().text_range(),
+                            format!(
+                                "Struct pattern omits field(s) {} without trailing `...`",
+                                missing.join(", ")
+                            ),
+                        )
+                        .help("add the missing fields or a trailing `...` to ignore remaining fields");
+                    } else {
+                        self.error(
+                            alt.syntax().text_range(),
+                            format!("Pattern alternative cannot match any variant of {orig_ty}"),
+                        );
+                    }
+                    return None;
+                }
+            }
         }
 
         // Combine across matching variants.
@@ -1979,7 +2328,7 @@ impl Pass<'_> {
 
         // Compute matched atoms (checking nested literal constraints on struct enum fields)
         // and possible atoms (superset including partial matches such as plain STRING literals).
-        let collect_struct_atoms = |check: fn(&ast::Pattern, &Ty) -> bool| {
+        let collect_struct_atoms = |check: fn(&ast::Pattern, &Ty, Option<bool>) -> bool| {
             atoms.map(|list| {
                 let mut out = Vec::new();
                 for (ai, atom) in list.iter().enumerate() {
@@ -1996,9 +2345,14 @@ impl Pass<'_> {
                         let Some(aft) = struct_field_ty(afs, &fname) else {
                             return false;
                         };
+                        let atom_bool = atom
+                            .struct_bool_fields
+                            .iter()
+                            .find(|(k, _)| k.eq_ignore_ascii_case(&fname))
+                            .map(|(_, b)| *b);
                         match fe.pattern() {
                             None | Some(ast::Pattern::WildcardPattern(_)) => true,
-                            Some(sub) => check(&sub, aft),
+                            Some(sub) => check(&sub, aft, atom_bool),
                         }
                     });
                     if fields_match {
@@ -2028,26 +2382,220 @@ impl Pass<'_> {
             is_null_pattern: false,
         })
     }
+
+    fn coerce_literal_pat_expr(&mut self, lp: &LiteralPat, target_ty: &Ty) -> Option<Expr> {
+        match lp {
+            LiteralPat::Scalar { scalar, ty, .. } => {
+                if same_type(target_ty, ty) {
+                    return Some(Expr::Literal(scalar.clone(), None));
+                }
+                match (target_ty, ty) {
+                    (Ty::String, Ty::StringLiteral(_)) => {
+                        Some(Expr::Literal(scalar.clone(), None))
+                    }
+                    (Ty::StringLiteral(a), Ty::StringLiteral(b)) => {
+                        (a == b).then(|| Expr::Literal(scalar.clone(), None))
+                    }
+                    (Ty::Float64, Ty::Int64) => match scalar {
+                        ScalarValue::Int64(Some(i)) => {
+                            Some(Expr::Literal(ScalarValue::Float64(Some(*i as f64)), None))
+                        }
+                        _ => None,
+                    },
+                    (Ty::Numeric | Ty::BigNumeric, Ty::Int64 | Ty::Float64) => {
+                        Some(target_ty.cast(Expr::Literal(scalar.clone(), None)))
+                    }
+                    _ => None,
+                }
+            }
+            LiteralPat::Typed { node, ty } => {
+                if !atom_matches_literal(target_ty, ty) {
+                    return None;
+                }
+                let expr = self.typed_literal(node)?;
+                Some(if same_type(target_ty, ty) {
+                    expr
+                } else {
+                    target_ty.cast(expr)
+                })
+            }
+        }
+    }
+
+    /// Compile a struct field sub-pattern against one candidate variant's field type, filtering
+    /// cross-variant `OrPattern` alternatives to those compatible with `ft` and recording hits.
+    fn compile_struct_field_pattern(
+        &mut self,
+        sub_pat: &ast::Pattern,
+        field_val: &Expr,
+        ft: &Ty,
+        is_union_scrutinee: bool,
+        alt_hits: &mut Option<Vec<bool>>,
+    ) -> Option<CompiledPattern> {
+        match sub_pat {
+            ast::Pattern::TuplePattern(tp) => {
+                let subs: Vec<ast::Pattern> = tp.patterns().collect();
+                if subs.len() == 1 {
+                    return self.compile_struct_field_pattern(
+                        &subs[0],
+                        field_val,
+                        ft,
+                        is_union_scrutinee,
+                        alt_hits,
+                    );
+                }
+            }
+            ast::Pattern::AsPattern(ap) => {
+                let inner_ast = ap.pattern()?;
+                let mut compiled = self.compile_struct_field_pattern(
+                    &inner_ast,
+                    field_val,
+                    ft,
+                    is_union_scrutinee,
+                    alt_hits,
+                )?;
+                let name = ap.name()?;
+                let text = name.text()?;
+                compiled.bindings.push(build_as_binding(
+                    text,
+                    name.syntax().text_range(),
+                    field_val,
+                    ft,
+                    &compiled,
+                ));
+                return Some(compiled);
+            }
+            ast::Pattern::OrPattern(or) if is_union_scrutinee => {
+                let alts: Vec<ast::Pattern> = or.patterns().collect();
+                let hits = alt_hits.get_or_insert_with(|| vec![false; alts.len()]);
+                let mut compat_alts = Vec::new();
+                for (i, alt) in alts.iter().enumerate() {
+                    if pattern_could_match_atom_ty(alt, ft, None) {
+                        hits[i] = true;
+                        compat_alts.push(alt.clone());
+                    }
+                }
+                if !compat_alts.is_empty() {
+                    let sub_domain = build_scrutinee_domain(ft);
+                    return self.compile_or_patterns(
+                        &compat_alts,
+                        or.syntax().text_range(),
+                        |pass, alt| {
+                            pass.compile_pattern(
+                                alt,
+                                field_val,
+                                ft,
+                                ft,
+                                sub_domain.atoms.as_deref(),
+                            )
+                        },
+                    );
+                }
+            }
+            _ => {}
+        }
+        let sub_domain = build_scrutinee_domain(ft);
+        self.compile_pattern(
+            sub_pat,
+            field_val,
+            ft,
+            ft,
+            sub_domain.atoms.as_deref(),
+        )
+    }
 }
 
-/// Conservatively check whether a field sub-pattern completely covers `atom_ty`.
-fn pattern_covers_atom_ty(pat: &ast::Pattern, atom_ty: &Ty) -> bool {
+fn build_as_binding(
+    name: String,
+    at: TextRange,
+    scrutinee: &Expr,
+    orig_ty: &Ty,
+    compiled: &CompiledPattern,
+) -> PatBinding {
+    let (val, val_ty) = if compiled.is_null_pattern {
+        (Expr::Literal(ScalarValue::Null, None), Ty::Null)
+    } else if let Ty::Union(_) = orig_ty {
+        let idxs = matching_variant_indices(orig_ty, &compiled.narrowed_ty);
+        if idxs.is_empty() {
+            (scrutinee.clone(), compiled.narrowed_ty.clone())
+        } else {
+            let (_, v, t) = subset_expr_and_pred(scrutinee, orig_ty, &idxs);
+            (v, t)
+        }
+    } else {
+        (scrutinee.clone(), compiled.narrowed_ty.clone())
+    };
+    PatBinding {
+        name,
+        at,
+        expr: val,
+        ty: val_ty,
+    }
+}
+
+fn unwrap_single_wrapper(pat: &ast::Pattern) -> Option<ast::Pattern> {
     match pat {
-        ast::Pattern::WildcardPattern(_) => true,
-        ast::Pattern::LiteralPattern(lp) => extract_literal_pattern_value(lp).is_some_and(
-            |(_, lit_ty, _)| matches!(lit_ty, Ty::StringLiteral(_)) && same_type(atom_ty, &lit_ty),
-        ),
-        ast::Pattern::OrPattern(or) => or.patterns().any(|p| pattern_covers_atom_ty(&p, atom_ty)),
-        ast::Pattern::AsPattern(ap) => ap
-            .pattern()
-            .is_some_and(|p| pattern_covers_atom_ty(&p, atom_ty)),
+        ast::Pattern::AsPattern(ap) => ap.pattern(),
         ast::Pattern::TuplePattern(tp) => {
             let mut subs = tp.patterns();
             match (subs.next(), subs.next()) {
-                (Some(only), None) => pattern_covers_atom_ty(&only, atom_ty),
-                _ => false,
+                (Some(only), None) => Some(only),
+                _ => None,
             }
         }
+        _ => None,
+    }
+}
+
+/// Extract a deduplicated list of string literal values from a pattern made solely of string
+/// literals joined by `|` (optionally wrapped in parentheses or `AS`).
+fn extract_string_literal_set(pat: &ast::Pattern) -> Option<Vec<String>> {
+    if let Some(inner) = unwrap_single_wrapper(pat) {
+        return extract_string_literal_set(&inner);
+    }
+    match pat {
+        ast::Pattern::LiteralPattern(lp) => Some(vec![lp.literal()?.string_value()?]),
+        ast::Pattern::OrPattern(or) => {
+            let mut out = Vec::new();
+            for alt in or.patterns() {
+                for s in extract_string_literal_set(&alt)? {
+                    if !out.contains(&s) {
+                        out.push(s);
+                    }
+                }
+            }
+            (!out.is_empty()).then_some(out)
+        }
+        _ => None,
+    }
+}
+
+/// Unwrap outer 1-element `TuplePattern` and `AsPattern` wrappers to reach an `OrPattern`'s
+/// alternatives.
+fn unwrap_or_pattern_alts(pat: &ast::Pattern) -> Option<Vec<ast::Pattern>> {
+    if let Some(inner) = unwrap_single_wrapper(pat) {
+        return unwrap_or_pattern_alts(&inner);
+    }
+    match pat {
+        ast::Pattern::OrPattern(or) => Some(or.patterns().collect()),
+        _ => None,
+    }
+}
+
+/// Conservatively check whether a field sub-pattern completely covers `atom_ty`.
+fn pattern_covers_atom_ty(pat: &ast::Pattern, atom_ty: &Ty, atom_bool: Option<bool>) -> bool {
+    if let Some(inner) = unwrap_single_wrapper(pat) {
+        return pattern_covers_atom_ty(&inner, atom_ty, atom_bool);
+    }
+    match pat {
+        ast::Pattern::WildcardPattern(_) => true,
+        ast::Pattern::LiteralPattern(lp) => extract_literal_pattern(lp).is_ok_and(|lit| {
+            (matches!(lit.ty(), Ty::StringLiteral(_)) && same_type(atom_ty, lit.ty()))
+                || (lit.bool_val().is_some() && lit.bool_val() == atom_bool)
+        }),
+        ast::Pattern::OrPattern(or) => or
+            .patterns()
+            .any(|p| pattern_covers_atom_ty(&p, atom_ty, atom_bool)),
         ast::Pattern::NullPattern(_) => false,
         ast::Pattern::StructPattern(sp) => {
             let Ty::Struct(fs) = atom_ty else {
@@ -2075,7 +2623,7 @@ fn pattern_covers_atom_ty(pat: &ast::Pattern, atom_ty: &Ty) -> bool {
                 };
                 match fe.pattern() {
                     None | Some(ast::Pattern::WildcardPattern(_)) => true,
-                    Some(sub) => pattern_covers_atom_ty(&sub, ft),
+                    Some(sub) => pattern_covers_atom_ty(&sub, ft, None),
                 }
             })
         }
@@ -2084,25 +2632,21 @@ fn pattern_covers_atom_ty(pat: &ast::Pattern, atom_ty: &Ty) -> bool {
 }
 
 /// Check whether a field sub-pattern could match some value of `atom_ty` at runtime.
-fn pattern_could_match_atom_ty(pat: &ast::Pattern, atom_ty: &Ty) -> bool {
+fn pattern_could_match_atom_ty(pat: &ast::Pattern, atom_ty: &Ty, atom_bool: Option<bool>) -> bool {
+    if let Some(inner) = unwrap_single_wrapper(pat) {
+        return pattern_could_match_atom_ty(&inner, atom_ty, atom_bool);
+    }
     match pat {
         ast::Pattern::WildcardPattern(_) => true,
-        ast::Pattern::LiteralPattern(lp) => extract_literal_pattern_value(lp)
-            .is_some_and(|(_, lit_ty, _)| atom_matches_literal(atom_ty, &lit_ty)),
+        ast::Pattern::LiteralPattern(lp) => extract_literal_pattern(lp).is_ok_and(|lit| {
+            match (lit.bool_val(), atom_bool) {
+                (Some(lb), Some(ab)) => lb == ab,
+                _ => atom_matches_literal(atom_ty, lit.ty()),
+            }
+        }),
         ast::Pattern::OrPattern(or) => or
             .patterns()
-            .any(|p| pattern_could_match_atom_ty(&p, atom_ty)),
-        ast::Pattern::AsPattern(ap) => ap
-            .pattern()
-            .is_some_and(|p| pattern_could_match_atom_ty(&p, atom_ty)),
-        ast::Pattern::TuplePattern(tp) => {
-            let mut subs = tp.patterns();
-            match (subs.next(), subs.next()) {
-                (Some(only), None) => pattern_could_match_atom_ty(&only, atom_ty),
-                _ => true,
-            }
-        }
-        ast::Pattern::NullPattern(_) => true,
+            .any(|p| pattern_could_match_atom_ty(&p, atom_ty, atom_bool)),
         _ => true,
     }
 }

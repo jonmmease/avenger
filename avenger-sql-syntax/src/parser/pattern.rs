@@ -9,36 +9,35 @@ use crate::{
 };
 
 impl Parser<'_> {
-    /// Parse a value pattern: `p1 | p2 | ...`.
+    /// Parse a value pattern: `p1 | p2 | ... [AS <name>]`.
     pub(super) fn pattern(&mut self) -> Option<CompletedMarker> {
         if !self.enter() {
             return None;
         }
-        let first = self.as_pattern();
-        let result = match first {
-            Some(first) if self.at(BIT_OR) => {
-                let marker = first.precede(self);
-                while self.eat(BIT_OR) {
-                    self.as_pattern();
-                }
-                Some(marker.complete(self, OR_PATTERN))
+        let result = self.or_pattern().map(|base| {
+            if !self.at_keyword("AS") {
+                return base;
             }
-            other => other,
-        };
+            let marker = base.precede(self);
+            self.bump_keyword();
+            self.name(NameRole::Alias);
+            marker.complete(self, AS_PATTERN)
+        });
         self.leave();
         result
     }
 
-    /// Parse `<atomic> [AS <name>]`.
-    fn as_pattern(&mut self) -> Option<CompletedMarker> {
-        let base = self.atomic_pattern()?;
-        if !self.at_keyword("AS") {
-            return Some(base);
+    /// Parse `<atomic> (| <atomic>)*`.
+    fn or_pattern(&mut self) -> Option<CompletedMarker> {
+        let first = self.atomic_pattern()?;
+        if !self.at(BIT_OR) {
+            return Some(first);
         }
-        let marker = base.precede(self);
-        self.bump_keyword();
-        self.name(NameRole::Alias);
-        Some(marker.complete(self, AS_PATTERN))
+        let marker = first.precede(self);
+        while self.eat(BIT_OR) {
+            self.atomic_pattern();
+        }
+        Some(marker.complete(self, OR_PATTERN))
     }
 
     /// Parse a single non-`|`, non-`AS` pattern.
@@ -97,6 +96,15 @@ impl Parser<'_> {
             WORD if self.nth_text(0) == "_" => {
                 self.bump();
                 WILDCARD_PATTERN
+            }
+            WORD if matches!(self.nth(1), STRING | BYTES)
+                && super::expr::is_typed_literal_keyword(&self.nth_text(0)) =>
+            {
+                let tl = self.start();
+                self.bump_keyword();
+                self.string_literal();
+                tl.complete(self, TYPED_LITERAL);
+                LITERAL_PATTERN
             }
             _ if self.at_ident() => {
                 if self.named_struct_pattern_ahead() {

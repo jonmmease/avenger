@@ -127,6 +127,10 @@ const TYPED_LITERALS: &[&str] = &[
     "JSON",
 ];
 
+pub(super) fn is_typed_literal_keyword(word: &str) -> bool {
+    TYPED_LITERALS.contains(&word.to_ascii_uppercase().as_str())
+}
+
 impl Parser<'_> {
     // --- Names ---
 

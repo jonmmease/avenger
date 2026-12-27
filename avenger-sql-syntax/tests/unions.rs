@@ -165,3 +165,104 @@ fn match_and_pipe_match_parse_and_format_stably() {
     let missing_when = parse("FROM t |> MATCH x END;");
     assert!(!missing_when.diagnostics().is_empty(), "expected missing WHEN error");
 }
+
+#[test]
+fn match_or_binds_tighter_than_as() {
+    let parse_check = |sql: &str| {
+        let parsed = parse(sql);
+        assert!(
+            parsed.diagnostics().is_empty(),
+            "{sql}: {:?}",
+            parsed.diagnostics()
+        );
+        let formatted = format(sql, Role::Script);
+        assert!(
+            parse(&formatted).diagnostics().is_empty(),
+            "{formatted}: {:?}",
+            parse(&formatted).diagnostics()
+        );
+        assert_eq!(format(&formatted, Role::Script), formatted);
+        parsed
+    };
+
+    // `{ kind: 'idle' } | { kind: 'playing' } AS m` -> AS_PATTERN(OR_PATTERN(...)).
+    let parsed_or_as = parse_check(
+        "FROM t |> SELECT MATCH x WHEN { kind: 'idle' } | { kind: 'playing' } AS m THEN 1 END;",
+    );
+    let as_pat = parsed_or_as
+        .syntax()
+        .descendants()
+        .find_map(ast::AsPattern::cast)
+        .expect("AsPattern");
+    assert!(
+        matches!(as_pat.pattern(), Some(ast::Pattern::OrPattern(_))),
+        "expected OR_PATTERN inside AS_PATTERN, got {:?}",
+        as_pat.pattern()
+    );
+
+    // `{ kind: 'idle' | 'playing' AS k }` -> AS_PATTERN(OR_PATTERN('idle', 'playing')).
+    let parsed_field =
+        parse_check("FROM t |> SELECT MATCH x WHEN { kind: 'idle' | 'playing' AS k } THEN 1 END;");
+    let field_as = parsed_field
+        .syntax()
+        .descendants()
+        .find_map(ast::AsPattern::cast)
+        .expect("AsPattern");
+    assert!(
+        matches!(field_as.pattern(), Some(ast::Pattern::OrPattern(_))),
+        "expected OR_PATTERN inside field AS_PATTERN, got {:?}",
+        field_as.pattern()
+    );
+
+    // `Circle | Rect AS shape` -> AS_PATTERN(OR_PATTERN(TYPE_PATTERN, TYPE_PATTERN)).
+    let parsed_or_types =
+        parse_check("FROM t |> SELECT MATCH x WHEN Circle | Rect AS shape THEN 1 END;");
+    let or_types_as = parsed_or_types
+        .syntax()
+        .descendants()
+        .find_map(ast::AsPattern::cast)
+        .expect("AsPattern");
+    let Some(ast::Pattern::OrPattern(or_pat)) = or_types_as.pattern() else {
+        panic!(
+            "expected OrPattern inside AsPattern, got {:?}",
+            or_types_as.pattern()
+        );
+    };
+    assert_eq!(or_pat.patterns().count(), 2);
+    assert!(
+        or_pat
+            .patterns()
+            .all(|p| matches!(p, ast::Pattern::TypePattern(_))),
+        "expected TypePattern alternatives inside OrPattern"
+    );
+
+    let or_bytes = parse_check("FROM t |> SELECT MATCH x WHEN A | b'foo' THEN 1 END;");
+    assert!(
+        or_bytes
+            .syntax()
+            .descendants()
+            .any(|n| ast::OrPattern::can_cast(n.kind())),
+        "expected OR_PATTERN for `A | b'foo'`"
+    );
+
+    // Typed literal patterns parse and format stably.
+    for sql in [
+        "FROM t |> SELECT MATCH x WHEN NUMERIC '1.5' THEN 1 ELSE 0 END;",
+        "FROM t |> SELECT MATCH x WHEN DATE '2024-01-01' THEN 1 ELSE 0 END;",
+        "FROM t |> SELECT MATCH x WHEN A | NUMERIC '2.5' THEN 1 ELSE 0 END;",
+    ] {
+        let parsed = parse(sql);
+        assert!(
+            parsed.diagnostics().is_empty(),
+            "{sql}: {:?}",
+            parsed.diagnostics()
+        );
+        let formatted = format(sql, Role::Script);
+        assert!(
+            parse(&formatted).diagnostics().is_empty(),
+            "{formatted}: {:?}",
+            parse(&formatted).diagnostics()
+        );
+        assert_eq!(format(&formatted, Role::Script), formatted);
+    }
+}

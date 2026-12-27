@@ -786,6 +786,7 @@ TypePattern =
 
 LiteralPattern =
   '-'? Literal
+| TypedLiteral
 
 NullPattern =
   'null'
