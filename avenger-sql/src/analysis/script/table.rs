@@ -35,13 +35,50 @@ pub(crate) struct Selected {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) enum GroupColumnSource {
+    /// Captured as a hygienic hidden column (`__cols_{param_idx}_{i}`) on `GROUP ROWS`.
+    Hidden(String),
+    /// Direct column expression when an aggregate function body does not read `GROUP ROWS`.
+    Direct(Expr),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct GroupSelected {
+    pub source: GroupColumnSource,
+    /// Original caller column name (preserved across forwarding and pipe operators).
+    pub name: String,
+    /// Declared element type from `COLUMNS<T>` (or `None` for untyped `COLUMNS`).
+    pub ty: Option<Ty>,
+    /// Caller's `Record` index carrying `OPTIONS (title = '...')`.
+    pub record: Option<usize>,
+    /// Caller's open-struct bound if any.
+    pub open_bound: Option<Ty>,
+    /// Actual caller column type observed at the call site (for post-inference checking).
+    pub actual_ty: Option<Ty>,
+    /// Unique origin `(scope_id, param_index, field_index)` for tracking across `SELECT`/`EXTEND`.
+    pub origin: (usize, usize, usize),
+}
+
+#[derive(Clone, Debug)]
 pub(crate) enum Binding {
     Columns {
         source: usize,
         many: bool,
         fields: Vec<Selected>,
     },
+    GroupColumns {
+        fields: Vec<GroupSelected>,
+    },
     Name(Option<String>),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SelectedItem {
+    pub name: String,
+    pub expr: Expr,
+    pub record: Option<usize>,
+    pub origin: Option<super::super::rows::InputColumn>,
+    pub open_bound: Option<Ty>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -55,6 +92,7 @@ impl Columns {
     fn name(&self, index: usize) -> Option<&str> {
         match self.get(index)? {
             Binding::Columns { fields, .. } => Some(&fields.first()?.name),
+            Binding::GroupColumns { fields } => Some(&fields.first()?.name),
             Binding::Name(name) => name.as_deref(),
         }
     }
@@ -69,7 +107,10 @@ impl Param {
                 ParamTy::Selector(Selector {
                     default: Some(_),
                     ..
-                }) | ParamTy::OutputName(Some(_))
+                }) | ParamTy::GroupColumns {
+                    default: Some(_),
+                    ..
+                } | ParamTy::OutputName(Some(_))
             )
     }
 }
@@ -118,6 +159,42 @@ impl Pass<'_> {
         None
     }
 
+    pub(crate) fn parse_columns_default(&mut self, expr: &ast::Expr) -> Option<Vec<String>> {
+        let ast::Expr::ArrayExpr(a) = expr else {
+            self.error(
+                expr.range(),
+                "COLUMNS default must be a bracketed list of column names, such as DEFAULT []",
+            );
+            return None;
+        };
+        if a.array_kw().is_some() {
+            self.error(
+                expr.range(),
+                "COLUMNS default must be a bracketed list of column names, such as DEFAULT []",
+            );
+            return None;
+        }
+        let mut names = Vec::new();
+        for item in a.exprs() {
+            let Some(col) = identifier(&item) else {
+                self.error(
+                    item.range(),
+                    "COLUMNS default requires unqualified column names",
+                );
+                return None;
+            };
+            if names.iter().any(|n: &String| n.eq_ignore_ascii_case(&col)) {
+                self.error(
+                    item.range(),
+                    format!("Duplicate default column {col} in COLUMNS"),
+                );
+                return None;
+            }
+            names.push(col);
+        }
+        Some(names)
+    }
+
     pub(super) fn selector_type(
         &mut self,
         list: &ast::ParamList,
@@ -144,39 +221,7 @@ impl Pass<'_> {
         };
         let default = if let Some(expr) = parameter.expr() {
             if many {
-                let ast::Expr::ArrayExpr(a) = &expr else {
-                    self.error(
-                        expr.range(),
-                        "COLUMNS default must be a bracketed list of column names, such as DEFAULT []",
-                    );
-                    return None;
-                };
-                if a.array_kw().is_some() {
-                    self.error(
-                        expr.range(),
-                        "COLUMNS default must be a bracketed list of column names, such as DEFAULT []",
-                    );
-                    return None;
-                }
-                let mut names = Vec::new();
-                for item in a.exprs() {
-                    let Some(col) = identifier(&item) else {
-                        self.error(
-                            item.range(),
-                            "COLUMNS default requires unqualified column names",
-                        );
-                        return None;
-                    };
-                    if names.iter().any(|n: &String| n.eq_ignore_ascii_case(&col)) {
-                        self.error(
-                            item.range(),
-                            format!("Duplicate default column {col} in COLUMNS"),
-                        );
-                        return None;
-                    }
-                    names.push(col);
-                }
-                Some(SelectorDefault::Columns(names))
+                Some(SelectorDefault::Columns(self.parse_columns_default(&expr)?))
             } else {
                 let Some(col) = identifier(&expr) else {
                     self.error(
@@ -565,7 +610,7 @@ impl Columns {
     }
 
     /// A bare formal, or its explicit COLUMN(k) / COLUMNS(ks) spelling.
-    fn read(&self, e: &ast::Expr) -> Option<(&Binding, Option<bool>)> {
+    pub(crate) fn read(&self, e: &ast::Expr) -> Option<(&Binding, Option<bool>)> {
         if self.0.is_empty() {
             return None;
         }
@@ -634,63 +679,477 @@ impl Pass<'_> {
     pub(crate) fn plural(&self, e: &ast::Expr) -> bool {
         matches!(
             self.table_columns.read(e),
-            Some((Binding::Columns { many: true, .. }, _))
+            Some((
+                Binding::Columns { many: true, .. } | Binding::GroupColumns { .. },
+                _
+            ))
         )
     }
+
+    pub(crate) fn next_group_column_scope_id(&mut self) -> usize {
+        let id = usize::MAX - self.group_column_scope_seq;
+        self.group_column_scope_seq += 1;
+        id
+    }
+
+    fn find_hidden_column(schema: Option<&DFSchema>, hidden_name: &str) -> Option<Column> {
+        schema.and_then(|s| {
+            s.iter()
+                .filter(|(_, f)| f.name() == hidden_name)
+                .last()
+                .map(|(qual, f)| Column::new(qual.cloned(), f.name()))
+        })
+    }
+
+    /// Resolves a single `GroupSelected` field inside `scope`, preferring a visible column
+    /// carrying its origin id, falling back to the hidden `GROUP ROWS` column (or direct expr).
+    pub(crate) fn resolve_group_selected(
+        &mut self,
+        field: &GroupSelected,
+        scope: Scope,
+        at: TextRange,
+    ) -> Option<(Expr, Option<usize>, Option<Ty>)> {
+        let mut candidates = scope.columns.iter().filter(|c| c.has_input(field.origin));
+        if let Some(col) = candidates.next() {
+            if candidates.next().is_some() {
+                self.error(at, format!("Selected column {} is ambiguous", field.name));
+                return None;
+            }
+            return Some((
+                Expr::Column(col.column.clone()),
+                col.record.or(field.record),
+                col.open_bound.clone().or_else(|| field.open_bound.clone()),
+            ));
+        }
+        match &field.source {
+            GroupColumnSource::Hidden(hidden_name) => {
+                let Some(col) = Self::find_hidden_column(scope.schema, hidden_name) else {
+                    self.error(
+                        at,
+                        format!("Selected column {} is no longer available", field.name),
+                    );
+                    return None;
+                };
+                Some((Expr::Column(col), field.record, field.open_bound.clone()))
+            }
+            GroupColumnSource::Direct(expr) => {
+                Some((expr.clone(), field.record, field.open_bound.clone()))
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::analysis) fn bind_group_columns_param(
+        &mut self,
+        param_name: &str,
+        param_index: usize,
+        want: Option<&Ty>,
+        default: Option<&[String]>,
+        arg: Option<&ast::Expr>,
+        arg_scope: Scope,
+        evidence: &mut Evidence,
+        capture_hidden: bool,
+        call_at: TextRange,
+    ) -> Option<(Binding, Vec<(String, Expr)>)> {
+        enum Requested {
+            Literal(String, Option<ast::Path>, TextRange),
+            Resolved {
+                at: TextRange,
+                name: String,
+                expr: Expr,
+                record: Option<usize>,
+                open_bound: Option<Ty>,
+                actual_ty: Option<Ty>,
+            },
+        }
+        let mut requested: Vec<Requested> = Vec::new();
+        let defaulted = arg.is_none();
+        if let Some(expr) = arg {
+            let members: Vec<ast::Expr> = match super::super::expr::unparen(expr.clone()) {
+                Some(ast::Expr::ArrayExpr(array)) if array.array_kw().is_none() => {
+                    array.exprs().collect()
+                }
+                Some(ast::Expr::ArrayExpr(_)) => {
+                    self.error(
+                        expr.range(),
+                        format!(
+                            "`{param_name}` takes a column name or a bracketed list like `{param_name} => [a, b]`"
+                        ),
+                    );
+                    return None;
+                }
+                Some(single) => vec![single],
+                None => return None,
+            };
+            for member in members {
+                let at = member.range();
+                if let Some((binding, expected)) = self.table_columns.read(&member) {
+                    match binding.clone() {
+                        Binding::GroupColumns { fields } => {
+                            if expected == Some(false) {
+                                self.error(
+                                    at,
+                                    "COLUMN and COLUMNS must match the declared selector cardinality",
+                                );
+                                return None;
+                            }
+                            for f in fields {
+                                let (expr, record, open_bound) =
+                                    self.resolve_group_selected(&f, arg_scope, at)?;
+                                let actual_ty = f
+                                    .actual_ty
+                                    .clone()
+                                    .or_else(|| open_bound.clone())
+                                    .or_else(|| self.observed_ty(&expr, arg_scope));
+                                requested.push(Requested::Resolved {
+                                    at,
+                                    name: f.name,
+                                    expr,
+                                    record: record.or(f.record),
+                                    open_bound,
+                                    actual_ty,
+                                });
+                            }
+                        }
+                        Binding::Columns {
+                            source,
+                            many,
+                            fields,
+                        } => {
+                            if expected.is_some_and(|m| m != many) {
+                                self.error(at, "Incompatible column selector cardinality");
+                                return None;
+                            }
+                            for f in fields {
+                                let origin = (self.bodies, source, f.index);
+                                let mut candidates =
+                                    arg_scope.columns.iter().filter(|c| c.has_input(origin));
+                                let Some(col) = candidates.next() else {
+                                    self.error(
+                                        at,
+                                        format!(
+                                            "Selected column {} is no longer available",
+                                            f.name
+                                        ),
+                                    );
+                                    return None;
+                                };
+                                if candidates.next().is_some() {
+                                    self.error(
+                                        at,
+                                        format!("Selected column {} is ambiguous", f.name),
+                                    );
+                                    return None;
+                                }
+                                let expr = Expr::Column(col.column.clone());
+                                let actual_ty = col
+                                    .open_bound
+                                    .clone()
+                                    .or_else(|| f.ty.clone())
+                                    .or_else(|| self.observed_ty(&expr, arg_scope));
+                                requested.push(Requested::Resolved {
+                                    at,
+                                    name: col.name.clone(),
+                                    expr,
+                                    record: col.record,
+                                    open_bound: col.open_bound.clone(),
+                                    actual_ty,
+                                });
+                            }
+                        }
+                        Binding::Name(_) => {
+                            self.error(at, "A COLUMN NAME parameter cannot be passed to COLUMNS");
+                            return None;
+                        }
+                    }
+                    continue;
+                }
+                let Some(ast::Expr::PathExpr(path_expr)) = super::super::expr::unparen(member)
+                else {
+                    self.error(
+                        at,
+                        format!(
+                            "`{param_name}` requires unqualified column names (prepare computed values with `|> EXTEND`)"
+                        ),
+                    );
+                    return None;
+                };
+                let Some(path) = path_expr.path() else {
+                    return None;
+                };
+                let Some(names) = path.names() else {
+                    return None;
+                };
+                if names.len() != 1 {
+                    self.error(
+                        at,
+                        format!("`{param_name}` requires unqualified column names"),
+                    );
+                    return None;
+                }
+                requested.push(Requested::Literal(names[0].clone(), Some(path), at));
+            }
+        } else {
+            let Some(names) = default else {
+                return None;
+            };
+            for name in names {
+                requested.push(Requested::Literal(name.clone(), None, call_at));
+            }
+        }
+        let mut seen_names: Vec<String> = Vec::with_capacity(requested.len());
+        let mut seen_exprs: Vec<Expr> = Vec::with_capacity(requested.len());
+        let mut entries = Vec::with_capacity(requested.len());
+        for req in requested {
+            let (at, name, expr, record, open_bound, actual_ty) = match req {
+                Requested::Resolved {
+                    at,
+                    name,
+                    expr,
+                    record,
+                    open_bound,
+                    actual_ty,
+                } => (at, name, expr, record, open_bound, actual_ty),
+                Requested::Literal(name, ast_path, at) => {
+                    if seen_names
+                        .iter()
+                        .any(|prev| prev.eq_ignore_ascii_case(&name))
+                    {
+                        self.error(at, format!("Duplicate column `{name}` in `{param_name}`"));
+                        return None;
+                    }
+                    let expr = if defaulted {
+                        let mut matches = arg_scope
+                            .columns
+                            .iter()
+                            .filter(|c| !c.selector_only() && c.named(&name));
+                        let Some(col) = matches.next() else {
+                            let available: Vec<&str> = arg_scope
+                                .columns
+                                .iter()
+                                .filter(|c| !c.selector_only() && !c.name.is_empty())
+                                .map(|c| c.name.as_str())
+                                .collect();
+                            let list = if available.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" (available columns: {})", available.join(", "))
+                            };
+                            self.error(
+                                at,
+                                format!(
+                                    "Default column {name} for {param_name} was not found{list}. Pass {param_name} => [...] explicitly"
+                                ),
+                            );
+                            return None;
+                        };
+                        if matches.next().is_some() {
+                            self.error(at, format!("Ambiguous or repeated input column {name}"));
+                            return None;
+                        }
+                        Expr::Column(col.column.clone())
+                    } else {
+                        let Some(path) = ast_path else {
+                            return None;
+                        };
+                        let Some(expr) = self.path(&path, arg_scope) else {
+                            return None;
+                        };
+                        expr
+                    };
+                    let Expr::Column(column) = &expr else {
+                        self.error(
+                            at,
+                            format!(
+                                "`{name}` in `{param_name}` must name a column of the input rows"
+                            ),
+                        );
+                        return None;
+                    };
+                    let col = arg_scope
+                        .columns
+                        .iter()
+                        .find(|c| c.column == *column || c.name.eq_ignore_ascii_case(&name));
+                    let canonical = col
+                        .map(|c| c.name.clone())
+                        .unwrap_or_else(|| column.name.clone());
+                    let record = col.and_then(|c| c.record);
+                    let open_bound = col.and_then(|c| c.open_bound.clone());
+                    let actual_ty = open_bound
+                        .clone()
+                        .or_else(|| self.observed_ty(&expr, arg_scope));
+                    (at, canonical, expr, record, open_bound, actual_ty)
+                }
+            };
+            if seen_names
+                .iter()
+                .any(|prev| prev.eq_ignore_ascii_case(&name))
+                || seen_exprs.contains(&expr)
+            {
+                self.error(at, format!("Duplicate column `{name}` in `{param_name}`"));
+                return None;
+            }
+            if let Some(want) = want {
+                let Some(found) = actual_ty.clone() else {
+                    self.error(at, format!("Unsupported column type for {name}"));
+                    return None;
+                };
+                if generic::symbolic(want) {
+                    evidence.observe(self, want, &found, None, true, at)?;
+                } else if coercion(&found, false, want).is_none() {
+                    self.error(at, format!("Column {name} requires {want}, found {found}"));
+                    return None;
+                }
+            }
+            seen_names.push(name.clone());
+            seen_exprs.push(expr.clone());
+            entries.push((name, expr, record, open_bound, actual_ty));
+        }
+        let scope_id = self.next_group_column_scope_id();
+        let mut hidden_columns = Vec::new();
+        let mut fields = Vec::with_capacity(entries.len());
+        for (i, (name, expr, record, open_bound, actual_ty)) in entries.into_iter().enumerate() {
+            let source = if capture_hidden {
+                let hidden_name = format!("__cols_{param_index}_{i}");
+                hidden_columns.push((hidden_name.clone(), expr));
+                GroupColumnSource::Hidden(hidden_name)
+            } else {
+                GroupColumnSource::Direct(expr)
+            };
+            fields.push(GroupSelected {
+                source,
+                name,
+                ty: want.cloned(),
+                record,
+                open_bound,
+                actual_ty,
+                origin: (scope_id, param_index, i),
+            });
+        }
+        Some((Binding::GroupColumns { fields }, hidden_columns))
+    }
+
+    pub(in crate::analysis) fn specialize_group_columns(
+        &mut self,
+        columns: &mut Columns,
+        types: &generic::Types,
+        at: TextRange,
+    ) -> Option<()> {
+        for (_, _, binding) in &mut columns.0 {
+            let Binding::GroupColumns { fields } = binding else {
+                continue;
+            };
+            for field in fields {
+                let Some(pattern) = &field.ty else { continue };
+                if !generic::symbolic(pattern) {
+                    continue;
+                }
+                let target = generic::concrete(self, pattern, types, at)?;
+                let found = field.actual_ty.as_ref()?;
+                if coercion(found, false, &target).is_none() {
+                    self.error(
+                        at,
+                        format!("Column {} requires {target}, found {found}", field.name),
+                    );
+                    return None;
+                }
+                field.ty = Some(target);
+            }
+        }
+        Some(())
+    }
+
     pub(crate) fn selected_items(
         &mut self,
         e: &ast::Expr,
         scope: Scope,
-    ) -> Option<Vec<(String, Expr)>> {
+    ) -> Option<Vec<SelectedItem>> {
         let (binding, expected) = self.table_columns.read(e)?;
-        let Binding::Columns {
-            source,
-            many,
-            fields,
-        } = binding
-        else {
-            self.error(
-                e.range(),
-                "A COLUMN NAME parameter is only valid as an output name or in a pipe IF null test",
-            );
-            return None;
-        };
-        if expected.is_some_and(|x| x != *many) {
-            self.error(
-                e.range(),
-                "COLUMN and COLUMNS must match the declared selector cardinality",
-            );
-            return None;
-        }
-        let source = *source;
-        let fields = fields.clone();
-        let mut items = Vec::with_capacity(fields.len());
-        for field in fields {
-            let origin = (self.bodies, source, field.index);
-            let mut candidates = scope.columns.iter().filter(|c| c.has_input(origin));
-            let Some(col) = candidates.next() else {
-                self.error(
-                    e.range(),
-                    format!("Selected column {} is no longer available", field.name),
-                );
-                return None;
-            };
-            if candidates.next().is_some() {
-                self.error(
-                    e.range(),
-                    format!("Selected column {} is ambiguous", field.name),
-                );
-                return None;
-            }
-            let mut expr = Expr::Column(col.column.clone());
-            if let Some(ty) = &field.ty {
-                if !ty.contains_open_struct() {
-                    expr = self.value_of(expr, ty, e.range(), scope)?;
+        match binding.clone() {
+            Binding::GroupColumns { fields } => {
+                if expected == Some(false) {
+                    self.error(
+                        e.range(),
+                        "COLUMN and COLUMNS must match the declared selector cardinality",
+                    );
+                    return None;
                 }
+                let mut items = Vec::with_capacity(fields.len());
+                for field in fields {
+                    let (mut expr, record, open_bound) =
+                        self.resolve_group_selected(&field, scope, e.range())?;
+                    if let Some(ty) = &field.ty {
+                        if !ty.contains_open_struct() {
+                            expr = self.value_of(expr, ty, e.range(), scope)?;
+                        }
+                    }
+                    items.push(SelectedItem {
+                        name: field.name,
+                        expr,
+                        record,
+                        origin: Some(super::super::rows::InputColumn {
+                            id: field.origin,
+                            access: super::super::rows::Access::Selected,
+                        }),
+                        open_bound,
+                    });
+                }
+                Some(items)
             }
-            items.push((field.name, expr));
+            Binding::Columns {
+                source,
+                many,
+                fields,
+            } => {
+                if expected.is_some_and(|x| x != many) {
+                    self.error(
+                        e.range(),
+                        "COLUMN and COLUMNS must match the declared selector cardinality",
+                    );
+                    return None;
+                }
+                let mut items = Vec::with_capacity(fields.len());
+                for field in fields {
+                    let origin = (self.bodies, source, field.index);
+                    let mut candidates = scope.columns.iter().filter(|c| c.has_input(origin));
+                    let Some(col) = candidates.next() else {
+                        self.error(
+                            e.range(),
+                            format!("Selected column {} is no longer available", field.name),
+                        );
+                        return None;
+                    };
+                    if candidates.next().is_some() {
+                        self.error(
+                            e.range(),
+                            format!("Selected column {} is ambiguous", field.name),
+                        );
+                        return None;
+                    }
+                    let mut expr = Expr::Column(col.column.clone());
+                    if let Some(ty) = &field.ty {
+                        if !ty.contains_open_struct() {
+                            expr = self.value_of(expr, ty, e.range(), scope)?;
+                        }
+                    }
+                    items.push(SelectedItem {
+                        name: field.name,
+                        expr,
+                        record: col.record,
+                        origin: None,
+                        open_bound: col.open_bound.clone(),
+                    });
+                }
+                Some(items)
+            }
+            Binding::Name(_) => {
+                self.error(
+                    e.range(),
+                    "A COLUMN NAME parameter is only valid as an output name or in a pipe IF null test",
+                );
+                None
+            }
         }
-        Some(items)
     }
 
     /// Resolve a single-column selector by name, returning the column expression and its
@@ -910,65 +1369,140 @@ impl Pass<'_> {
         allow_many: bool,
         using: bool,
     ) -> Option<Vec<ResolvedSelector>> {
+        self.resolve_column_alias_in(alias, cols, None, allow_many, using)
+    }
+
+    pub(crate) fn resolve_column_alias_in(
+        &mut self,
+        alias: &ast::ColumnAlias,
+        cols: &[&Col],
+        schema: Option<&DFSchema>,
+        allow_many: bool,
+        using: bool,
+    ) -> Option<Vec<ResolvedSelector>> {
         let name = alias.name_ref()?.text()?;
-        let Some(Binding::Columns {
-            fields,
-            source,
-            many,
-        }) = self.table_columns.lookup(&name)
-        else {
-            self.error(alias.range(), "Expected a column selector");
-            return None;
-        };
-        if *many != alias.columns_kw().is_some() || (!allow_many && *many) {
-            self.error(
-                alias.range(),
-                "COLUMN and COLUMNS must match the declared selector cardinality",
-            );
-            return None;
-        }
-        let mut resolved = Vec::with_capacity(fields.len());
-        for f in fields {
-            let mut matches = cols
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| c.has_input((self.bodies, *source, f.index)));
-            let Some((index, first)) = matches.next() else {
-                self.error(
-                    alias.range(),
-                    format!("Selected column {} is no longer available", f.name),
-                );
-                return None;
-            };
-            // USING matches a name across join inputs. Other clauses must identify
-            // one particular column even when both names are identical.
-            if matches.any(|(_, c)| !using || !c.name.eq_ignore_ascii_case(&first.name)) {
-                self.error(
-                    alias.range(),
-                    format!("Selected column {} is ambiguous", f.name),
-                );
-                return None;
+        match self.table_columns.lookup(&name).cloned() {
+            Some(Binding::GroupColumns { fields }) => {
+                if !alias.columns_kw().is_some() || !allow_many {
+                    self.error(
+                        alias.range(),
+                        "COLUMN and COLUMNS must match the declared selector cardinality",
+                    );
+                    return None;
+                }
+                let mut resolved = Vec::with_capacity(fields.len());
+                for f in fields {
+                    let mut matches = cols
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, c)| c.has_input(f.origin));
+                    if let Some((index, first)) = matches.next() {
+                        if matches.any(|(_, c)| !using || !c.name.eq_ignore_ascii_case(&first.name))
+                        {
+                            self.error(
+                                alias.range(),
+                                format!("Selected column {} is ambiguous", f.name),
+                            );
+                            return None;
+                        }
+                        resolved.push(ResolvedSelector {
+                            index,
+                            col: (*first).clone(),
+                            ty: f.ty,
+                        });
+                        continue;
+                    }
+                    if !using {
+                        if let GroupColumnSource::Hidden(hidden_name) = &f.source {
+                            if let Some(column) = Self::find_hidden_column(schema, hidden_name) {
+                                resolved.push(ResolvedSelector {
+                                    index: usize::MAX,
+                                    col: Col {
+                                        origins: vec![super::super::rows::InputColumn {
+                                            id: f.origin,
+                                            access: super::super::rows::Access::Selected,
+                                        }],
+                                        name: f.name,
+                                        column,
+                                        definition: None,
+                                        description: None,
+                                        record: f.record,
+                                        open_bound: f.open_bound,
+                                    },
+                                    ty: f.ty,
+                                });
+                                continue;
+                            }
+                        }
+                    }
+                    self.error(
+                        alias.range(),
+                        format!("Selected column {} is no longer available", f.name),
+                    );
+                    return None;
+                }
+                Some(resolved)
             }
-            if using
-                && cols.iter().any(|col| {
-                    col.selector_only()
-                        && col.name.eq_ignore_ascii_case(&first.name)
-                        && !col.has_input((self.bodies, *source, f.index))
-                })
-            {
-                self.error(
-                    alias.range(),
-                    "Join different table arguments with ON and a selector for each input",
-                );
-                return None;
+            Some(Binding::Columns {
+                fields,
+                source,
+                many,
+            }) => {
+                if many != alias.columns_kw().is_some() || (!allow_many && many) {
+                    self.error(
+                        alias.range(),
+                        "COLUMN and COLUMNS must match the declared selector cardinality",
+                    );
+                    return None;
+                }
+                let mut resolved = Vec::with_capacity(fields.len());
+                for f in fields {
+                    let mut matches = cols
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, c)| c.has_input((self.bodies, source, f.index)));
+                    let Some((index, first)) = matches.next() else {
+                        self.error(
+                            alias.range(),
+                            format!("Selected column {} is no longer available", f.name),
+                        );
+                        return None;
+                    };
+                    // USING matches a name across join inputs. Other clauses must identify
+                    // one particular column even when both names are identical.
+                    if matches.any(|(_, c)| !using || !c.name.eq_ignore_ascii_case(&first.name)) {
+                        self.error(
+                            alias.range(),
+                            format!("Selected column {} is ambiguous", f.name),
+                        );
+                        return None;
+                    }
+                    if using
+                        && cols.iter().any(|col| {
+                            col.selector_only()
+                                && col.name.eq_ignore_ascii_case(&first.name)
+                                && !col.has_input((self.bodies, source, f.index))
+                        })
+                    {
+                        self.error(
+                            alias.range(),
+                            "Join different table arguments with ON and a selector for each input",
+                        );
+                        return None;
+                    }
+                    resolved.push(ResolvedSelector {
+                        index,
+                        col: (*first).clone(),
+                        ty: f.ty.clone(),
+                    });
+                }
+                Some(resolved)
             }
-            resolved.push(ResolvedSelector {
-                index,
-                col: (*first).clone(),
-                ty: f.ty.clone(),
-            });
+            _ => {
+                self.error(alias.range(), "Expected a column selector");
+                None
+            }
         }
-        Some(resolved)
     }
 
     pub(crate) fn resolve_single_column_alias(
@@ -1140,7 +1674,7 @@ impl Pass<'_> {
                         Role::Column(types.pop()?)
                     })
                 }
-                ParamTy::Any | ParamTy::Measure(_) => return None,
+                ParamTy::Any | ParamTy::Measure(_) | ParamTy::GroupColumns { .. } => return None,
             }
         }
         let mut order = vec![];

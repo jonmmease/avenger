@@ -736,6 +736,42 @@ impl Validator {
             }
             return;
         }
+        if let Some(ast::ParamType::SelectorType(selector)) = parameter.param_type() {
+            if selector.of_kw().is_some() || selector.name_ref().is_some() {
+                self.error(
+                    DiagnosticCode::InvalidStatement,
+                    selector.range(),
+                    "`OF <table_param>` on a column selector belongs to a TABLE FUNCTION",
+                )
+                .help("write `COLUMNS` or `COLUMNS<T>` without `OF`");
+            } else if selector.column_kw().is_some() {
+                self.error(
+                    DiagnosticCode::InvalidStatement,
+                    selector.range(),
+                    "bare `COLUMN` is not supported in a component, tool, or mark",
+                )
+                .help(
+                    "write `name T COLUMN` or `name ANY TYPE COLUMN` for a single column, or `COLUMNS` / `COLUMNS<T>` for a column list",
+                );
+            }
+            if let Some(mode) = parameter.mode() {
+                if mode.kind() != IN_KW {
+                    self.error(
+                        DiagnosticCode::InvalidStatement,
+                        mode.text_range(),
+                        "a COLUMNS parameter must be IN",
+                    );
+                }
+            }
+            if let Some(range) = tokens_range(parameter.syntax(), &[NOT_KW], AGGREGATE_KW) {
+                self.error(
+                    DiagnosticCode::InvalidStatement,
+                    range,
+                    "NOT AGGREGATE does not apply to a COLUMNS parameter",
+                );
+            }
+            return;
+        }
         let Some(mode) = parameter.mode() else {
             return;
         };
@@ -857,6 +893,52 @@ impl Validator {
                     range,
                     "NOT AGGREGATE does not apply to a MEASURE<T> parameter",
                 );
+            }
+        }
+        if let Some(ast::ParamType::SelectorType(selector)) = parameter.param_type() {
+            match kind {
+                FunctionKind::Table => {
+                    if selector.of_kw().is_none() {
+                        self.error(
+                            DiagnosticCode::InvalidStatement,
+                            selector.range(),
+                            "a column selector of a TABLE FUNCTION requires OF <table_param>",
+                        );
+                    }
+                }
+                FunctionKind::Aggregate => {
+                    if selector.of_kw().is_some() || selector.name_ref().is_some() {
+                        self.error(
+                            DiagnosticCode::InvalidStatement,
+                            selector.range(),
+                            "`OF <table_param>` on a column selector belongs to a TABLE FUNCTION",
+                        )
+                        .help("write `COLUMNS` or `COLUMNS<T>` without `OF`");
+                    } else if selector.column_kw().is_some() {
+                        self.error(
+                            DiagnosticCode::InvalidStatement,
+                            selector.range(),
+                            "bare `COLUMN` is not supported in an AGGREGATE FUNCTION",
+                        )
+                        .help(
+                            "write `name T` or `name ANY TYPE` for a single column, or `COLUMNS` / `COLUMNS<T>` for a column list",
+                        );
+                    }
+                    if let Some(range) = tokens_range(parameter.syntax(), &[NOT_KW], AGGREGATE_KW) {
+                        self.error(
+                            DiagnosticCode::InvalidStatement,
+                            range,
+                            "NOT AGGREGATE does not apply to a COLUMNS parameter",
+                        );
+                    }
+                }
+                FunctionKind::Scalar | FunctionKind::Window => {
+                    self.error(
+                        DiagnosticCode::InvalidStatement,
+                        selector.range(),
+                        "a column selector belongs to a TABLE FUNCTION, AGGREGATE FUNCTION, component, tool, or mark",
+                    );
+                }
             }
         }
         if let Some(ty) = table {

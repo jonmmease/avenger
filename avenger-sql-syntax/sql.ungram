@@ -295,9 +295,10 @@ StreamType =
 MeasureType =
   'measure' '<' (Type | AnyType) '>'
 
-/// A column or an ordered group of columns from a table parameter.
+/// A column or an ordered group of columns from a table parameter, or `COLUMNS` /
+/// `COLUMNS<T>` over `GROUP ROWS`.
 SelectorType =
-  ('column' | 'columns') ('<' Type '>')? 'of' NameRef
+  ('column' | 'columns') ('<' Type '>')? ('of' NameRef)?
 
 /// A caller-provided output name.
 OutputNameType =

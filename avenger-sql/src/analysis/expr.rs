@@ -638,7 +638,10 @@ impl Pass<'_> {
                 self.error(range, "COLUMNS requires a list of expressions");
                 return None;
             }
-            return self.selected_items(expr, scope)?.pop().map(|(_, e)| e);
+            return self
+                .selected_items(expr, scope)?
+                .pop()
+                .map(|item| item.expr);
         }
         match expr {
             ast::Expr::WithExpr(w) => self.with_expr(w, scope),
@@ -3647,85 +3650,38 @@ impl Pass<'_> {
     /// internal `__detail_columns(...)` carrier holding real `Expr::Column` references plus
     /// `(external_field, optional_title)` metadata.
     fn resolve_mark_detail(&mut self, value: &ast::Expr, scope: Scope) -> Option<Expr> {
-        let items: Vec<ast::Expr> = match unparen(value.clone()) {
-            Some(ast::Expr::ArrayExpr(array)) if array.array_kw().is_none() => {
-                array.exprs().collect()
-            }
-            Some(ast::Expr::ArrayExpr(_)) => {
-                self.error(
-                    value.syntax().text_range(),
-                    "`detail` takes a column name or a bracketed list like `detail => [a, b]`",
-                );
-                return None;
-            }
-            Some(single) => vec![single],
-            None => return None,
-        };
-        let mut entries: Vec<(Expr, String, Option<String>)> = Vec::with_capacity(items.len());
-        let mut seen: Vec<String> = Vec::with_capacity(items.len());
-        let mut ok = true;
-        for item in items {
-            let item_range = item.syntax().text_range();
-            let Some(ast::Expr::PathExpr(path_expr)) = unparen(item) else {
-                self.error(
-                    item_range,
-                    "`detail` requires unqualified column names (prepare computed values with `|> EXTEND`)",
-                );
-                ok = false;
-                continue;
-            };
-            let Some(path) = path_expr.path() else {
-                ok = false;
-                continue;
-            };
-            let Some(names) = path.names() else {
-                ok = false;
-                continue;
-            };
-            if names.len() != 1 {
-                self.error(item_range, "`detail` requires unqualified column names");
-                ok = false;
-                continue;
-            }
-            let name = names[0].clone();
-            if seen.iter().any(|prev| prev.eq_ignore_ascii_case(&name)) {
-                self.error(item_range, format!("Duplicate detail column `{name}`"));
-                ok = false;
-                continue;
-            }
-            let Some(expr) = self.path(&path, scope) else {
-                ok = false;
-                continue;
-            };
-            let Expr::Column(column) = &expr else {
-                self.error(
-                    item_range,
-                    format!("`{name}` in `detail` must name a column of the input rows"),
-                );
-                ok = false;
-                continue;
-            };
-            let col = scope
-                .columns
-                .iter()
-                .find(|col| col.column == *column || col.name.eq_ignore_ascii_case(&name));
-            let canonical = col
-                .map(|col| col.name.clone())
-                .unwrap_or_else(|| column.name.clone());
-            let title = col
-                .and_then(|col| col.record)
-                .and_then(|record| self.records.get(record))
-                .and_then(|record| record.title_value())
-                .and_then(|title| super::records::title_text(&title));
-            seen.push(name);
-            entries.push((expr, canonical, title));
-        }
-        if !ok {
+        let mut evidence = super::generic::Evidence::default();
+        let (binding, _) = self.bind_group_columns_param(
+            "detail",
+            0,
+            None,
+            Some(&[]),
+            Some(value),
+            scope,
+            &mut evidence,
+            false,
+            value.range(),
+        )?;
+        let super::script::table::Binding::GroupColumns { fields } = binding else {
             return None;
-        }
-        if entries.is_empty() {
+        };
+        if fields.is_empty() {
             return Some(crate::library::null());
         }
+        let entries = fields
+            .into_iter()
+            .filter_map(|field| {
+                let super::script::table::GroupColumnSource::Direct(expr) = field.source else {
+                    return None;
+                };
+                let title = field
+                    .record
+                    .and_then(|r| self.records.get(r))
+                    .and_then(|r| r.title_value())
+                    .and_then(|t| super::records::title_text(&t));
+                Some((expr, field.name, title))
+            })
+            .collect();
         Some(crate::functions::kind::detail_columns_expr(entries))
     }
 
@@ -3742,7 +3698,7 @@ impl Pass<'_> {
             let values = if self.plural(&e) {
                 self.selected_items(&e, scope)?
                     .into_iter()
-                    .map(|(_, e)| e)
+                    .map(|item| item.expr)
                     .collect()
             } else {
                 vec![self.expr(&e, scope)?]
@@ -6127,7 +6083,7 @@ impl Pass<'_> {
                 partition.extend(
                     self.selected_items(&expr, scope)?
                         .into_iter()
-                        .map(|(_, e)| Some(e)),
+                        .map(|item| Some(item.expr)),
                 );
             } else {
                 partition.push(self.expr(&expr, scope));

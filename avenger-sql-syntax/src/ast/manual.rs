@@ -431,6 +431,16 @@ impl ParamType {
     pub fn is_measure(&self) -> bool {
         matches!(self, ParamType::MeasureType(_))
     }
+
+    /// Whether the type is a `COLUMN` or `COLUMNS` selector.
+    pub fn is_selector(&self) -> bool {
+        matches!(self, ParamType::SelectorType(_))
+    }
+
+    /// Whether the type is a `COLUMNS` / `COLUMNS<T>` selector.
+    pub fn is_columns(&self) -> bool {
+        matches!(self, ParamType::SelectorType(s) if s.columns_kw().is_some())
+    }
 }
 
 impl Parameter {
@@ -439,16 +449,21 @@ impl Parameter {
         self.param_type().is_some_and(|ty| ty.is_measure())
     }
 
+    /// Whether this parameter is a `COLUMNS` / `COLUMNS<T>` selector parameter.
+    pub fn is_columns_param(&self) -> bool {
+        self.param_type().is_some_and(|ty| ty.is_columns())
+    }
+
     /// Whether this parameter of a component or tool reads values from the caller's rows: an `IN`
     /// parameter (with or without explicit `IN`), without `NOT AGGREGATE`, and not a `SELECTION`,
-    /// `STREAM`, or `MEASURE<...>`.
+    /// `STREAM`, `MEASURE<...>`, or selector (`COLUMN`/`COLUMNS`).
     pub fn reads_rows(&self) -> bool {
         let is_in = self.mode().is_none_or(|token| token.kind() == IN_KW);
         is_in
             && self.not_kw().is_none()
-            && !self
-                .param_type()
-                .is_some_and(|ty| ty.is_selection() || ty.is_stream() || ty.is_measure())
+            && !self.param_type().is_some_and(|ty| {
+                ty.is_selection() || ty.is_stream() || ty.is_measure() || ty.is_selector()
+            })
     }
 }
 

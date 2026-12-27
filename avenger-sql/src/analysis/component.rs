@@ -67,6 +67,18 @@ pub(crate) struct OutStreamBinding {
     pub columns: Vec<(String, DataType)>,
 }
 
+/// Schema for a `COLUMNS` / `COLUMNS<T>` parameter over `GROUP ROWS`.
+#[derive(Clone, Debug)]
+pub(crate) struct ColumnsParam {
+    /// Concrete element type for non-generic `COLUMNS<T>`, or `None` for untyped `COLUMNS` /
+    /// generic `COLUMNS<T>` (stored in `pattern`).
+    pub ty: Option<Ty>,
+    /// Generic pattern for `COLUMNS<T>` containing a type variable.
+    pub pattern: Option<Ty>,
+    /// Default column names (`DEFAULT []` or `DEFAULT [a, b]`).
+    pub default: Option<Vec<String>>,
+}
+
 /// A parameter of a component or tool.
 #[derive(Clone, Debug)]
 pub(crate) struct ComponentParam {
@@ -85,6 +97,8 @@ pub(crate) struct ComponentParam {
     pub measure: bool,
     /// Default for a `MEASURE<T>` parameter (`NULL` or closed aggregate expression).
     pub measure_default: Option<super::measure_params::MeasureDefault>,
+    /// `COLUMNS` / `COLUMNS<T>` selector parameter over `GROUP ROWS`.
+    pub columns: Option<ColumnsParam>,
     /// A `COLUMN` row parameter keeps the caller's field name and type.
     pub column: bool,
     /// Whether the parameter is a selection target, `INOUT name SELECTION`, which names a
@@ -101,6 +115,16 @@ pub(crate) struct ComponentParam {
 }
 
 impl ComponentParam {
+    fn is_row_like(&self) -> bool {
+        self.row || self.measure || self.columns.is_some()
+    }
+
+    fn has_default(&self) -> bool {
+        self.default.is_some()
+            || self.measure_default.is_some()
+            || self.columns.as_ref().is_some_and(|c| c.default.is_some())
+    }
+
     fn slot(&self) -> crate::library::binding::Slot<'_> {
         use crate::library::binding::{Role, Slot};
         if let Some(stream) = &self.stream {
@@ -113,6 +137,8 @@ impl ComponentParam {
         }
         let role = if self.mode != Mode::In {
             Role::Target
+        } else if self.columns.is_some() {
+            Role::Columns
         } else if self.column {
             Role::Column
         } else if self.row || self.measure {
@@ -123,7 +149,7 @@ impl ComponentParam {
         Slot::declared(
             &self.name,
             role,
-            self.default.is_some() || self.measure_default.is_some() || self.mode == Mode::Out,
+            self.has_default() || self.mode == Mode::Out,
         )
     }
 }
@@ -872,6 +898,8 @@ pub(crate) struct Bindings {
     pub out_streams: Vec<OutStreamBinding>,
     /// Bound `MEASURE<T>` parameters of this instance.
     pub(super) measure_params: Vec<super::measure_params::BoundMeasureParam>,
+    /// Bound `COLUMNS` / `COLUMNS<T>` parameters over `GROUP ROWS` of this instance.
+    pub(super) group_columns: super::script::table::Columns,
     /// Row arguments before coercion. A forwarded argument keeps the original
     /// column through its record. Ordinary row parameters carry no source field.
     pub fields: Vec<RowField>,
@@ -1195,7 +1223,9 @@ impl super::Pass<'_> {
                         None => {
                             self.error(
                                 entry.syntax().text_range(),
-                                format!("the `stylesheet` of a {noun} is a non-empty string literal"),
+                                format!(
+                                    "the `stylesheet` of a {noun} is a non-empty string literal"
+                                ),
                             );
                             return;
                         }
@@ -1279,8 +1309,53 @@ impl super::Pass<'_> {
             let mut stream_param = None;
             let mut measure = false;
             let mut measure_default = None;
+            let mut columns_param = None;
             let selection = parameter.param_type().is_some_and(|ty| ty.is_selection());
             let ty = match parameter.param_type() {
+                Some(ast::ParamType::SelectorType(selector)) => {
+                    if selector.columns_kw().is_none() || selector.of_kw().is_some() {
+                        valid = false;
+                        continue;
+                    }
+                    let (col_ty, col_pattern) = match selector.ty() {
+                        Some(ty) => {
+                            let Some(resolved) = generics.open_pattern(self, &ty) else {
+                                valid = false;
+                                continue;
+                            };
+                            if generic::has_chart(&resolved) {
+                                self.error(
+                                    ty.range(),
+                                    "a COLUMNS<T> parameter cannot hold a chart",
+                                );
+                                valid = false;
+                                continue;
+                            }
+                            if generic::symbolic(&resolved) {
+                                (None, Some(resolved))
+                            } else {
+                                (Some(resolved), None)
+                            }
+                        }
+                        None => (None, None),
+                    };
+                    let col_default = match parameter.expr() {
+                        Some(default_expr) => match self.parse_columns_default(&default_expr) {
+                            Some(names) => Some(names),
+                            None => {
+                                valid = false;
+                                continue;
+                            }
+                        },
+                        None => None,
+                    };
+                    columns_param = Some(ColumnsParam {
+                        ty: col_ty,
+                        pattern: col_pattern,
+                        default: col_default,
+                    });
+                    None
+                }
                 Some(ast::ParamType::MeasureType(measure_ty)) => {
                     measure = true;
                     match measure_ty.ty() {
@@ -1442,9 +1517,12 @@ impl super::Pass<'_> {
                 _ => return,
             };
             // An `IN` parameter without `NOT AGGREGATE` is a column of the rows of the call,
-            // which the view reads through `GROUP ROWS`. Stream and `MEASURE<T>` parameters are
-            // never plain row params.
-            let row = stream_param.is_none() && !measure && parameter.reads_rows();
+            // which the view reads through `GROUP ROWS`. Stream, `MEASURE<T>`, and `COLUMNS`
+            // parameters are never plain row params.
+            let row = stream_param.is_none()
+                && !measure
+                && columns_param.is_none()
+                && parameter.reads_rows();
             if let Some(default) = parameter.expr().filter(|expr| {
                 row && (parameter.column_kw().is_some()
                     || !matches!(expr, ast::Expr::Literal(lit) if lit.kind() == Some(ast::LiteralKind::Null)))
@@ -1467,7 +1545,7 @@ impl super::Pass<'_> {
                 valid = false;
                 continue;
             }
-            let default = if stream_param.is_some() {
+            let default = if stream_param.is_some() || columns_param.is_some() {
                 None
             } else if measure {
                 if let Some(default_expr) = parameter.expr() {
@@ -1550,6 +1628,7 @@ impl super::Pass<'_> {
                 row,
                 measure,
                 measure_default,
+                columns: columns_param,
                 column: parameter.column_kw().is_some(),
                 selection,
                 stream: stream_param,
@@ -1579,9 +1658,7 @@ impl super::Pass<'_> {
                     return;
                 };
                 let Some(index) = params.iter().position(|p| {
-                    p.name.eq_ignore_ascii_case(&name)
-                        && p.mode == Mode::In
-                        && (p.default.is_some() || p.measure_default.is_some())
+                    p.name.eq_ignore_ascii_case(&name) && p.mode == Mode::In && p.has_default()
                 }) else {
                     self.error(expr.range(), format!("`at_least_one_of` requires an optional input parameter, found `{name}`"));
                     return;
@@ -1607,11 +1684,14 @@ impl super::Pass<'_> {
             .check_inputs(
                 self,
                 params.iter().flat_map(|p| {
-                    p.pattern.iter().chain(
-                        p.stream
-                            .iter()
-                            .flat_map(|s| s.columns.iter().filter_map(|c| c.pattern.as_ref())),
-                    )
+                    p.pattern
+                        .iter()
+                        .chain(p.columns.iter().filter_map(|c| c.pattern.as_ref()))
+                        .chain(
+                            p.stream
+                                .iter()
+                                .flat_map(|s| s.columns.iter().filter_map(|c| c.pattern.as_ref())),
+                        )
                 }),
             )
             .is_none()
@@ -1815,7 +1895,10 @@ impl super::Pass<'_> {
         // Selection fields and argument titles can use a row formal without a scan.
         let row = params.iter().enumerate().find_map(|(i, p)| {
             let named = component.title_params.iter().any(|(_, index)| *index == i);
-            ((p.row && (input.is_some() || (!p.column && !named))) || p.measure).then_some(p)
+            ((p.row && (input.is_some() || (!p.column && !named)))
+                || p.measure
+                || p.columns.is_some())
+            .then_some(p)
         });
         match (row, input) {
             (Some(param), None) => {
@@ -1992,12 +2075,8 @@ impl super::Pass<'_> {
     }
 
     pub(super) fn is_aggregate_component(&self, call: &ast::CallExpr) -> bool {
-        self.resolved_component(call).is_some_and(|component| {
-            component
-                .params
-                .iter()
-                .any(|param| param.row || param.measure)
-        })
+        self.resolved_component(call)
+            .is_some_and(|component| component.params.iter().any(ComponentParam::is_row_like))
     }
 
     /// Whether `call` calls a component or tool (including a forward call to one defined or
@@ -2491,7 +2570,7 @@ impl super::Pass<'_> {
             component
                 .params
                 .iter()
-                .filter(|p| !p.row && !p.measure)
+                .filter(|p| !p.is_row_like())
                 .flat_map(|p| {
                     p.pattern.iter().chain(
                         p.stream
@@ -2507,7 +2586,7 @@ impl super::Pass<'_> {
             .params
             .iter()
             .zip(args.iter())
-            .filter(|(p, arg)| p.mode == Mode::In && !p.row && !p.measure && arg.is_some())
+            .filter(|(p, arg)| p.mode == Mode::In && !p.is_row_like() && arg.is_some())
             .flat_map(|(p, _)| {
                 p.pattern.iter().cloned().chain(
                     p.stream
@@ -2518,7 +2597,7 @@ impl super::Pass<'_> {
             .collect();
         let in_vars = component.generics.needed(in_patterns.iter());
         for (p, arg) in component.params.iter_mut().zip(args) {
-            if p.row || p.measure {
+            if p.is_row_like() {
                 continue;
             }
             if let Some(stream) = &mut p.stream {
@@ -2606,12 +2685,16 @@ impl super::Pass<'_> {
             component
                 .params
                 .iter()
-                .filter(|p| p.row || p.measure)
-                .filter_map(|p| p.pattern.as_ref()),
+                .filter(|p| p.is_row_like())
+                .flat_map(|p| {
+                    p.pattern
+                        .iter()
+                        .chain(p.columns.iter().filter_map(|c| c.pattern.as_ref()))
+                }),
         );
         let mut chart_mismatch = false;
         for (p, arg) in component.params.iter().zip(args.iter()) {
-            if p.row || p.measure || p.mode != Mode::In || p.stream.is_some() || p.ty.is_none() {
+            if p.is_row_like() || p.mode != Mode::In || p.stream.is_some() || p.ty.is_none() {
                 continue;
             }
             let Some((arg_expr, _)) = arg else {
@@ -2636,7 +2719,7 @@ impl super::Pass<'_> {
             .params
             .iter_mut()
             .zip(args)
-            .filter(|(p, _)| !p.row && !p.measure)
+            .filter(|(p, _)| !p.is_row_like())
         {
             if let Some(stream) = &mut p.stream {
                 for col in &mut stream.columns {
@@ -2760,11 +2843,7 @@ impl super::Pass<'_> {
             let Some(mut params) = self.instance_params(&component, &args) else {
                 if self.diagnostics.len() == errors {
                     if let Some((param, _)) = component.params.iter().zip(&args).find(|(p, a)| {
-                        p.mode == Mode::In
-                            && p.stream.is_none()
-                            && a.is_none()
-                            && p.default.is_none()
-                            && p.measure_default.is_none()
+                        p.mode == Mode::In && p.stream.is_none() && a.is_none() && !p.has_default()
                     }) {
                         self.error(
                             range,
@@ -2787,7 +2866,7 @@ impl super::Pass<'_> {
             {
                 return Vec::new();
             }
-            let complete = !component.params.iter().any(|p| p.row || p.measure);
+            let complete = !component.params.iter().any(ComponentParam::is_row_like);
             if self
                 .specialized_inputs(&mut component, complete, range)
                 .is_none()
@@ -3131,7 +3210,7 @@ impl super::Pass<'_> {
                         self.column_argument_error(&param.name, value.syntax().text_range());
                     }
                 }
-                if arg.is_none() && param.default.is_none() && param.measure_default.is_none() {
+                if arg.is_none() && !param.has_default() {
                     self.error(
                         range,
                         format!(
@@ -3397,7 +3476,7 @@ impl super::Pass<'_> {
             .iter()
             .zip(&args)
             .map(|(param, arg)| {
-                if param.row || param.measure {
+                if param.is_row_like() {
                     return None;
                 }
                 let (value, _) = arg.as_ref()?;
@@ -3409,7 +3488,7 @@ impl super::Pass<'_> {
             let empty = datafusion::common::DFSchema::empty();
             let arg_scope = super::expr::Scope::constant(&empty, "a NOT AGGREGATE argument");
             for (param, arg) in component.params.iter().zip(&args) {
-                if param.mode != Mode::In || param.row || param.measure {
+                if param.mode != Mode::In || param.is_row_like() {
                     continue;
                 }
                 if let Some(bound) = &param.open_bound {
@@ -3459,6 +3538,7 @@ impl super::Pass<'_> {
             in_streams,
             out_streams,
             measure_params: early_aggs,
+            group_columns: super::script::table::Columns::default(),
         });
         plans
     }
@@ -3550,7 +3630,7 @@ impl super::Pass<'_> {
         let mut params = Vec::new();
         let mut ok = true;
         for (param, arg) in component.params.iter().zip(args) {
-            if param.mode != Mode::In || param.row || param.measure || param.stream.is_some() {
+            if param.mode != Mode::In || param.is_row_like() || param.stream.is_some() {
                 continue;
             }
             let value = match arg {
@@ -4258,7 +4338,8 @@ impl super::Pass<'_> {
                 }
             }
         }
-        if !definition.conditional_types() || !definition.params.iter().any(|p| p.row || p.measure)
+        if !definition.conditional_types()
+            || !definition.params.iter().any(ComponentParam::is_row_like)
         {
             self.check_self_filter(&definition, &args, call);
         }
@@ -4276,11 +4357,7 @@ impl super::Pass<'_> {
         self.owner_id(call.arg_list().as_ref(), Some(&local), owner, range);
         let saved_guide = self.in_guide;
         self.in_guide |= guide;
-        let value = if definition
-            .params
-            .iter()
-            .any(|param| param.row || param.measure)
-        {
+        let value = if definition.params.iter().any(ComponentParam::is_row_like) {
             self.row_view(&definition, &args, instance, bound, scope, range)
         } else {
             self.scalar_view(&definition, instance, bound, range)
@@ -4370,6 +4447,10 @@ impl super::Pass<'_> {
             .as_ref()
             .map(|b| b.measure_params.clone())
             .unwrap_or_default();
+        let bound_group_cols = self.bindings[instance]
+            .as_ref()
+            .map(|b| b.group_columns.clone())
+            .unwrap_or_default();
         let origins = self.bindings[instance]
             .as_ref()
             .map(|b| b.args.clone())
@@ -4380,6 +4461,7 @@ impl super::Pass<'_> {
         let saved_params = std::mem::replace(&mut self.params, bound);
         let saved_bounds = std::mem::replace(&mut self.param_bounds, param_bounds);
         let saved_aggs = std::mem::replace(&mut self.measure_params, bound_aggs);
+        let saved_cols = std::mem::replace(&mut self.table_columns, bound_group_cols);
         let saved_outers = std::mem::take(&mut self.outers);
         let saved_with = std::mem::take(&mut self.with_names);
         let saved_groups = std::mem::take(&mut self.group_rows);
@@ -4394,6 +4476,7 @@ impl super::Pass<'_> {
         self.group_rows = saved_groups;
         self.with_names = saved_with;
         self.outers = saved_outers;
+        self.table_columns = saved_cols;
         self.measure_params = saved_aggs;
         self.param_bounds = saved_bounds;
         self.params = saved_params;
@@ -4504,6 +4587,7 @@ impl super::Pass<'_> {
         let mut hidden_columns: Vec<(String, datafusion::logical_expr::Expr)> = Vec::new();
         let mut bound_aggs: Vec<(usize, super::measure_params::BoundMeasureParam, Option<Ty>)> =
             Vec::new();
+        let mut bound_group_cols = super::script::table::Columns::default();
         // The record of each row argument, which carries its title, its options, and its field
         // to the marks of the view, as the arguments of a SQL function's call do.
         let mut records = Vec::new();
@@ -4513,6 +4597,25 @@ impl super::Pass<'_> {
         let mut row_bounds: Vec<(String, Ty)> = Vec::new();
         let mut evidence = Evidence::fixed(&definition.types);
         for (index, (param, arg)) in definition.params.iter().zip(args).enumerate() {
+            if let Some(cols_param) = &param.columns {
+                let want = cols_param.pattern.as_ref().or(cols_param.ty.as_ref());
+                let (binding, extracted) = self.bind_group_columns_param(
+                    &param.name,
+                    index,
+                    want,
+                    cols_param.default.as_deref(),
+                    arg.as_ref().map(|(e, _)| e),
+                    arg_scope,
+                    &mut evidence,
+                    true,
+                    range,
+                )?;
+                hidden_columns.extend(extracted);
+                bound_group_cols
+                    .0
+                    .push((index, param.name.clone(), binding));
+                continue;
+            }
             if param.measure {
                 let want_ty = match &param.ty {
                     Some(f) => Ty::of_field(f),
@@ -4670,7 +4773,11 @@ impl super::Pass<'_> {
             for (p, arg) in definition.params.iter().zip(args) {
                 let (_, value) = if p.row {
                     row_values.next()?
-                } else if p.mode == Mode::In && !p.measure && p.ty.is_none() && p.pattern.is_some()
+                } else if p.mode == Mode::In
+                    && !p.measure
+                    && p.columns.is_none()
+                    && p.ty.is_none()
+                    && p.pattern.is_some()
                 {
                     bound.iter_mut().find(|(n, _)| n == &p.name)?
                 } else {
@@ -4726,6 +4833,12 @@ impl super::Pass<'_> {
                     bound_agg.expr = Some(coerced);
                 }
             }
+            for p in &definition.params {
+                if let Some(pattern) = p.columns.as_ref().and_then(|c| c.pattern.as_ref()) {
+                    generic::concrete(self, pattern, &types, range)?;
+                }
+            }
+            self.specialize_group_columns(&mut bound_group_cols, &types, range)?;
             let mut specialized = definition.clone();
             specialized.types = types;
             self.specialized_inputs(&mut specialized, true, range)?;
@@ -4740,6 +4853,7 @@ impl super::Pass<'_> {
         let bound_aggs: Vec<super::measure_params::BoundMeasureParam> =
             bound_aggs.into_iter().map(|(_, b, _)| b).collect();
         binding.measure_params = bound_aggs.clone();
+        binding.group_columns = bound_group_cols.clone();
         binding.fields = fields;
         for (name, bound) in row_bounds {
             if let Some(existing) = binding
@@ -4769,7 +4883,10 @@ impl super::Pass<'_> {
         if !definition.state_rows {
             self.resume_deferred(instance);
         }
-        if columns.is_empty() && hidden_columns.is_empty() && !bound_aggs.is_empty() {
+        if columns.is_empty()
+            && hidden_columns.is_empty()
+            && (!bound_aggs.is_empty() || !bound_group_cols.0.is_empty())
+        {
             hidden_columns.push((
                 "__agg_dummy".to_string(),
                 datafusion::logical_expr::lit(1i64),
@@ -4809,6 +4926,7 @@ impl super::Pass<'_> {
         let saved_params = std::mem::replace(&mut self.params, bound);
         let saved_bounds = std::mem::replace(&mut self.param_bounds, all_bounds);
         let saved_aggs = std::mem::replace(&mut self.measure_params, bound_aggs);
+        let saved_cols = std::mem::replace(&mut self.table_columns, bound_group_cols);
         records.extend(agg_records);
         let saved_records = std::mem::replace(&mut self.param_records, records);
         let saved_outers = std::mem::take(&mut self.outers);
@@ -4850,6 +4968,7 @@ impl super::Pass<'_> {
         self.with_names = saved_with;
         self.outers = saved_outers;
         self.param_records = saved_records;
+        self.table_columns = saved_cols;
         self.measure_params = saved_aggs;
         self.param_bounds = saved_bounds;
         self.params = saved_params;
@@ -4869,7 +4988,7 @@ impl super::Pass<'_> {
             .params
             .iter()
             .zip(args)
-            .filter(|(p, _)| !p.row && !p.measure && p.mode == Mode::In && p.stream.is_none())
+            .filter(|(p, _)| !p.is_row_like() && p.mode == Mode::In && p.stream.is_none())
             .map(|(p, arg)| {
                 let origin = match arg {
                     Some((expr, _)) => self.argument_origin(expr, expr.range()),

@@ -1522,7 +1522,7 @@ impl Parser<'_> {
                 self.nth(2),
                 DOT | COMMA | R_PAREN | L_PAREN | LT | SEMICOLON | EOF
             )
-            && !(table && self.selector_at(1))
+            && !self.selector_at(1)
             && !["DEFAULT", "COLUMN", "NOT", "OPTIONS", "AS"]
                 .iter()
                 .any(|word| self.keyword_at(2, word))
@@ -1544,7 +1544,7 @@ impl Parser<'_> {
         if self.current() == WORD && self.nth(1) == DOT {
             return self.unsupported_parameter(marker, "a parameter's name is one name");
         }
-        if table && self.keyword_at(0, "IN") && self.selector_at(1) {
+        if self.keyword_at(0, "IN") && self.selector_at(1) && !mode {
             let name = self.start();
             self.bump();
             name.complete(self, NAME);
@@ -1576,18 +1576,21 @@ impl Parser<'_> {
                 "avenger-sql's templated parameters are ANY TYPE and ANY TABLE",
             );
         }
-        if table && self.selector_at(0) {
+        if self.selector_at(0)
+            && (table || !(self.keyword_at(0, "COLUMN") && self.keyword_at(1, "NAME")))
+        {
             let marker = self.start();
             self.bump_keyword();
-            if self.eat_keyword("NAME") {
+            if table && self.eat_keyword("NAME") {
                 marker.complete(self, OUTPUT_NAME_TYPE);
             } else {
                 if self.eat(LT) {
                     self.ty();
                     self.expect(GT, "`>`");
                 }
-                self.expect_keyword("OF");
-                self.name_ref(NameRole::Parameter);
+                if self.eat_keyword("OF") {
+                    self.name_ref(NameRole::Parameter);
+                }
                 marker.complete(self, SELECTOR_TYPE);
             }
         } else if self.at_keywords(&["ANY", "TYPE"]) {
@@ -1652,7 +1655,12 @@ impl Parser<'_> {
     fn selector_at(&self, n: usize) -> bool {
         (self.keyword_at(n, "COLUMN") && self.keyword_at(n + 1, "NAME"))
             || ((self.keyword_at(n, "COLUMN") || self.keyword_at(n, "COLUMNS"))
-                && (self.nth(n + 1) == LT || self.keyword_at(n + 1, "OF")))
+                && (self.nth(n + 1) == LT
+                    || self.keyword_at(n + 1, "OF")
+                    || matches!(self.nth(n + 1), COMMA | R_PAREN | SEMICOLON | EOF)
+                    || ["DEFAULT", "OPTIONS", "NOT", "COLUMN"]
+                        .iter()
+                        .any(|word| self.keyword_at(n + 1, word))))
     }
 
     /// The columns of `TABLE<...>`, after `<` and through `>`. The validation pass checks that
