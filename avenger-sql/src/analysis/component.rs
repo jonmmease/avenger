@@ -4317,13 +4317,13 @@ impl super::Pass<'_> {
             let exists = (self.component_stylesheets.iter()).any(|entry| {
                 entry.module == module
                     && entry.component.as_deref() == Some(type_name.as_str())
-                    && entry.is_tool == definition.is_tool
+                    && entry.is_tool == definition.is_tool()
             });
             if !exists {
                 self.component_stylesheets.push(super::ComponentStylesheet {
                     module: module.clone(),
                     component: Some(type_name.clone()),
-                    is_tool: definition.is_tool,
+                    is_tool: definition.is_tool(),
                     path: path.clone(),
                     range: module.is_none().then_some(*opt_range),
                 });
