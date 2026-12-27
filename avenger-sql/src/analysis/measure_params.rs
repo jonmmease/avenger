@@ -95,12 +95,31 @@ pub(super) fn is_null_literal(expr: &ast::Expr) -> bool {
     matches!(expr, ast::Expr::Literal(lit) if lit.kind() == Some(ast::LiteralKind::Null))
 }
 
-/// Returns `true` if `expr` references a row column outside any `AggregateFunction` subtree.
+/// Returns `true` if `expr` contains a call to `selected(...)`, whose column dependencies are
+/// resolved dynamically from the active selection clauses at runtime.
+fn contains_selection_read(expr: &Expr) -> bool {
+    let mut found = false;
+    let _ = expr.apply(|node| match node {
+        Expr::ScalarFunction(sf) if avenger_selection_datafusion::is_selected(&sf.func) => {
+            found = true;
+            Ok(TreeNodeRecursion::Stop)
+        }
+        _ => Ok(TreeNodeRecursion::Continue),
+    });
+    found
+}
+
+/// Returns `true` if `expr` references a row column or `selected(...)` outside any
+/// `AggregateFunction` subtree.
 fn has_bare_column_outside_aggregate(expr: &Expr) -> bool {
     let mut bare = false;
     let _ = expr.apply(|node| match node {
         Expr::AggregateFunction(_) => Ok(TreeNodeRecursion::Jump),
         Expr::Column(_) => {
+            bare = true;
+            Ok(TreeNodeRecursion::Stop)
+        }
+        Expr::ScalarFunction(sf) if avenger_selection_datafusion::is_selected(&sf.func) => {
             bare = true;
             Ok(TreeNodeRecursion::Stop)
         }
@@ -110,14 +129,15 @@ fn has_bare_column_outside_aggregate(expr: &Expr) -> bool {
 }
 
 /// Rewrites every `AggregateFunction` in `planned`, capturing row-referencing sub-expressions
-/// (`args`, `filter`, `order_by`) as synthetic hidden columns `__agg_{param_index}_{slot}`.
+/// (including dynamic `selected(...)` reads) in `args`, `filter`, and `order_by` as synthetic
+/// hidden columns `__agg_{param_index}_{slot}`.
 pub(super) fn capture_measure_inputs(
     planned: Expr,
     param_index: usize,
 ) -> (Expr, Vec<(String, Expr)>) {
     let mut hidden_columns: Vec<(String, Expr)> = Vec::new();
     let mut capture = |sub: &mut Expr| {
-        if sub.any_column_refs() {
+        if sub.any_column_refs() || contains_selection_read(sub) {
             let name = format!("__agg_{param_index}_{}", hidden_columns.len());
             let orig = std::mem::replace(sub, Expr::Column(Column::from_name(&name)));
             hidden_columns.push((name, orig));

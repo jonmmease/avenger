@@ -461,3 +461,60 @@ async fn agg_where_modifier_filters_measures() {
     let cells = values.value(0);
     assert_eq!(cells.as_primitive::<Int64Type>().values(), &[0, 2]);
 }
+
+#[tokio::test]
+async fn measure_captures_dynamic_selection_reads_and_rejects_bare_selected() {
+    use avenger_selection::{Clause, Condition, Resolution, SelectionState};
+    use avenger_sql::analysis::Overrides;
+
+    let catalog = catalog_with("pts", sample_points());
+    let brush = SelectionState::new(
+        Resolution::Global,
+        vec![Clause::new("pick").condition(Condition::values(
+            "label",
+            None,
+            Arc::new(StringArray::from(vec!["p1", "q2"])),
+        ))],
+    );
+
+    // Selection filters on `label`, which is not otherwise passed to `count_m`.
+    let sql = "
+DECLARE brush SELECTION;
+CREATE AGGREGATE FUNCTION count_m(m MEASURE<INT64>) RETURNS INT64 AS (
+    (FROM GROUP ROWS |> AGGREGATE AGG(m))
+);
+FROM pts |> AGGREGATE
+    count_m(COUNT(* WHERE selected(brush))) AS n_where,
+    count_m(COUNTIF(selected(brush))) AS n_if;
+";
+    let sess = session();
+    let mut query = analysis_in(&catalog, sql)
+        .planned_query(&Default::default(), &sess, &Overrides::new())
+        .await
+        .unwrap();
+    query.selections.insert("brush".to_string(), brush);
+    let batches = query
+        .dataframe(&sess)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    assert_eq!(batches[0].column(0).as_primitive::<Int64Type>().value(0), 2);
+    assert_eq!(batches[0].column(1).as_primitive::<Int64Type>().value(0), 2);
+
+    // Bare `selected(...)` outside an aggregate in a MEASURE argument is rejected cleanly.
+    let bad_sql = "
+DECLARE brush SELECTION;
+CREATE AGGREGATE FUNCTION count_m(m MEASURE<INT64>) RETURNS INT64 AS (
+    (FROM GROUP ROWS |> AGGREGATE AGG(m))
+);
+FROM pts |> AGGREGATE count_m(IF(selected(brush), COUNT(*), 0)) AS bad;
+";
+    let errs = error_msgs(&catalog, bad_sql);
+    assert!(
+        errs.iter()
+            .any(|m| m.contains("cannot reference row columns outside an aggregate function")),
+        "expected bare selection error, got {errs:?}"
+    );
+}

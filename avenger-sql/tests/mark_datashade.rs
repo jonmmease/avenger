@@ -1707,3 +1707,64 @@ FROM pts |> AGGREGATE m(x => x) AS chart
         bad_helper.diagnostics
     );
 }
+
+#[tokio::test]
+async fn mark_datashade_fill_captures_selected_on_unplotted_column() {
+    use avenger_selection::{Clause, Condition, Resolution, SelectionState};
+    use avenger_sql::analysis::Overrides;
+
+    let catalog = catalog_with("pts", points_batch());
+    let sql = "
+DECLARE brush SELECTION;
+IMPORT MODULE avenger.raster.mark_datashade;
+FROM pts |> AGGREGATE mark_datashade(
+    x => x,
+    y => y,
+    fill => COUNT(* WHERE selected(brush)),
+    scatter_threshold => 0
+) AS chart;
+";
+    let sess = session();
+    let analysis = analysis_in(&catalog, sql);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+
+    // Selection filters on `grp`, which is not plotted or passed to `mark_datashade`.
+    let brush = SelectionState::new(
+        Resolution::Global,
+        vec![Clause::new("other").condition(Condition::values(
+            "grp",
+            None,
+            Arc::new(StringArray::from(vec!["a"])),
+        ))],
+    );
+    let mut query = analysis
+        .planned_query(&Default::default(), &sess, &Overrides::new())
+        .await
+        .unwrap();
+    query.selections.insert("brush".to_string(), brush);
+    let batches = query
+        .dataframe(&sess)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let chart = first_chart(&batches[0], "chart");
+    let resolved = chart.resolve();
+    let r = resolved.tree.layers[1].table.column_by_name("r").unwrap();
+    let values = r
+        .as_struct()
+        .column_by_name("values")
+        .unwrap()
+        .as_list::<i32>()
+        .value(0);
+    let sum: i64 = values.as_primitive::<Int64Type>().iter().flatten().sum();
+    assert_eq!(
+        sum, 2,
+        "expected only the 2 rows with grp = 'a', got sum {sum}"
+    );
+}
