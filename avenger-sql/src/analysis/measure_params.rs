@@ -364,8 +364,9 @@ impl Pass<'_> {
         Some(param.expr.is_some() == is.not_kw().is_some())
     }
 
-    /// Evaluates `AGG(measure)` by validating the single bare `MEASURE<T>` parameter argument and
-    /// expanding it in `scope`.
+    /// Evaluates `AGG(measure [WHERE cond])` by validating the single bare `MEASURE<T>` parameter
+    /// argument, expanding it in `scope`, and conjoining any `WHERE` modifier onto every inner
+    /// aggregate function.
     pub(super) fn eval_measure_call(
         &mut self,
         call: &ast::CallExpr,
@@ -393,13 +394,6 @@ impl Pass<'_> {
                 self.error(
                     range,
                     "IGNORE NULLS and RESPECT NULLS are not supported on AGG",
-                );
-                return None;
-            }
-            if let Some(condition) = list.call_where() {
-                self.error(
-                    condition.syntax().text_range(),
-                    "AGG does not support a WHERE modifier",
                 );
                 return None;
             }
@@ -450,7 +444,37 @@ impl Pass<'_> {
             );
             return None;
         }
-        let expr = self.resolve_measure_param(&name, *arg_range, scope)?;
+        let mut expr = self.resolve_measure_param(&name, *arg_range, scope)?;
+        if let Some(where_clause) = list.as_ref().and_then(|l| l.call_where()) {
+            let where_scope = Scope {
+                clause: super::expr::WHERE_MODIFIER,
+                aggregates: false,
+                windows: false,
+                marked: false,
+                raster_cell: false,
+                ..scope
+            };
+            let cond_ast = where_clause.expr()?;
+            let cond = self.condition(&cond_ast, where_scope, super::expr::WHERE_MODIFIER)?;
+            expr = expr
+                .transform_down(|node| match node {
+                    Expr::AggregateFunction(mut af) => {
+                        let filter = match af.params.filter.take() {
+                            Some(existing) => (*existing).and(cond.clone()),
+                            None => cond.clone(),
+                        };
+                        af.params.filter = Some(Box::new(filter));
+                        Ok(Transformed {
+                            data: Expr::AggregateFunction(af),
+                            transformed: true,
+                            tnr: TreeNodeRecursion::Jump,
+                        })
+                    }
+                    other => Ok(Transformed::no(other)),
+                })
+                .map(|t| t.data)
+                .expect("infallible filter rewrite");
+        }
         let ty_name = self
             .type_of(&expr, scope)
             .map(|ty| crate::types::googlesql_name(&ty))

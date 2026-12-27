@@ -1460,13 +1460,14 @@ fn agg() -> Function {
         "AGG",
         "Evaluates a `MEASURE<T>` parameter inside an aggregate scope or `rasterize(...)`.",
     )
-    .without_where()
     .without_window()
     .keeps_scale()
     .description(
         "Evaluates a `MEASURE<T>` parameter declared on an enclosing component, tool, or \
          aggregate function. Inside `|> AGGREGATE` or `rasterize(AGG(m), ...)`, `AGG(m)` \
-         expands `m` to the caller's aggregate expression over the captured input rows.",
+         expands `m` to the caller's aggregate expression over the captured input rows. An \
+         optional `WHERE` clause (`AGG(m WHERE cond)`) restricts which rows contribute to the \
+         measure.",
     )
     .param(
         "measure",
