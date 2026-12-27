@@ -1462,6 +1462,7 @@ fn agg() -> Function {
     )
     .without_where()
     .without_window()
+    .keeps_scale()
     .description(
         "Evaluates a `MEASURE<T>` parameter declared on an enclosing component, tool, or \
          aggregate function. Inside `|> AGGREGATE` or `rasterize(AGG(m), ...)`, `AGG(m)` \
@@ -1486,6 +1487,7 @@ fn rasterize() -> Function {
     )
     .without_where()
     .without_window()
+    .keeps_scale()
     .description(
         "Computes a single aggregate over each pixel cell of a 1D (`x`, `width`) or 2D (`x`, \
          `width`, `y`, `height`) grid inside `|> AGGREGATE`, composing directly with `GROUP BY`, \

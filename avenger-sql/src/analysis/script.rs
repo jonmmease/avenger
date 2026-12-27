@@ -4031,6 +4031,7 @@ impl Pass<'_> {
             super::aggregate_params::BoundAggregateParam,
             Option<Ty>,
             Option<TextRange>,
+            Option<usize>,
         )> = Vec::new();
         let mut bound: Vec<Option<((Expr, usize), TextRange)>> =
             Vec::with_capacity(raw_bound.len());
@@ -4039,7 +4040,8 @@ impl Pass<'_> {
             if let ParamTy::Aggregate(inner) = &param.ty {
                 let is_generic = inner.as_ref().is_some_and(generic::symbolic);
                 let given_at = arg.as_ref().map(|(_, at)| *at);
-                let Some((b, ext, f)) = self.bind_aggregate_param(
+                let Some((b, ext, f, arg_record)) = self.bind_aggregate_param(
+                    &function.name,
                     &param.name,
                     index,
                     arg.as_ref().map(|(e, _)| e),
@@ -4051,8 +4053,14 @@ impl Pass<'_> {
                 ) else {
                     return None;
                 };
+                let agg_record = arg_record.map(|(record, is_new)| {
+                    if is_new {
+                        made.push(record);
+                    }
+                    record
+                });
                 hidden_columns.extend(ext);
-                bound_aggs.push((index, b, f, given_at));
+                bound_aggs.push((index, b, f, given_at, agg_record));
                 bound.push(None);
                 continue;
             }
@@ -4091,7 +4099,7 @@ impl Pass<'_> {
                     }
                 }
             }
-            for (p_index, _, found_ty, given_at) in &bound_aggs {
+            for (p_index, _, found_ty, given_at, _) in &bound_aggs {
                 if let (ParamTy::Aggregate(Some(t)), Some(found)) =
                     (&function.params[*p_index].ty, found_ty)
                 {
@@ -4101,7 +4109,7 @@ impl Pass<'_> {
                 }
             }
             let types = function.generics.resolve(self, &evidence, range)?;
-            for (p_index, bound_agg, found_ty, _) in &mut bound_aggs {
+            for (p_index, bound_agg, found_ty, _, _) in &mut bound_aggs {
                 if let ParamTy::Aggregate(Some(pattern)) = &function.params[*p_index].ty {
                     if generic::symbolic(pattern) {
                         let target = generic::concrete(self, pattern, &types, range)?;
@@ -4158,13 +4166,21 @@ impl Pass<'_> {
         // The record of each argument, and of each parameter that the call leaves out with a `NULL`
         // default.
         let mut records = Vec::new();
-        for (arg, param) in bound.iter().zip(&function.params) {
+        for (index, (arg, param)) in bound.iter().zip(&function.params).enumerate() {
             let record = match (arg, &param.default) {
                 (Some(((_, record), _)), _) => *record,
                 (None, Some(default)) if super::records::null_value(default) => {
                     self.null_record(&function.name, range)
                 }
-                (None, _) => continue,
+                (None, _) => {
+                    if let Some((_, _, _, _, Some(agg_rec))) = bound_aggs
+                        .iter()
+                        .find(|(p_index, _, _, _, _)| *p_index == index)
+                    {
+                        records.push((param.name.clone(), *agg_rec));
+                    }
+                    continue;
+                }
             };
             records.push((param.name.clone(), record));
         }
@@ -4185,9 +4201,9 @@ impl Pass<'_> {
         let mut guards: Vec<(Expr, &Param)> = Vec::new();
         for (index, (arg, param)) in bound.into_iter().zip(&function.params).enumerate() {
             if let ParamTy::Aggregate(inner) = &param.ty {
-                let (_, _, found_ty, given_at) = bound_aggs
+                let (_, _, found_ty, given_at, _) = bound_aggs
                     .iter()
-                    .find(|(p_index, _, _, _)| *p_index == index)
+                    .find(|(p_index, _, _, _, _)| *p_index == index)
                     .expect("bound aggregate parameter");
                 let ty = match inner {
                     Some(t) => format!("MEASURE<{t}>"),
@@ -4452,7 +4468,7 @@ impl Pass<'_> {
             ));
         }
         let bound_aggs: Vec<super::aggregate_params::BoundAggregateParam> =
-            bound_aggs.into_iter().map(|(_, b, _, _)| b).collect();
+            bound_aggs.into_iter().map(|(_, b, _, _, _)| b).collect();
         let body = self.inlined(&prefix, range, |pass| {
             let saved = std::mem::replace(&mut pass.static_args, origins);
             let saved_aggs = if has_agg_params {
