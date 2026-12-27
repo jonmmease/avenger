@@ -80,7 +80,11 @@ const ORDER_NOTE: &str = "The `ORDER BY` of the call orders the charts, as in \
 const COORD_DOC: &str =
     "The options of the plot's coordinate system, such as `polar(inner_radius => 0.5)`.";
 
-/// The names and doc of the `tools` and `controls` parameters on marks and `layer`.
+/// The names and doc of the `detail`, `tools`, and `controls` parameters on marks and `layer`.
+pub(crate) const DETAIL: &str = "detail";
+const DETAIL_DOC: &str =
+    "Level-of-detail columns (`detail => col` or `detail => [col1, col2]`): split path series, \
+     join lifted `GROUP BY` keys, and travel in the layer table for tooltips without affecting `keys`.";
 pub(crate) const TOOLS: &str = "tools";
 pub(crate) const CONTROLS: &str = "controls";
 const CONTROLS_DOC: &str =
@@ -123,6 +127,11 @@ pub(super) fn functions() -> Vec<Function> {
             function = function.chart_param(param.name, param.doc, takes(param));
             args.push(arg(param.name, ty_of(param.accepts), param.required));
         }
+        function = function.param(DETAIL, DETAIL_DOC);
+        args.push(FormArg {
+            named_only: true,
+            ..arg(DETAIL, Accept::Columns(None), false)
+        });
         function = function.chart_param(COORD, COORD_DOC, coord_takes(mark.coord));
         args.push(any(COORD, false));
         function = controls(function);

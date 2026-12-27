@@ -268,10 +268,10 @@ fn legends_draw_the_constant_colors_of_their_marks() {
         LineMark::builder()
             .x("year")
             .y("mpg")
-            .detail("origin")
             .stroke_dasharray("origin")
             .color(Encoding::direct_value("#54a24b")),
-    );
+    )
+    .detail(["origin"]);
     let lines = Chart::builder(Plot::cartesian([lines])).build().unwrap();
     render_both(&lines, "legend-constant-color-lines");
 }

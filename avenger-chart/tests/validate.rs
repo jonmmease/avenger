@@ -217,7 +217,7 @@ fn an_encoding_has_a_scale_exactly_when_it_has_a_scaled_value() {
     layer_mut(&mut parts.0).mark = Some(cartesian_layer::Mark::Line(proto::LineMark {
         x: Some(column("a", linear_data())),
         y: Some(column("b", linear_data())),
-        detail: Some(Encoding {
+        order: Some(Encoding {
             kind: Some(encoding::Kind::ScaledField("a".to_string())),
             ..Default::default()
         }),
@@ -225,8 +225,38 @@ fn an_encoding_has_a_scale_exactly_when_it_has_a_scaled_value() {
     }));
     invalid(
         parts,
-        "root.plot.cartesian.layers[0].line.detail",
+        "root.plot.cartesian.layers[0].line.order",
         "takes no scale",
+    );
+}
+
+#[test]
+fn layer_detail_validates_columns_and_duplicates() {
+    let mut parts = base();
+    layer_mut(&mut parts.0).detail = vec![proto::DetailField {
+        column: "missing".to_string(),
+        field: String::new(),
+        title: None,
+    }];
+    invalid(parts, "root.plot.cartesian.layers[0].detail[0]", "missing");
+
+    let mut parts = base();
+    layer_mut(&mut parts.0).detail = vec![
+        proto::DetailField {
+            column: "a".to_string(),
+            field: String::new(),
+            title: None,
+        },
+        proto::DetailField {
+            column: "a".to_string(),
+            field: String::new(),
+            title: None,
+        },
+    ];
+    invalid(
+        parts,
+        "root.plot.cartesian.layers[0].detail[1]",
+        "duplicate detail column",
     );
 }
 

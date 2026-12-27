@@ -589,14 +589,11 @@ fn a_range_of_dash_lists_draws_its_dashes() {
     ]));
     let lines = CartesianLayer::line(
         series(),
-        LineMark::builder()
-            .x("date")
-            .y("value")
-            .detail("symbol")
-            .stroke_dasharray(
-                Encoding::scaled_field("symbol").scale(Scale::values(Value::list(dashes))),
-            ),
-    );
+        LineMark::builder().x("date").y("value").stroke_dasharray(
+            Encoding::scaled_field("symbol").scale(Scale::values(Value::list(dashes))),
+        ),
+    )
+    .detail(["symbol"]);
     let chart = Chart::builder(Plot::cartesian([lines])).build().unwrap();
     let evaluated = evaluate(&chart, [320.0, 240.0]);
     assert!(evaluated.warnings.is_empty(), "{:#?}", evaluated.warnings);

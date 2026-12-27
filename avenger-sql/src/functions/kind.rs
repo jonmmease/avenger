@@ -189,8 +189,21 @@ pub(crate) fn unwrap(expr: &Expr) -> Wrapped<'_> {
 }
 
 /// The channel argument `expr` with `f` applied to its value inside its channel function and its
-/// marker.
+/// marker, or to each column expression inside a `__detail_columns` carrier.
 pub(crate) fn map_value(expr: &Expr, f: &mut impl FnMut(&Expr) -> Expr) -> Expr {
+    if let Expr::ScalarFunction(ScalarFunction { func, args }) = expr {
+        let inner: &dyn Any = func.inner().as_ref();
+        if inner.is::<DetailColumnsFunction>() {
+            let mut args = args.clone();
+            for i in (0..args.len()).step_by(3) {
+                args[i] = f(&args[i]);
+            }
+            return Expr::ScalarFunction(ScalarFunction {
+                func: func.clone(),
+                args,
+            });
+        }
+    }
     match expr {
         Expr::ScalarFunction(ScalarFunction { func, args }) if wraps(expr) => {
             let mut args = args.clone();
@@ -283,4 +296,84 @@ pub(crate) fn restyled(expr: &Expr) -> Option<(&Expr, Vec<Restyle<'_>>)> {
         })
         .collect::<Option<Vec<_>>>()?;
     Some((&args[0], conditions))
+}
+
+/// Internal carrier holding resolved `detail => [...]` entries as `(column_expr, field, title)`
+/// triples so DataFusion projection pushdown retains every referenced column even when a mark
+/// remains unbound at plan time, and `lifting.rs` can read them into `GROUP BY` and `SERIES`.
+///
+/// It never runs, as [`KindFunction`] does not.
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub(crate) struct DetailColumnsFunction {
+    signature: Signature,
+}
+
+impl DetailColumnsFunction {
+    pub(crate) fn new() -> Self {
+        Self {
+            signature: Signature::user_defined(Volatility::Immutable),
+        }
+    }
+}
+
+impl ScalarUDFImpl for DetailColumnsFunction {
+    fn name(&self) -> &str {
+        "__detail_columns"
+    }
+
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+
+    fn coerce_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
+        Ok(arg_types.to_vec())
+    }
+
+    fn return_type(&self, _arg_types: &[DataType]) -> Result<DataType> {
+        Ok(DataType::Null)
+    }
+
+    fn invoke_with_args(&self, _: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        unrun(self.name())
+    }
+}
+
+/// Builds a `__detail_columns(...)` carrier expression from `(column_expr, external_field, title)`
+/// triples.
+pub(crate) fn detail_columns_expr(entries: Vec<(Expr, String, Option<String>)>) -> Expr {
+    use datafusion::{common::ScalarValue, logical_expr::ScalarUDF};
+    let mut args = Vec::with_capacity(entries.len() * 3);
+    for (col_expr, field, title) in entries {
+        args.push(col_expr);
+        args.push(Expr::Literal(ScalarValue::Utf8(Some(field)), None));
+        args.push(Expr::Literal(ScalarValue::Utf8(title), None));
+    }
+    let udf = std::sync::Arc::new(ScalarUDF::new_from_impl(DetailColumnsFunction::new()));
+    Expr::ScalarFunction(ScalarFunction::new_udf(udf, args))
+}
+
+/// Unwraps a `__detail_columns(...)` carrier into `(column_expr, external_field, title)` triples.
+pub(crate) fn unwrap_detail_columns(expr: &Expr) -> Option<Vec<(&Expr, String, Option<String>)>> {
+    use datafusion::common::ScalarValue;
+    let Expr::ScalarFunction(ScalarFunction { func, args }) = expr else {
+        return None;
+    };
+    let inner: &dyn Any = func.inner().as_ref();
+    inner.downcast_ref::<DetailColumnsFunction>()?;
+    if !args.len().is_multiple_of(3) {
+        return None;
+    }
+    args.chunks_exact(3)
+        .map(|triple| {
+            let field = match &triple[1] {
+                Expr::Literal(ScalarValue::Utf8(Some(s)), _) => s.clone(),
+                _ => return None,
+            };
+            let title = match &triple[2] {
+                Expr::Literal(ScalarValue::Utf8(t), _) => t.clone(),
+                _ => return None,
+            };
+            Some((&triple[0], field, title))
+        })
+        .collect()
 }

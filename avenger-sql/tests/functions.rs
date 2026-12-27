@@ -317,6 +317,8 @@ fn ours(name: &str, form: &Form) -> Vec<Vec<String>> {
                 }
                 Accept::Value(ty) | Accept::Const(ty) => show(ty),
                 Accept::Measure(ty) => format!("MEASURE<{}>", show(ty)),
+                Accept::Columns(None) => "COLUMNS".to_string(),
+                Accept::Columns(Some(ty)) => format!("COLUMNS<{}>", show(ty)),
                 Accept::OneOf(_)
                     if matches!(name, "ARRAY_FIND" | "ARRAY_OFFSET")
                         && arg.param == "find_mode" =>

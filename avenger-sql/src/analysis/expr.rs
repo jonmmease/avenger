@@ -3643,6 +3643,92 @@ impl Pass<'_> {
         Some(self.tagged_struct(Self::constructed_struct(args, declared), scope))
     }
 
+    /// Resolves `detail => col` or `detail => [col1, col2]` on a built-in mark call into an
+    /// internal `__detail_columns(...)` carrier holding real `Expr::Column` references plus
+    /// `(external_field, optional_title)` metadata.
+    fn resolve_mark_detail(&mut self, value: &ast::Expr, scope: Scope) -> Option<Expr> {
+        let items: Vec<ast::Expr> = match unparen(value.clone()) {
+            Some(ast::Expr::ArrayExpr(array)) if array.array_kw().is_none() => {
+                array.exprs().collect()
+            }
+            Some(ast::Expr::ArrayExpr(_)) => {
+                self.error(
+                    value.syntax().text_range(),
+                    "`detail` takes a column name or a bracketed list like `detail => [a, b]`",
+                );
+                return None;
+            }
+            Some(single) => vec![single],
+            None => return None,
+        };
+        let mut entries: Vec<(Expr, String, Option<String>)> = Vec::with_capacity(items.len());
+        let mut seen: Vec<String> = Vec::with_capacity(items.len());
+        let mut ok = true;
+        for item in items {
+            let item_range = item.syntax().text_range();
+            let Some(ast::Expr::PathExpr(path_expr)) = unparen(item) else {
+                self.error(
+                    item_range,
+                    "`detail` requires unqualified column names (prepare computed values with `|> EXTEND`)",
+                );
+                ok = false;
+                continue;
+            };
+            let Some(path) = path_expr.path() else {
+                ok = false;
+                continue;
+            };
+            let Some(names) = path.names() else {
+                ok = false;
+                continue;
+            };
+            if names.len() != 1 {
+                self.error(item_range, "`detail` requires unqualified column names");
+                ok = false;
+                continue;
+            }
+            let name = names[0].clone();
+            if seen.iter().any(|prev| prev.eq_ignore_ascii_case(&name)) {
+                self.error(item_range, format!("Duplicate detail column `{name}`"));
+                ok = false;
+                continue;
+            }
+            let Some(expr) = self.path(&path, scope) else {
+                ok = false;
+                continue;
+            };
+            let Expr::Column(column) = &expr else {
+                self.error(
+                    item_range,
+                    format!("`{name}` in `detail` must name a column of the input rows"),
+                );
+                ok = false;
+                continue;
+            };
+            let col = scope
+                .columns
+                .iter()
+                .find(|col| col.column == *column || col.name.eq_ignore_ascii_case(&name));
+            let canonical = col
+                .map(|col| col.name.clone())
+                .unwrap_or_else(|| column.name.clone());
+            let title = col
+                .and_then(|col| col.record)
+                .and_then(|record| self.records.get(record))
+                .and_then(|record| record.title_value())
+                .and_then(|title| super::records::title_text(&title));
+            seen.push(name);
+            entries.push((expr, canonical, title));
+        }
+        if !ok {
+            return None;
+        }
+        if entries.is_empty() {
+            return Some(crate::library::null());
+        }
+        Some(crate::functions::kind::detail_columns_expr(entries))
+    }
+
     /// The sort keys of an `ORDER BY` in `scope`.
     pub(crate) fn sort_keys(
         &mut self,
@@ -4960,6 +5046,22 @@ impl Pass<'_> {
                 continue;
             }
             let mark = function.family == library::Family::Mark;
+            if mark
+                && avenger_chart::functions::mark(&function.name).is_some()
+                && named
+                    .as_deref()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(library::avenger::DETAIL))
+            {
+                match self.resolve_mark_detail(&value, arg_scope) {
+                    Some(carrier) => {
+                        args.push((named, Arg::Value(carrier)));
+                        ranges.push(arg_range);
+                        strings.push(None);
+                    }
+                    None => ok = false,
+                }
+                continue;
+            }
             let channel = match (&named, mark) {
                 (_, false) => String::new(),
                 (Some(name), true) => name.to_ascii_lowercase(),

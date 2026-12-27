@@ -251,9 +251,9 @@ fn routes_follow_the_great_circle_the_canvas_and_the_parallel() {
                 .route(route)
                 .longitude("lon")
                 .latitude("lat")
-                .detail("route")
                 .stroke(Encoding::direct_value(color)),
         )
+        .detail(["route"])
     };
     // A rule along the parallel of 40 degrees north, from 120 west to 20 east.
     let parallel = GeoLayer::rule(

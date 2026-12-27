@@ -50,7 +50,7 @@ impl MarkDeclaration {
         let names: Vec<&str> = (spec.channels.iter().map(|channel| channel.name))
             .chain(spec.properties.iter().map(|property| property.name))
             .chain(spec.options.iter().map(|option| option.name))
-            .chain([COORD])
+            .chain([crate::library::avenger::DETAIL, COORD])
             .collect();
         let signature = Signature::user_defined(Volatility::Immutable)
             .with_parameter_names(names.clone())
@@ -69,6 +69,10 @@ impl MarkDeclaration {
         for param in spec.properties.iter().chain(spec.options) {
             documentation = documentation.with_argument(param.name, param.doc);
         }
+        documentation = documentation.with_argument(
+            crate::library::avenger::DETAIL,
+            "Level-of-detail columns (`detail => col` or `detail => [col1, col2]`): split path series, join lifted `GROUP BY` keys, and travel in the layer table for tooltips without affecting `keys`.",
+        );
         documentation = documentation.with_argument(
             COORD,
             "The options of the plot's coordinate system, such as `polar(inner_radius => 0.5)`.",
@@ -114,8 +118,8 @@ impl AggregateUDFImpl for MarkDeclaration {
 
     fn coerce_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
         let spec = self.spec;
-        // The parameters, and the script's selections after them, which the pass appends.
-        let count = spec.channels.len() + spec.properties.len() + spec.options.len() + 2;
+        // The parameters (`detail`, `coord`), and the script's selections after them, which the pass appends.
+        let count = spec.channels.len() + spec.properties.len() + spec.options.len() + 3;
         let name = spec.name;
         if arg_types.len() > count {
             return plan_err!(
@@ -185,7 +189,21 @@ fn unbound_mark(spec: &'static Mark, params: &AggregateFunctionParams, schema: &
             return true;
         }
     }
-    // Remaining arguments are properties, options, coord, and selections — all plan-time constants.
+    // Properties and options are plan-time constants.
+    if args
+        .by_ref()
+        .take(spec.properties.len() + spec.options.len())
+        .any(super::holds_variable)
+    {
+        return true;
+    }
+    // Skip the `detail` carrier argument (column refs do not make a mark unbound).
+    if args.next().is_some_and(|arg| {
+        super::kind::unwrap_detail_columns(arg).is_none() && super::holds_variable(arg)
+    }) {
+        return true;
+    }
+    // Remaining arguments are coord and selections — all plan-time constants.
     args.any(super::holds_variable)
 }
 
@@ -268,6 +286,7 @@ fn bind(spec: &'static Mark, call: AggregateFunction, context: &SimplifyContext)
     let channels: Vec<Expr> = args.by_ref().take(spec.channels.len()).collect();
     let properties: Vec<Expr> = args.by_ref().take(spec.properties.len()).collect();
     let options: Vec<Expr> = args.by_ref().take(spec.options.len()).collect();
+    let detail_arg = args.next();
     let coord = args.next();
     if let Some(selections) = args.next() {
         mark.selections(declared_selections(&selections)?);
@@ -349,6 +368,54 @@ fn bind(spec: &'static Mark, call: AggregateFunction, context: &SimplifyContext)
     mark.properties(&properties).map_err(failed)?;
     let options = constants(name, "an option of its plot or its layer", options)?;
     mark.options(&options).map_err(failed)?;
+    let mut detail_fields = Vec::new();
+    if let Some(detail_expr) = detail_arg.as_ref() {
+        if let Some(entries) = super::kind::unwrap_detail_columns(detail_expr) {
+            for (col_expr, external_field, title) in entries {
+                // Deduplicate Arrow table columns when an encoded channel already carries the
+                // exact same expression, while always keeping the `DetailField` entry so path
+                // marks still split by it.
+                let arrow_col = match data.iter().position(|known| known == col_expr) {
+                    Some(index) => fields[index].name().clone(),
+                    None => {
+                        let candidate =
+                            if !fields.iter().any(|field| field.name() == &external_field) {
+                                external_field.clone()
+                            } else {
+                                let mut name = format!("__detail_{external_field}");
+                                let mut suffix = 2usize;
+                                while fields.iter().any(|field| field.name() == &name) {
+                                    name = format!("__detail_{external_field}_{suffix}");
+                                    suffix += 1;
+                                }
+                                name
+                            };
+                        fields.push(data_field(col_expr, &candidate, schema)?);
+                        data.push(col_expr.clone());
+                        candidate
+                    }
+                };
+                if !detail_fields
+                    .iter()
+                    .any(|existing: &avenger_chart::proto::DetailField| {
+                        existing.column == arrow_col
+                    })
+                {
+                    let field = if arrow_col != external_field {
+                        external_field
+                    } else {
+                        String::new()
+                    };
+                    detail_fields.push(avenger_chart::proto::DetailField {
+                        column: arrow_col,
+                        field,
+                        title,
+                    });
+                }
+            }
+        }
+    }
+    mark.detail(detail_fields);
     // The keys of the mark are columns of its rows, which its table holds beside the columns of
     // its channels. The analysis reports a key that is no column at its place.
     for key in mark.keys() {
