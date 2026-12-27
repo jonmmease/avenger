@@ -1550,6 +1550,7 @@ dependencies = [
  "avenger-color",
  "avenger-datafusion-group-rows",
  "avenger-datafusion-if",
+ "avenger-datafusion-rasterize",
  "avenger-datafusion-recursive",
  "avenger-datafusion-shared",
  "avenger-datafusion-transforms",

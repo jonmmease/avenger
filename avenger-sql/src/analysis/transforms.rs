@@ -6,21 +6,29 @@
 //! struct, and the window node of its projection plans it through
 //! [`avenger_datafusion_transforms::plan_windows`].
 
+use std::sync::Arc;
+
+use avenger_datafusion_rasterize::{RasterAxis, Rasterize};
 use avenger_datafusion_transforms::{
     impute::{self, ImputeCall, Named},
     lump::{self, Keep, LumpCall, Nulls},
-    table_function::{ArgAt, ArgError},
+    table_function::{constant, ArgAt, ArgError},
+};
+use avenger_scales::scales::{
+    linear::LinearScale, log::LogScale, pow::PowScale, symlog::SymlogScale, time::TimeScale,
+    ScaleImpl,
 };
 use avenger_sql_syntax::{
     ast::{self, AstNode},
     FunctionRole, TextRange,
 };
 use datafusion::{
+    arrow::datatypes::DataType,
     common::{
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
         Column, DFSchema, ScalarValue,
     },
-    logical_expr::{utils::find_aggregate_exprs, Expr},
+    logical_expr::{cast, lit, utils::find_aggregate_exprs, Expr},
 };
 
 use super::{
@@ -58,6 +66,100 @@ fn bare_columns(expr: &Expr, category: &Expr) -> Vec<Column> {
     match stripped {
         Ok(stripped) => stripped.data.column_refs().into_iter().cloned().collect(),
         Err(_) => Vec::new(),
+    }
+}
+
+/// Whether `ty` is a temporal type (`DATE`, `DATETIME`, or `TIMESTAMP`) that defaults to `'time'`.
+fn is_temporal_axis(ty: &DataType) -> bool {
+    matches!(
+        ty,
+        DataType::Date32 | DataType::Date64 | DataType::Timestamp(_, _)
+    )
+}
+
+/// Key identifying an auto-fitted `rasterize(...)` axis domain within a single `AGGREGATE`.
+#[derive(Clone, PartialEq)]
+pub(super) struct RasterDomainKey {
+    expr: Expr,
+    scale_type: &'static str,
+    base: Option<u64>,
+    exponent: Option<u64>,
+    constant: Option<u64>,
+}
+
+impl RasterDomainKey {
+    fn new(expr: &Expr, scale: &ParsedRasterScale) -> Self {
+        Self {
+            expr: expr.clone(),
+            scale_type: scale.scale_type,
+            base: scale.base.map(f64::to_bits),
+            exponent: scale.exponent.map(f64::to_bits),
+            constant: scale.constant.map(f64::to_bits),
+        }
+    }
+}
+
+/// A validated and normalized `x_scale` / `y_scale` specification for `rasterize(...)`.
+struct ParsedRasterScale {
+    scale_type: &'static str,
+    base: Option<f64>,
+    exponent: Option<f64>,
+    constant: Option<f64>,
+}
+
+impl ParsedRasterScale {
+    fn default_for(axis_ty: &DataType) -> Self {
+        Self {
+            scale_type: if is_temporal_axis(axis_ty) {
+                "time"
+            } else {
+                "linear"
+            },
+            base: None,
+            exponent: None,
+            constant: None,
+        }
+    }
+
+    fn to_axis(&self, values: Expr, size: Expr, domain: Option<Expr>) -> RasterAxis {
+        let scale: Arc<dyn ScaleImpl> = match self.scale_type {
+            "linear" => Arc::new(LinearScale),
+            "log" => Arc::new(LogScale),
+            "pow" => Arc::new(PowScale),
+            "symlog" => Arc::new(SymlogScale),
+            "time" => Arc::new(TimeScale),
+            other => unreachable!("validated raster scale type: {other}"),
+        };
+        let mut axis = RasterAxis::new(values, scale, size);
+        if let Some(base) = self.base {
+            axis = axis.with_option("base", base.into());
+        }
+        if let Some(exponent) = self.exponent {
+            axis = axis.with_option("exponent", exponent.into());
+        }
+        if let Some(constant) = self.constant {
+            axis = axis.with_option("constant", constant.into());
+        }
+        if let Some(domain) = domain {
+            axis = axis.with_domain(domain);
+        }
+        axis
+    }
+
+    fn to_expr(&self, pass: &Pass<'_>) -> Expr {
+        Pass::constructed_struct(
+            vec![
+                pass.string_literal("type"),
+                pass.string_literal(self.scale_type),
+                pass.string_literal("base"),
+                lit(ScalarValue::Float64(self.base)),
+                pass.string_literal("exponent"),
+                lit(ScalarValue::Float64(self.exponent)),
+                pass.string_literal("constant"),
+                lit(ScalarValue::Float64(self.constant)),
+            ],
+            Vec::new(),
+        )
     }
 }
 
@@ -397,6 +499,769 @@ impl Pass<'_> {
         });
         self.record_enum_options("lump", &args);
         Some(expr)
+    }
+
+    /// A call of `rasterize`: bins rows into a 1D or 2D pixel grid through axis scales and
+    /// aggregates each cell into a dense `ARRAY` inside a `Raster1D` / `Raster2D` struct.
+    pub(super) fn rasterize(
+        &mut self,
+        call: &ast::CallExpr,
+        scope: Scope,
+        range: TextRange,
+    ) -> Option<Expr> {
+        if scope.raster_cell {
+            self.error(range, "rasterize cannot be nested inside rasterize");
+            return None;
+        }
+        if !scope.aggregates {
+            let message = match scope.clause {
+                super::expr::ARGUMENT => "Aggregations of aggregations are not allowed".to_string(),
+                clause => format!("Aggregate function rasterize not allowed in {clause}"),
+            };
+            self.error(range, message);
+            return None;
+        }
+        if let Some(over) = call.over_clause() {
+            self.error(
+                over.syntax().text_range(),
+                "rasterize does not support an OVER clause",
+            );
+            return None;
+        }
+        let list = call.arg_list();
+        if let Some(list) = &list {
+            if list.distinct_kw().is_some() {
+                self.error(range, "rasterize does not support DISTINCT");
+                return None;
+            }
+            if list.star_arg().is_some() {
+                self.error(range, "rasterize takes an aggregate expression, not *");
+                return None;
+            }
+            if list.null_treatment().is_some() {
+                self.error(
+                    range,
+                    "IGNORE NULLS and RESPECT NULLS are not supported on rasterize",
+                );
+                return None;
+            }
+            if let Some(condition) = list.call_where() {
+                self.error(
+                    condition.syntax().text_range(),
+                    "rasterize Function does not support WHERE modifier",
+                );
+                return None;
+            }
+            if let Some(order) = list.order_by() {
+                self.error(
+                    order.range(),
+                    "rasterize does not support ORDER BY in arguments",
+                );
+                return None;
+            }
+            if let Some(having) = list.having_clause() {
+                self.error(
+                    having.syntax().text_range(),
+                    "rasterize does not support HAVING MAX or HAVING MIN",
+                );
+                return None;
+            }
+            if let Some(limit) = list.call_limit() {
+                self.error(
+                    limit.range(),
+                    "Aggregate function rasterize does not support LIMIT in arguments",
+                );
+                return None;
+            }
+        }
+        let args = self.arguments(list.iter().flat_map(|list| list.arguments()), "rasterize")?;
+        let [(agg_ast, agg_range)] = args.positional.as_slice() else {
+            self.error(
+                range,
+                "rasterize takes one positional argument, the cell aggregate expression",
+            );
+            return None;
+        };
+        for (name, _, at) in &args.named {
+            if !matches!(
+                name.as_str(),
+                "x" | "width" | "x_domain" | "x_scale" | "y" | "height" | "y_domain" | "y_scale"
+            ) {
+                self.error(*at, format!("rasterize has no parameter named `{name}`"));
+                return None;
+            }
+        }
+        let named = |name: &str| args.named.iter().find(|(n, ..)| n == name);
+        let Some((_, x_ast, _)) = named("x") else {
+            self.error(range, "rasterize requires named argument `x`");
+            return None;
+        };
+        let Some((_, width_ast, _)) = named("width") else {
+            self.error(range, "rasterize requires named argument `width`");
+            return None;
+        };
+        let y_pair = match (named("y"), named("height")) {
+            (Some((_, y_ast, _)), Some((_, height_ast, _))) => Some((y_ast, height_ast)),
+            (Some(_), None) => {
+                self.error(range, "rasterize with `y` also requires `height`");
+                return None;
+            }
+            (None, Some(_)) => {
+                self.error(range, "rasterize with `height` also requires `y`");
+                return None;
+            }
+            (None, None) => {
+                if let Some((opt, _, at)) = named("y_domain").or_else(|| named("y_scale")) {
+                    self.error(
+                        *at,
+                        format!("rasterize cannot use `{opt}` without `y` and `height`"),
+                    );
+                    return None;
+                }
+                None
+            }
+        };
+
+        // Analyze arg 0 in per-cell aggregate scope.
+        let agg_scope = Scope {
+            clause: "an aggregate of rasterize",
+            windows: false,
+            groups: None,
+            having_inputs: None,
+            marked: false,
+            raster_cell: true,
+            ..scope.aggregates()
+        };
+        let planned_agg = self.expr(agg_ast, agg_scope)?;
+        let cell_aggregate = self.check_raster_aggregate(planned_agg, *agg_range)?;
+
+        // Analyze axis coordinates, dimensions, domains, and scale specs.
+        let row_scope = Scope {
+            marked: false,
+            raster_cell: false,
+            ..scope.arguments()
+        };
+        let (x_expr, x_ty, width_expr, x_scale, x_domain) = self.raster_axis_args(
+            "x",
+            "width",
+            "x_domain",
+            "x_scale",
+            x_ast,
+            width_ast,
+            named("x_domain").map(|(_, e, _)| e),
+            named("x_scale").map(|(_, e, _)| e),
+            row_scope,
+        )?;
+        let y_args = match y_pair {
+            Some((y_ast, height_ast)) => Some(self.raster_axis_args(
+                "y",
+                "height",
+                "y_domain",
+                "y_scale",
+                y_ast,
+                height_ast,
+                named("y_domain").map(|(_, e, _)| e),
+                named("y_scale").map(|(_, e, _)| e),
+                row_scope,
+            )?),
+            None => None,
+        };
+
+        let Some(input) = self.aggregate_input.clone() else {
+            if scope.schema.is_some() {
+                self.error(
+                    range,
+                    format!(
+                        "Aggregate function rasterize not allowed in {}",
+                        scope.clause
+                    ),
+                );
+            }
+            return None;
+        };
+
+        let inner_agg_type = self.type_of(&cell_aggregate, agg_scope)?;
+
+        let x_cache_key = x_domain
+            .is_none()
+            .then(|| RasterDomainKey::new(&x_expr, &x_scale));
+        let (x_domain, x_cached) = match (x_domain, &x_cache_key) {
+            (Some(domain), _) => (Some(domain), false),
+            (None, Some(key)) => match self.raster_domains.iter().find(|(k, _)| k == key) {
+                Some((_, domain)) => (Some(domain.clone()), true),
+                None => (None, false),
+            },
+            (None, None) => (None, false),
+        };
+        let x_axis = x_scale.to_axis(x_expr, width_expr.clone(), x_domain);
+        let mut query = Rasterize::new(x_axis);
+        let y_meta = if let Some((y_expr, y_ty, height_expr, y_scale, y_domain)) = y_args {
+            let y_cache_key = y_domain
+                .is_none()
+                .then(|| RasterDomainKey::new(&y_expr, &y_scale));
+            let (y_domain, y_cached) = match (y_domain, &y_cache_key) {
+                (Some(domain), _) => (Some(domain), false),
+                (None, Some(key)) => match self.raster_domains.iter().find(|(k, _)| k == key) {
+                    Some((_, domain)) => (Some(domain.clone()), true),
+                    None => (None, false),
+                },
+                (None, None) => (None, false),
+            };
+            let y_axis = y_scale.to_axis(y_expr, height_expr.clone(), y_domain);
+            query = query.with_y(y_axis);
+            Some((y_ty, height_expr, y_scale, y_cache_key, y_cached))
+        } else {
+            None
+        };
+        query = query.aggregate(cell_aggregate);
+
+        let mut planned = match query.expressions(&input) {
+            Ok(planned) => planned,
+            Err(error) => {
+                self.datafusion_error(range, error);
+                return None;
+            }
+        };
+
+        if let (Some(key), false) = (x_cache_key, x_cached) {
+            self.raster_domains.push((key, planned.x_domain.clone()));
+        }
+        let values_expr = planned.aggregates.remove(0);
+
+        let is_2d = y_meta.is_some();
+        let (outer, y_ty) = match y_meta {
+            Some((y_ty, height_expr, y_scale, y_cache_key, y_cached)) => {
+                let y_domain = planned.y_domain.expect("2D planned raster has y_domain");
+                if let (Some(key), false) = (y_cache_key, y_cached) {
+                    self.raster_domains.push((key, y_domain.clone()));
+                }
+                let outer = Self::constructed_struct(
+                    vec![
+                        self.string_literal("width"),
+                        width_expr,
+                        self.string_literal("height"),
+                        height_expr,
+                        self.string_literal("x_domain"),
+                        planned.x_domain,
+                        self.string_literal("x_scale"),
+                        x_scale.to_expr(self),
+                        self.string_literal("y_domain"),
+                        y_domain,
+                        self.string_literal("y_scale"),
+                        y_scale.to_expr(self),
+                        self.string_literal("values"),
+                        values_expr,
+                    ],
+                    Vec::new(),
+                );
+                (outer, Some(y_ty))
+            }
+            None => {
+                let outer = Self::constructed_struct(
+                    vec![
+                        self.string_literal("width"),
+                        width_expr,
+                        self.string_literal("x_domain"),
+                        planned.x_domain,
+                        self.string_literal("x_scale"),
+                        x_scale.to_expr(self),
+                        self.string_literal("values"),
+                        values_expr,
+                    ],
+                    Vec::new(),
+                );
+                (outer, None)
+            }
+        };
+
+        let result_name = self
+            .type_of(&outer, scope)
+            .map(|ty| types::googlesql_name(&ty))
+            .unwrap_or_else(|| "STRUCT".to_string());
+        let agg_desc = types::googlesql_name(&inner_agg_type);
+        let x_name = types::googlesql_name(&x_ty);
+        let form_text = match &y_ty {
+            Some(y_ty) => format!(
+                "rasterize({agg_desc}, x => {x_name}, width => INT64, y => {}, height => INT64) -> \
+                 {result_name}",
+                types::googlesql_name(y_ty)
+            ),
+            None => {
+                format!("rasterize({agg_desc}, x => {x_name}, width => INT64) -> {result_name}")
+            }
+        };
+        self.model.calls.push(CallForm {
+            range,
+            form: form_text.into(),
+            index: Some(usize::from(is_2d)),
+        });
+        self.record_enum_options("rasterize", &args);
+        Some(outer)
+    }
+
+    /// Validates that `expr` is a direct aggregate function eligible for per-cell rasterization.
+    fn check_raster_aggregate(&mut self, expr: Expr, at: TextRange) -> Option<Expr> {
+        let mut unaliased = &expr;
+        while let Expr::Alias(alias) = unaliased {
+            unaliased = alias.expr.as_ref();
+        }
+        let Expr::AggregateFunction(agg) = unaliased else {
+            self.error(
+                at,
+                "rasterize takes a direct aggregate function, such as COUNT(*) or AVG(v)",
+            );
+            return None;
+        };
+        if agg.params.distinct {
+            self.error(at, "rasterize aggregates do not support DISTINCT");
+            return None;
+        }
+        let sensitivity = agg.func.order_sensitivity();
+        let order_by = match sensitivity.is_insensitive() {
+            true => &[][..],
+            false => agg.params.order_by.as_slice(),
+        };
+        if !order_by.is_empty()
+            && sensitivity.hard_requires()
+            && !agg.func.supports_within_group_clause()
+        {
+            self.error(
+                at,
+                format!(
+                    "{} requires ordered rows, which raster cells do not preserve",
+                    agg.func.name()
+                ),
+            );
+            return None;
+        }
+        Some(unaliased.clone())
+    }
+
+    /// Analyzes one axis of `rasterize`: coordinate expression, pixel dimension, scale spec, and
+    /// optional domain.
+    #[allow(clippy::too_many_arguments)]
+    fn raster_axis_args(
+        &mut self,
+        axis_name: &str,
+        dim_name: &str,
+        domain_name: &str,
+        scale_name: &str,
+        axis_ast: &ast::Expr,
+        dim_ast: &ast::Expr,
+        domain_ast: Option<&ast::Expr>,
+        scale_ast: Option<&ast::Expr>,
+        row_scope: Scope,
+    ) -> Option<(Expr, DataType, Expr, ParsedRasterScale, Option<Expr>)> {
+        let axis_range = axis_ast.syntax().text_range();
+        let axis_expr = self.expr(axis_ast, row_scope)?;
+        let axis_ty = self.type_of(&axis_expr, row_scope)?;
+
+        let empty = DFSchema::empty();
+        let const_scope = Scope::constant(&empty, "a rasterize option");
+        let dim_range = dim_ast.syntax().text_range();
+        let dim_expr = self.expr(dim_ast, const_scope)?;
+        let dim_ty = self.type_of(&dim_expr, const_scope)?;
+        if !dim_ty.is_numeric() && !dim_ty.is_null() {
+            self.error(
+                dim_range,
+                format!(
+                    "The `{dim_name}` of rasterize must be an integer or NULL; found {}",
+                    types::googlesql_name(&dim_ty)
+                ),
+            );
+            return None;
+        }
+        let dim_expr = if dim_ty == DataType::Int64 {
+            dim_expr
+        } else {
+            cast(dim_expr, DataType::Int64)
+        };
+
+        let scale = match scale_ast {
+            Some(ast) => self.parse_raster_scale(ast, scale_name)?,
+            None => ParsedRasterScale::default_for(&axis_ty),
+        };
+        if scale.scale_type == "time" {
+            if !is_temporal_axis(&axis_ty) && !axis_ty.is_null() {
+                self.error(
+                    axis_range,
+                    format!(
+                        "The `{axis_name}` of rasterize with a 'time' scale must be DATE, \
+                         DATETIME or TIMESTAMP; found {}",
+                        types::googlesql_name(&axis_ty)
+                    ),
+                );
+                return None;
+            }
+        } else if !axis_ty.is_numeric() && !axis_ty.is_null() {
+            self.error(
+                axis_range,
+                format!(
+                    "The `{axis_name}` of rasterize with a '{}' scale must be numeric; found {}",
+                    scale.scale_type,
+                    types::googlesql_name(&axis_ty)
+                ),
+            );
+            return None;
+        }
+
+        let domain = match domain_ast {
+            Some(dom_ast) => {
+                let dom_range = dom_ast.syntax().text_range();
+                let dom_expr = self.expr(dom_ast, const_scope)?;
+                let dom_ty = self.type_of(&dom_expr, const_scope)?;
+                let DataType::List(elem_field) = dom_ty else {
+                    self.error(
+                        dom_range,
+                        format!(
+                            "The `{domain_name}` of rasterize must be an ARRAY; found {}",
+                            types::googlesql_name(&dom_ty)
+                        ),
+                    );
+                    return None;
+                };
+                let elem_ty = elem_field.data_type();
+                if scale.scale_type == "time" {
+                    if !elem_ty.is_null() && !axis_ty.is_null() && elem_ty != &axis_ty {
+                        self.error(
+                            dom_range,
+                            format!(
+                                "The `{domain_name}` elements must match `{axis_name}` ({}); \
+                                 found {}",
+                                types::googlesql_name(&axis_ty),
+                                types::googlesql_name(elem_ty)
+                            ),
+                        );
+                        return None;
+                    }
+                } else if !elem_ty.is_numeric() && !elem_ty.is_null() {
+                    self.error(
+                        dom_range,
+                        format!(
+                            "The `{domain_name}` of rasterize with a '{}' scale must be a numeric \
+                             ARRAY; found ARRAY<{}>",
+                            scale.scale_type,
+                            types::googlesql_name(elem_ty)
+                        ),
+                    );
+                    return None;
+                }
+                Some(dom_expr)
+            }
+            None => None,
+        };
+
+        Some((axis_expr, axis_ty, dim_expr, scale, domain))
+    }
+
+    /// Parses a constant `STRING` or `STRUCT` scale specification for `x_scale` / `y_scale`.
+    fn parse_raster_scale(
+        &mut self,
+        expr: &ast::Expr,
+        scale_name: &str,
+    ) -> Option<ParsedRasterScale> {
+        let at = expr.syntax().text_range();
+        let empty = DFSchema::empty();
+        let planned = self.expr(expr, Scope::constant(&empty, "a rasterize scale"))?;
+        let Ok(value) = constant(&planned) else {
+            self.error(
+                at,
+                format!("The `{scale_name}` of rasterize must be a constant STRING or STRUCT"),
+            );
+            return None;
+        };
+        if value.is_null() {
+            self.error(
+                at,
+                format!(
+                    "The `{scale_name}` of rasterize must be a constant STRING or STRUCT, not NULL"
+                ),
+            );
+            return None;
+        }
+        let (scale_type, base, exponent, constant_val) = match &value {
+            ScalarValue::Utf8(Some(s))
+            | ScalarValue::Utf8View(Some(s))
+            | ScalarValue::LargeUtf8(Some(s)) => (s.clone(), None, None, None),
+            ScalarValue::Struct(struct_array) => {
+                use datafusion::arrow::array::Array;
+                if struct_array.is_null(0) {
+                    self.error(
+                        at,
+                        format!(
+                            "The `{scale_name}` of rasterize must be a non-null STRING or STRUCT"
+                        ),
+                    );
+                    return None;
+                }
+                let mut scale_type: Option<String> = None;
+                let mut base: Option<Option<f64>> = None;
+                let mut exponent: Option<Option<f64>> = None;
+                let mut constant_val: Option<Option<f64>> = None;
+                for (field, col) in struct_array.fields().iter().zip(struct_array.columns()) {
+                    let field_name = field.name();
+                    match field_name.to_ascii_lowercase().as_str() {
+                        "type" => {
+                            if scale_type.is_some() {
+                                self.error(at, format!("Duplicate field `type` in `{scale_name}`"));
+                                return None;
+                            }
+                            let val = ScalarValue::try_from_array(col, 0).ok()?;
+                            let Some(text) = val.try_as_str().flatten() else {
+                                self.error(
+                                    at,
+                                    format!(
+                                        "The `type` field of `{scale_name}` must be a non-null \
+                                         STRING"
+                                    ),
+                                );
+                                return None;
+                            };
+                            scale_type = Some(text.to_string());
+                        }
+                        opt @ ("base" | "exponent" | "constant") => {
+                            let slot = match opt {
+                                "base" => &mut base,
+                                "exponent" => &mut exponent,
+                                _ => &mut constant_val,
+                            };
+                            if slot.is_some() {
+                                self.error(
+                                    at,
+                                    format!("Duplicate field `{opt}` in `{scale_name}`"),
+                                );
+                                return None;
+                            }
+                            let val = ScalarValue::try_from_array(col, 0).ok()?;
+                            if val.is_null() {
+                                *slot = Some(None);
+                            } else if col.data_type().is_numeric() {
+                                let casted =
+                                    datafusion::arrow::compute::cast(col, &DataType::Float64)
+                                        .ok()?;
+                                let ScalarValue::Float64(Some(number)) =
+                                    ScalarValue::try_from_array(&casted, 0).ok()?
+                                else {
+                                    return None;
+                                };
+                                *slot = Some(Some(number));
+                            } else {
+                                self.error(
+                                    at,
+                                    format!(
+                                        "The `{opt}` field of `{scale_name}` must be numeric; \
+                                         found {}",
+                                        types::googlesql_name(col.data_type())
+                                    ),
+                                );
+                                return None;
+                            }
+                        }
+                        other => {
+                            self.error(
+                                at,
+                                format!(
+                                    "Unknown field `{other}` in `{scale_name}` (expected `type`, \
+                                     `base`, `exponent`, or `constant`)"
+                                ),
+                            );
+                            return None;
+                        }
+                    }
+                }
+                let Some(scale_type) = scale_type else {
+                    self.error(
+                        at,
+                        format!("The `{scale_name}` struct must have a `type` field"),
+                    );
+                    return None;
+                };
+                (
+                    scale_type,
+                    base.flatten(),
+                    exponent.flatten(),
+                    constant_val.flatten(),
+                )
+            }
+            _ => {
+                self.error(
+                    at,
+                    format!(
+                        "The `{scale_name}` of rasterize must be a constant STRING or STRUCT; \
+                         found {}",
+                        types::googlesql_name(&value.data_type())
+                    ),
+                );
+                return None;
+            }
+        };
+
+        match scale_type.to_ascii_lowercase().as_str() {
+            "linear" => {
+                for (opt, val) in [
+                    ("base", base),
+                    ("exponent", exponent),
+                    ("constant", constant_val),
+                ] {
+                    if val.is_some() {
+                        self.error(
+                            at,
+                            format!(
+                                "`{opt}` is not supported for 'linear' scale in `{scale_name}`"
+                            ),
+                        );
+                        return None;
+                    }
+                }
+                Some(ParsedRasterScale {
+                    scale_type: "linear",
+                    base: None,
+                    exponent: None,
+                    constant: None,
+                })
+            }
+            "time" => {
+                for (opt, val) in [
+                    ("base", base),
+                    ("exponent", exponent),
+                    ("constant", constant_val),
+                ] {
+                    if val.is_some() {
+                        self.error(
+                            at,
+                            format!("`{opt}` is not supported for 'time' scale in `{scale_name}`"),
+                        );
+                        return None;
+                    }
+                }
+                Some(ParsedRasterScale {
+                    scale_type: "time",
+                    base: None,
+                    exponent: None,
+                    constant: None,
+                })
+            }
+            "log" => {
+                for (opt, val) in [("exponent", exponent), ("constant", constant_val)] {
+                    if val.is_some() {
+                        self.error(
+                            at,
+                            format!("`{opt}` is not supported for 'log' scale in `{scale_name}`"),
+                        );
+                        return None;
+                    }
+                }
+                let base = base.unwrap_or(10.0);
+                if !base.is_finite() || base <= 0.0 || base == 1.0 {
+                    self.error(
+                        at,
+                        format!(
+                            "The `base` of 'log' scale in `{scale_name}` must be finite, \
+                             positive, and not 1; found {base}"
+                        ),
+                    );
+                    return None;
+                }
+                Some(ParsedRasterScale {
+                    scale_type: "log",
+                    base: Some(base),
+                    exponent: None,
+                    constant: None,
+                })
+            }
+            "sqrt" => {
+                for (opt, val) in [
+                    ("base", base),
+                    ("exponent", exponent),
+                    ("constant", constant_val),
+                ] {
+                    if val.is_some() {
+                        self.error(
+                            at,
+                            format!(
+                                "`{opt}` is not supported for 'sqrt' scale in `{scale_name}` (use \
+                                 'pow' to set a custom exponent)"
+                            ),
+                        );
+                        return None;
+                    }
+                }
+                Some(ParsedRasterScale {
+                    scale_type: "pow",
+                    base: None,
+                    exponent: Some(0.5),
+                    constant: None,
+                })
+            }
+            "pow" => {
+                for (opt, val) in [("base", base), ("constant", constant_val)] {
+                    if val.is_some() {
+                        self.error(
+                            at,
+                            format!("`{opt}` is not supported for 'pow' scale in `{scale_name}`"),
+                        );
+                        return None;
+                    }
+                }
+                let exponent = exponent.unwrap_or(1.0);
+                if !exponent.is_finite() {
+                    self.error(
+                        at,
+                        format!(
+                            "The `exponent` of 'pow' scale in `{scale_name}` must be finite; \
+                             found {exponent}"
+                        ),
+                    );
+                    return None;
+                }
+                Some(ParsedRasterScale {
+                    scale_type: "pow",
+                    base: None,
+                    exponent: Some(exponent),
+                    constant: None,
+                })
+            }
+            "symlog" => {
+                for (opt, val) in [("base", base), ("exponent", exponent)] {
+                    if val.is_some() {
+                        self.error(
+                            at,
+                            format!(
+                                "`{opt}` is not supported for 'symlog' scale in `{scale_name}`"
+                            ),
+                        );
+                        return None;
+                    }
+                }
+                let constant_val = constant_val.unwrap_or(1.0);
+                if !constant_val.is_finite() || constant_val <= 0.0 {
+                    self.error(
+                        at,
+                        format!(
+                            "The `constant` of 'symlog' scale in `{scale_name}` must be finite \
+                             and positive; found {constant_val}"
+                        ),
+                    );
+                    return None;
+                }
+                Some(ParsedRasterScale {
+                    scale_type: "symlog",
+                    base: None,
+                    exponent: None,
+                    constant: Some(constant_val),
+                })
+            }
+            other => {
+                self.error(
+                    at,
+                    format!(
+                        "The `{scale_name}` of rasterize must be 'linear', 'log', 'sqrt', 'pow', \
+                         'symlog', or 'time'; found '{other}'"
+                    ),
+                );
+                None
+            }
+        }
     }
 
     /// The pipe `CALL` of `op` over `rows`.

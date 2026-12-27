@@ -257,6 +257,10 @@ pub(crate) struct Scope<'r> {
     /// Whether the scope is in the channels of a mark call in an item of a pipe `AGGREGATE`,
     /// where windows run on the rows, even in the arguments of an aggregate or a window.
     pub marked: bool,
+    /// Whether the scope is the cell aggregate argument of `rasterize(...)`, where `MIN_BY`,
+    /// `MAX_BY`, and `ANY_VALUE(... HAVING MIN/MAX ...)` lower directly to ordered `first_value`
+    /// aggregates evaluated per grid cell.
+    pub raster_cell: bool,
 }
 
 impl<'r> Scope<'r> {
@@ -271,6 +275,7 @@ impl<'r> Scope<'r> {
             groups: Some(&[]),
             having_inputs: None,
             marked: false,
+            raster_cell: false,
         }
     }
 
@@ -287,6 +292,7 @@ impl<'r> Scope<'r> {
             groups: Some(&[]),
             having_inputs: None,
             marked: false,
+            raster_cell: false,
         }
     }
 
@@ -316,6 +322,7 @@ impl<'r> Scope<'r> {
             clause: ARGUMENT,
             aggregates: false,
             windows: self.marked,
+            raster_cell: false,
             ..self
         }
     }
@@ -3527,7 +3534,7 @@ impl Pass<'_> {
 
     // DataFusion's named_struct keeps physical types but drops the chart
     // annotation on a field. Restore the checked schema in that case.
-    fn constructed_struct(args: Vec<Expr>, fields: Vec<(String, Ty)>) -> Expr {
+    pub(super) fn constructed_struct(args: Vec<Expr>, fields: Vec<(String, Ty)>) -> Expr {
         let expr = core::named_struct(args);
         if (fields.iter()).any(|(_, ty)| matches!(ty, Ty::Chart | Ty::Geometry)) {
             library::structure::positional(expr, Ty::Struct(fields).arrow())
@@ -4059,6 +4066,14 @@ impl Pass<'_> {
         }
         if function.name == "lump" {
             return self.lump(call, scope, range);
+        }
+        if function.name == "rasterize" {
+            if safe {
+                let prefix = TextRange::new(path_range.start(), name_range.start());
+                self.error(prefix, "SAFE. is not supported on rasterize");
+                return None;
+            }
+            return self.rasterize(call, scope, range);
         }
         if function.name == "STREAM_CHANGES" {
             self.report(
@@ -5579,11 +5594,41 @@ impl Pass<'_> {
                             return None;
                         }
                     };
-                    let filter = match having {
-                        Some(having) => {
-                            Some(self.having_filter(having, selected(filter), scope, range)?)
+                    let (func, filter, order_by) = match having {
+                        Some(having)
+                            if scope.raster_cell
+                                && matches!(fname.as_str(), "MIN_BY" | "MAX_BY" | "ANY_VALUE") =>
+                        {
+                            let key = having.key;
+                            let key_ty = self.type_of(&key, scope)?;
+                            self.check_key(&key, scope, range, "HAVING MIN/MAX")?;
+                            let key_valid = if key_ty.is_floating() {
+                                key.clone().is_not_null().and(datafusion::logical_expr::not(
+                                    datafusion::functions::expr_fn::isnan(cast(
+                                        key.clone(),
+                                        DataType::Float64,
+                                    )),
+                                ))
+                            } else {
+                                key.clone().is_not_null()
+                            };
+                            let filter = match selected(filter) {
+                                Some(existing) => Some(existing.and(key_valid)),
+                                None => Some(key_valid),
+                            };
+                            let order_by = vec![SortExpr::new(key, !having.max, false)];
+                            (
+                                datafusion::functions_aggregate::first_last::first_value_udaf(),
+                                filter,
+                                order_by,
+                            )
                         }
-                        None => selected(filter),
+                        Some(having) => (
+                            func,
+                            Some(self.having_filter(having, selected(filter), scope, range)?),
+                            order_by,
+                        ),
+                        None => (func, selected(filter), order_by),
                     };
                     let (order_by, null_treatment) = self.mr_aggregate_order(
                         fname,

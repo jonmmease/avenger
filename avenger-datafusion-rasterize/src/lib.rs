@@ -30,14 +30,14 @@ use avenger_scales::scalar::Scalar;
 use avenger_scales::scales::domain_summary::{
     CategoryOptions, DomainOptions, IntervalOptions, SummaryKind,
 };
-use avenger_scales::scales::{ConfiguredScale, ScaleConfig, ScaleContext, ScaleImpl};
+use avenger_scales::scales::{ConfiguredScale, DomainKind, ScaleConfig, ScaleContext, ScaleImpl};
 use datafusion::common::{internal_err, plan_err, Result, ScalarValue};
 use datafusion::functions::core::expr_fn::{get_field, named_struct};
 use datafusion::functions_nested::expr_fn::make_array;
 use datafusion::logical_expr::expr::{AggregateFunction, NullTreatment};
 use datafusion::logical_expr::expr_fn::scalar_subquery;
 use datafusion::logical_expr::{
-    cast as cast_expr, lit, AggregateUDF, Expr, LogicalPlan, LogicalPlanBuilder,
+    cast as cast_expr, lit, AggregateUDF, Expr, ExprSchemable, LogicalPlan, LogicalPlanBuilder,
 };
 use datafusion::prelude::DataFrame;
 
@@ -151,10 +151,14 @@ impl RasterAxis {
         if let Some(domain) = &self.domain {
             return Ok(domain.clone());
         }
+        let domain_type = match self.scale.domain_kind() {
+            DomainKind::Numeric => DataType::Float64,
+            _ => self.values.get_type(input.schema())?,
+        };
         let configured = ConfiguredScale {
             scale_impl: self.scale.clone(),
             config: ScaleConfig {
-                domain: new_empty_array(&DataType::Float64),
+                domain: new_empty_array(&domain_type),
                 range: Arc::new(Float64Array::from(vec![0.0, 1.0])),
                 options: self.options_without_clamp(),
                 context: ScaleContext::default(),
@@ -183,10 +187,9 @@ impl RasterAxis {
         Ok(get_field(scalar_subquery(Arc::new(fit_plan)), "domain"))
     }
 
-    /// The values' pixels through the scale, with the range from `0` to `size` (or `size` to `0`
-    /// when `flip` is true) and no clamp.
-    fn pixels(&self, input: &LogicalPlan, flip: bool) -> Result<Expr> {
-        let domain = self.resolve_domain(input)?;
+    /// The values' pixels through the scale, with `domain`, the range from `0` to `size` (or
+    /// `size` to `0` when `flip` is true), and no clamp.
+    fn pixels(&self, domain: Expr, flip: bool) -> Result<Expr> {
         let size_f64 = cast_expr(self.size.clone(), DataType::Float64);
         let range = match flip {
             false => make_array(vec![lit(0.0_f64), size_f64]),
@@ -202,6 +205,15 @@ impl RasterAxis {
         ]);
         scale_expr(self.scale.as_ref(), self.values.clone(), config)
     }
+}
+
+/// The resolved domain expressions and wrapped raster aggregate expressions for a [`Rasterize`]
+/// query, for embedding into an enclosing aggregate plan.
+#[derive(Debug, Clone)]
+pub struct PlannedRaster {
+    pub x_domain: Expr,
+    pub y_domain: Option<Expr>,
+    pub aggregates: Vec<Expr>,
 }
 
 /// Rasterizes a DataFusion [`LogicalPlan`]'s or [`DataFrame`]'s rows: bins them into a grid of
@@ -265,28 +277,49 @@ impl Rasterize {
         self
     }
 
-    fn build_aggregates(&self, input: &LogicalPlan) -> Result<Vec<Expr>> {
+    /// Resolve each axis's domain once against `input` and wrap each inner aggregate in a
+    /// [`RasterizeUdaf`] expression, for embedding into an enclosing aggregate plan.
+    pub fn expressions(&self, input: &LogicalPlan) -> Result<PlannedRaster> {
+        let x_domain = self.x.resolve_domain(input)?;
+        let y_domain = self
+            .y
+            .as_ref()
+            .map(|y| y.resolve_domain(input))
+            .transpose()?;
         let binned_y = self.y.is_some();
-        let mut pixels = vec![self.x.pixels(input, false)?];
+        let mut pixels = vec![self.x.pixels(x_domain.clone(), false)?];
         let mut dims = vec![self.x.size.clone()];
-        if let Some(y) = &self.y {
-            pixels.push(y.pixels(input, true)?);
+        if let (Some(y), Some(y_dom)) = (&self.y, &y_domain) {
+            pixels.push(y.pixels(y_dom.clone(), true)?);
             dims.push(y.size.clone());
         }
-        self.aggregates
+        let aggregates = self
+            .aggregates
             .iter()
+            .map(|aggregate| raster_aggregate(aggregate, binned_y, self.max_cells, &pixels, &dims))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(PlannedRaster {
+            x_domain,
+            y_domain,
+            aggregates,
+        })
+    }
+
+    fn build_aggregates(&self, input: &LogicalPlan) -> Result<Vec<Expr>> {
+        let planned = self.expressions(input)?;
+        Ok(self
+            .aggregates
+            .iter()
+            .zip(planned.aggregates)
             .enumerate()
-            .map(|(index, aggregate)| {
-                let alias_name = match aggregate {
+            .map(|(index, (original, agg))| {
+                let alias_name = match original {
                     Expr::Alias(alias) => alias.name.clone(),
                     _ => format!("__raster_{index}"),
                 };
-                Ok(
-                    raster_aggregate(aggregate, binned_y, self.max_cells, &pixels, &dims)?
-                        .alias(alias_name),
-                )
+                agg.alias(alias_name)
             })
-            .collect()
+            .collect())
     }
 
     /// `input`'s rows aggregated by the group-by expressions, returning a [`LogicalPlan`] whose

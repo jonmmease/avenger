@@ -343,20 +343,28 @@ fn beside_aggregate<'l>(
 }
 
 /// The arguments of `call` that `function` evaluates in its own scope: the `weight` and the
-/// `keep` of `lump`, which aggregate the rows of each category.
+/// `keep` of `lump`, which aggregate the rows of each category, and the first positional argument
+/// of `rasterize`, which aggregates the rows of each grid cell.
 fn own_scope(call: &ast::CallExpr, function: &crate::library::Function) -> Vec<TextRange> {
-    if function.name != "lump" {
-        return Vec::new();
-    }
     let list = call.arg_list();
-    (list.iter().flat_map(|list| list.arguments()))
-        .filter(|argument| match argument {
-            ast::Argument::NamedArg(named) => (named.name_ref().and_then(|name| name.text()))
-                .is_some_and(|name| matches!(name.as_str(), "weight" | "keep")),
-            _ => false,
-        })
-        .map(|argument| argument.syntax().text_range())
-        .collect()
+    match function.name.as_str() {
+        "lump" => (list.iter().flat_map(|list| list.arguments()))
+            .filter(|argument| match argument {
+                ast::Argument::NamedArg(named) => (named.name_ref().and_then(|name| name.text()))
+                    .is_some_and(|name| matches!(name.as_str(), "weight" | "keep")),
+                _ => false,
+            })
+            .map(|argument| argument.syntax().text_range())
+            .collect(),
+        "rasterize" => (list.iter().flat_map(|list| list.arguments()))
+            .find_map(|argument| match argument {
+                ast::Argument::Arg(_) => Some(argument.syntax().text_range()),
+                _ => None,
+            })
+            .into_iter()
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 fn function_kind<'l>(

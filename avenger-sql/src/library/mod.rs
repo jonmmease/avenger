@@ -778,7 +778,7 @@ impl Function {
         if self.kind == FunctionKind::Table
             || matches!(
                 self.name.as_str(),
-                "REPLACE_FIELDS" | "GROUPING" | "selected" | "ARGUMENT_TITLE"
+                "REPLACE_FIELDS" | "GROUPING" | "selected" | "ARGUMENT_TITLE" | "rasterize"
             )
         {
             return false;

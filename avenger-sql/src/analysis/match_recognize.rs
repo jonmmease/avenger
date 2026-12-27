@@ -2186,6 +2186,7 @@ fn constant_scope<'s>(empty: &'s DFSchema, clause: &'static str) -> Scope<'s> {
         groups: Some(&[]),
         having_inputs: None,
         marked: false,
+        raster_cell: false,
     }
 }
 
