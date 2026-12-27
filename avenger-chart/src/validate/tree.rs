@@ -517,9 +517,12 @@ impl Checker<'_> {
             for (position, tool) in layer.tools().iter().enumerate() {
                 let path = format!("{path}.tools[{position}]");
                 match tool.kind.as_ref() {
-                    Some(layer_tool::Kind::Tooltip(tooltip)) => {
-                        self.tooltip(tooltip, &[table], &layer_scope, &format!("{path}.tooltip"))?
-                    }
+                    Some(layer_tool::Kind::Tooltip(tooltip)) => self.tooltip(
+                        tooltip,
+                        &[(*layer, table)],
+                        &layer_scope,
+                        &format!("{path}.tooltip"),
+                    )?,
                     Some(layer_tool::Kind::Select(select)) => self.select(
                         select,
                         kind,
@@ -564,7 +567,6 @@ impl Checker<'_> {
         let drawn: Vec<(LayerRef, &RecordBatch)> = (layers.iter().zip(&tables))
             .filter_map(|(layer, table)| Some((*layer, (*table)?)))
             .collect();
-        let tables: Vec<&RecordBatch> = tables.into_iter().flatten().collect();
         let mut navigations = 0;
         for (index, tool) in plot.tools.iter().enumerate() {
             let path = format!("{path}.tools[{index}]");
@@ -596,7 +598,7 @@ impl Checker<'_> {
                     }
                 }
                 Some(tool::Kind::Tooltip(tooltip)) => {
-                    self.tooltip(tooltip, &tables, &scope, &format!("{path}.tooltip"))?
+                    self.tooltip(tooltip, &drawn, &scope, &format!("{path}.tooltip"))?
                 }
                 Some(tool::Kind::Select(select)) => {
                     self.select(select, kind, &drawn, &scope, &format!("{path}.select"))?
@@ -784,7 +786,7 @@ impl Checker<'_> {
     fn tooltip(
         &self,
         tooltip: &proto::Tooltip,
-        tables: &[&RecordBatch],
+        layers: &[(LayerRef, &RecordBatch)],
         scope: &Scope,
         path: &str,
     ) -> Result<()> {
@@ -827,9 +829,9 @@ impl Checker<'_> {
             }
             for (index, capture) in content.captures.iter().enumerate() {
                 let cap_path = format!("{path}.content.captures[{index}]");
-                column_type(
+                tooltip_column_type(
                     &capture.column,
-                    tables,
+                    layers,
                     scope,
                     &format!("{cap_path}.column"),
                 )?;
@@ -837,14 +839,16 @@ impl Checker<'_> {
         }
         if let Some(title) = &tooltip.title {
             let path = format!("{path}.title");
-            let data_type = column_type(&title.column, tables, scope, &format!("{path}.column"))?;
+            let data_type =
+                tooltip_column_type(&title.column, layers, scope, &format!("{path}.column"))?;
             if let Some(data_type) = data_type {
                 self.pattern(&title.format, &data_type, &format!("{path}.format"))?;
             }
         }
         for (index, field) in tooltip.fields.iter().enumerate() {
             let path = format!("{path}.fields[{index}]");
-            let data_type = column_type(&field.column, tables, scope, &format!("{path}.column"))?;
+            let data_type =
+                tooltip_column_type(&field.column, layers, scope, &format!("{path}.column"))?;
             if let Some(data_type) = data_type {
                 self.pattern(&field.format, &data_type, &format!("{path}.format"))?;
             }
@@ -1092,6 +1096,40 @@ fn through(
         return Err(fail(path, format!("`{name}` {reason}")));
     }
     Ok(())
+}
+
+/// The type of a tooltip column `name`: resolves caller aliases through `encoding.selection_field`
+/// and `DetailField.field` first, then falls back to literal table columns and partition columns.
+fn tooltip_column_type(
+    name: &str,
+    layers: &[(LayerRef, &RecordBatch)],
+    scope: &Scope,
+    path: &str,
+) -> Result<Option<DataType>> {
+    for (layer, table) in layers {
+        if let Some(mark) = layer.mark() {
+            for (_, encoding) in mark.encodings() {
+                let Some(Kind::ScaledField(col) | Kind::DirectField(col)) = encoding.kind.as_ref()
+                else {
+                    continue;
+                };
+                if encoding.selection_field == name {
+                    if let Some(column) = table.column_by_name(col) {
+                        return Ok(Some(column.data_type().clone()));
+                    }
+                }
+            }
+        }
+        for entry in layer.detail() {
+            if entry.field == name {
+                if let Some(column) = table.column_by_name(&entry.column) {
+                    return Ok(Some(column.data_type().clone()));
+                }
+            }
+        }
+    }
+    let tables: Vec<&RecordBatch> = layers.iter().map(|(_, table)| *table).collect();
+    column_type(name, &tables, scope, path)
 }
 
 /// The type of the column `name` of the first of `tables` that has it, or `None` for a partition

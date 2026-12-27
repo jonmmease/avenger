@@ -1,7 +1,10 @@
 //! What a tooltip says about its instance: the values of its row, formatted as an axis formats its
 //! ticks.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use arrow_array::{Array, ArrayRef};
 use avenger_common::types::TextSyntaxMode;
@@ -131,27 +134,77 @@ pub struct TooltipContent {
     pub rows: Vec<(String, TooltipText)>,
 }
 
+/// Resolves a requested tooltip field or title column name through `aliases` (`(mark, external)`
+/// -> `table_column`), falling back to `requested` when no alias matches.
+pub(crate) fn resolve_column<'a>(
+    aliases: &'a HashMap<(String, String), String>,
+    mark: &str,
+    requested: &'a str,
+) -> &'a str {
+    aliases
+        .get(&(mark.to_string(), requested.to_string()))
+        .map(String::as_str)
+        .unwrap_or(requested)
+}
+
 /// The fields that a tooltip of `datum`, a row of the mark `mark`, shows: `fields`, or else every
-/// column of its rows, titled by `titles` or by its name.
+/// column of its rows, titled by `titles`, by its caller alias, or by its name, deduplicated by
+/// caller name.
 pub(crate) fn fields_of(
     fields: Option<&[TooltipField]>,
     titles: &HashMap<(String, String), String>,
+    aliases: &HashMap<(String, String), String>,
+    external_names: &HashMap<(String, String), String>,
     excluded: &[String],
     mark: &str,
     datum: &Datum,
 ) -> Vec<TooltipField> {
     match fields {
-        Some(fields) => fields.to_vec(),
-        None => (datum.rows.schema().fields().iter())
-            .filter(|field| !excluded.iter().any(|ex| ex == field.name()))
+        Some(fields) => fields
+            .iter()
             .map(|field| {
-                let column = TooltipField::new(field.name());
-                match titles.get(&(mark.to_string(), field.name().clone())) {
-                    Some(title) => column.with_title(title.as_str()),
-                    None => column,
+                let resolved_col = resolve_column(aliases, mark, &field.column);
+                let title = field
+                    .title
+                    .clone()
+                    .or_else(|| {
+                        titles
+                            .get(&(mark.to_string(), resolved_col.to_string()))
+                            .cloned()
+                    })
+                    .or_else(|| Some(field.column.clone()));
+                TooltipField {
+                    column: resolved_col.to_string(),
+                    title,
+                    label_format: field.label_format.clone(),
+                    label: field.label.clone(),
                 }
             })
             .collect(),
+        None => {
+            let mut seen_external = HashSet::new();
+            datum
+                .rows
+                .schema()
+                .fields()
+                .iter()
+                .filter(|field| !excluded.iter().any(|ex| ex == field.name()))
+                .filter_map(|field| {
+                    let external = external_names
+                        .get(&(mark.to_string(), field.name().clone()))
+                        .map(String::as_str)
+                        .unwrap_or(field.name().as_str());
+                    if !seen_external.insert(external.to_ascii_lowercase()) {
+                        return None;
+                    }
+                    let title = titles
+                        .get(&(mark.to_string(), field.name().clone()))
+                        .map(String::as_str)
+                        .unwrap_or(external);
+                    Some(TooltipField::new(field.name()).with_title(title))
+                })
+                .collect()
+        }
     }
 }
 

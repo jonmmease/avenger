@@ -132,7 +132,9 @@ CREATE PUBLIC MARK mark_datashade<
   navigate BOOL DEFAULT TRUE NOT AGGREGATE
     OPTIONS (description = 'Enable interactive pan, zoom, and double-click reset.'),
   scatter_threshold INT64 DEFAULT 10000 NOT AGGREGATE
-    OPTIONS (description = 'Switch to an interactive `mark_symbol` scatterplot when the number of points in the active region drops to or below this threshold (`<= 0` disables switching).')
+    OPTIONS (description = 'Switch to an interactive `mark_symbol` scatterplot when the number of points in the active region drops to or below this threshold (`<= 0` disables switching).'),
+  detail COLUMNS DEFAULT []
+    OPTIONS (description = 'Additional columns carried onto scatter points (for tooltips) when zoomed below `scatter_threshold`.')
 )
 OPTIONS (
   description = 'Interactive Datashader mark that bins rows on a viewport-reactive pixel grid and updates automatically on pan, zoom, and resize.'
@@ -336,6 +338,7 @@ BEGIN
                           x => x(x, scale => scale(zero => FALSE)),
                           y => y(y, scale => scale(zero => FALSE)),
                           color => color,
+                          detail => detail,
                           size => value(20),
                           opacity => value(0.75)
                         ) AS pts
@@ -538,6 +541,7 @@ BEGIN
                           x => x(x, scale => scale(zero => FALSE)),
                           y => y(y, scale => scale(zero => FALSE)),
                           fill => fill(datum(1.0), scale => scale(type => 'linear', domain => [1.0, 2.0]), legend => FALSE),
+                          detail => detail,
                           size => value(20),
                           opacity => value(0.75)
                         ) AS pts

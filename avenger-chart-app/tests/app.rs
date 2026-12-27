@@ -2248,3 +2248,60 @@ async fn tooltip_author_css_styles_tooltip_box() {
         "{fill:?}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tooltip_resolves_selection_field_and_detail_aliases_and_titles() {
+    let table = RecordBatch::try_from_iter([
+        (
+            "x",
+            Arc::new(Float64Array::from(vec![1.0, 2.0])) as arrow::array::ArrayRef,
+        ),
+        ("y", Arc::new(Float64Array::from(vec![10.0, 20.0]))),
+        ("color", Arc::new(StringArray::from(vec!["AA", "UA"]))),
+        (
+            "__detail_x",
+            Arc::new(StringArray::from(vec!["tail-1", "tail-2"])),
+        ),
+    ])
+    .unwrap();
+    let symbols = CartesianLayer::symbol(
+        table.clone(),
+        SymbolMark::builder()
+            .x(Encoding::scaled_field("x").selection_field("dep_time"))
+            .y("y")
+            .color(Encoding::scaled_field("color").selection_field("carrier")),
+    )
+    .detail([
+        avenger_chart::proto::DetailField {
+            column: "color".into(),
+            field: "carrier".into(),
+            title: None,
+        },
+        avenger_chart::proto::DetailField {
+            column: "__detail_x".into(),
+            field: "x".into(),
+            title: Some("Tail Number".into()),
+        },
+    ])
+    .tools([Tooltip::builder().nearest(true).max_radius(15.0)]);
+    let chart = Chart::builder(Plot::cartesian([symbols])).build().unwrap();
+    let (mut app, _, _) = app(chart).await;
+    let plot = &app.state().plots()[0];
+    let x = table.column_by_name("x").unwrap().slice(0, 1);
+    let y = table.column_by_name("y").unwrap().slice(0, 1);
+    let [px, py] = plot.coords.pixels([&x, &y]).unwrap();
+    let pt = [plot.rect[0] + px.value(0), plot.rect[1] + py.value(0)];
+    send(&mut app, [moved(pt)]).await;
+    let texts = tooltip_texts(&app);
+    assert!(texts.iter().any(|t| t == "dep_time"), "{texts:?}");
+    assert!(
+        texts.iter().filter(|t| t.as_str() == "carrier").count() == 1,
+        "overlapping detail carrier should appear once: {texts:?}"
+    );
+    assert!(texts.iter().any(|t| t == "Tail Number"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "tail-1"), "{texts:?}");
+    assert!(
+        !texts.iter().any(|t| t == "__detail_x"),
+        "internal disambiguated name must not leak: {texts:?}"
+    );
+}

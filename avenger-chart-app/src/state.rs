@@ -266,25 +266,70 @@ pub(crate) struct Declaration {
     /// position among the plot's layers: the title of the first encoding of the layer that reads
     /// the column and sets one, as its axis or its legend shows it.
     pub(crate) titles: Vec<(usize, String, String)>,
+    /// Caller/external column name aliases for each layer: `(layer_position, table_column,
+    /// external_name)`.
+    pub(crate) aliases: Vec<(usize, String, String)>,
 }
 
-/// The titles of the columns of `layer`: the title of the first encoding that reads each column
-/// and sets one.
+fn encoding_column(encoding: &proto::Encoding) -> Option<&str> {
+    match &encoding.kind {
+        Some(encoding::Kind::ScaledField(column) | encoding::Kind::DirectField(column)) => {
+            Some(column.as_str())
+        }
+        _ => None,
+    }
+}
+
+/// The titles of the columns of `layer`: the title of the first encoding or detail entry that
+/// reads each column and sets one.
 fn titles(position: usize, layer: &Layer) -> Vec<(usize, String, String)> {
     let mut titles: Vec<(usize, String, String)> = Vec::new();
     for (_, encoding) in layer.mark.encodings() {
-        let column = match &encoding.kind {
-            Some(encoding::Kind::ScaledField(column) | encoding::Kind::DirectField(column)) => {
-                column
-            }
-            _ => continue,
+        let Some(column) = encoding_column(encoding) else {
+            continue;
         };
         let title = encoding.title.as_deref().unwrap_or_default();
         if !title.is_empty() && !titles.iter().any(|(_, known, _)| known == column) {
-            titles.push((position, column.clone(), title.to_string()));
+            titles.push((position, column.to_string(), title.to_string()));
+        }
+    }
+    for detail in layer.layer.detail() {
+        let title = detail.title.as_deref().unwrap_or_default();
+        if !title.is_empty() && !titles.iter().any(|(_, known, _)| known == &detail.column) {
+            titles.push((position, detail.column.clone(), title.to_string()));
         }
     }
     titles
+}
+
+/// External caller names for table columns of `layer`, from `selection_field` on encodings and
+/// `field` on `DetailField` entries.
+fn aliases(position: usize, layer: &Layer) -> Vec<(usize, String, String)> {
+    let mut aliases: Vec<(usize, String, String)> = Vec::new();
+    for (_, encoding) in layer.mark.encodings() {
+        let Some(column) = encoding_column(encoding) else {
+            continue;
+        };
+        if !encoding.selection_field.is_empty()
+            && encoding.selection_field != column
+            && !aliases.iter().any(|(_, known, _)| known == column)
+        {
+            aliases.push((
+                position,
+                column.to_string(),
+                encoding.selection_field.clone(),
+            ));
+        }
+    }
+    for detail in layer.layer.detail() {
+        if !detail.field.is_empty()
+            && detail.field != detail.column
+            && !aliases.iter().any(|(_, known, _)| known == &detail.column)
+        {
+            aliases.push((position, detail.column.clone(), detail.field.clone()));
+        }
+    }
+    aliases
 }
 
 fn collect_custom_tooltips(declarations: &[Declaration]) -> Vec<crate::tooltip::CustomTooltipSpec> {
@@ -323,6 +368,9 @@ fn declarations(chart: &Chart) -> Vec<Declaration> {
                 titles: (layers.iter().enumerate())
                     .flat_map(|(position, layer)| titles(position, layer))
                     .collect(),
+                aliases: (layers.iter().enumerate())
+                    .flat_map(|(position, layer)| aliases(position, layer))
+                    .collect(),
             });
         }
         for (position, layer) in resolved.tree.layers[plot.layers.clone()].iter().enumerate() {
@@ -341,6 +389,7 @@ fn declarations(chart: &Chart) -> Vec<Declaration> {
                     layer: Some(position),
                     tools,
                     titles: titles(position, layer),
+                    aliases: aliases(position, layer),
                 });
             }
         }
@@ -364,6 +413,9 @@ pub(crate) struct Declared<'a> {
     /// The titles of the columns of the marks that the tools act on: the name of a mark, a
     /// column, and its title.
     pub(crate) titles: Vec<(String, String, String)>,
+    /// Caller/external column name aliases for the marks that the tools act on: the name of a
+    /// mark, its table column, and its external name.
+    pub(crate) aliases: Vec<(String, String, String)>,
 }
 
 /// Whether `clause` is the clause of `owner`: its id and its partition values. A clause names its
@@ -729,6 +781,13 @@ impl ChartAppState {
                         .map(|mark| (mark.clone(), column.clone(), title.clone()))
                 })
                 .collect();
+            let aliases = (declaration.aliases.iter())
+                .flat_map(|(position, column, external)| {
+                    let marks = plot.layers.get(*position).map(|layer| &layer.marks);
+                    (marks.into_iter().flatten())
+                        .map(|mark| (mark.clone(), column.clone(), external.clone()))
+                })
+                .collect();
             Some(Declared {
                 index: declaration.plot,
                 plot,
@@ -739,6 +798,7 @@ impl ChartAppState {
                 tools: &declaration.tools,
                 plot_tools: declaration.layer.is_none(),
                 titles,
+                aliases,
             })
         })
     }

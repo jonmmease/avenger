@@ -480,3 +480,59 @@ fn same_hit_pointer_anchor_moves_in_place_without_re_presenting() {
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     assert!(clamped.scenes.is_empty() || clamped.scenes == [1]);
 }
+
+#[test]
+fn column_aliases_resolve_explicit_fields_titles_and_deduplicate_defaults() {
+    // Table columns are `id`, `value`, `when`. Alias `id` -> `caller_id`,
+    // `value` -> `metric` (with title override), and duplicate `when` -> `caller_id`.
+    let default_target = InstanceTarget::exact()
+        .with_marks(["points"])
+        .with_column_aliases([
+            ("points".into(), "id".into(), "caller_id".into()),
+            ("points".into(), "value".into(), "metric".into()),
+            ("points".into(), "when".into(), "caller_id".into()),
+        ])
+        .with_titles([("points".into(), "value".into(), "Metric Title".into())]);
+    let mut default_app = app(tips([default_target]));
+    hover(&mut default_app, [26.0, 50.0]);
+    assert_eq!(
+        lines(&default_app, "tooltip_field_titles"),
+        ["caller_id", "Metric Title"],
+        "default tooltip should show caller names, apply titles, and deduplicate repeated caller names"
+    );
+    assert_eq!(lines(&default_app, "tooltip_values"), ["0", "1,234.5"]);
+
+    // Explicit fields and title resolve through aliases with precedence:
+    // field.title > with_titles > caller name.
+    let explicit_target = InstanceTarget::exact()
+        .with_marks(["points"])
+        .with_column_aliases([
+            ("points".into(), "id".into(), "when".into()),
+            ("points".into(), "when".into(), "date_col".into()),
+            ("points".into(), "value".into(), "score".into()),
+        ])
+        .with_titles([("points".into(), "value".into(), "Score From Option".into())])
+        .with_title(TooltipField::new("when").with_label("ID #value"))
+        .with_fields([
+            TooltipField::new("when"),
+            TooltipField::new("score"),
+            TooltipField::new("date_col")
+                .with_title("Explicit Date")
+                .with_label_format("%b %d"),
+        ]);
+    let mut explicit_app = app(tips([explicit_target]));
+    hover(&mut explicit_app, [26.0, 50.0]);
+    assert_eq!(
+        lines(&explicit_app, "tooltip_field_titles"),
+        ["when", "Score From Option", "Explicit Date"]
+    );
+    assert_eq!(
+        lines(&explicit_app, "tooltip_values"),
+        ["0", "1,234.5", "Jan 05"]
+    );
+    let title = &lines(&explicit_app, "tooltip_title")[0];
+    assert!(
+        title.contains("ID") && title.contains('0'),
+        "expected ID 0 in tooltip title, got {title:?}"
+    );
+}
