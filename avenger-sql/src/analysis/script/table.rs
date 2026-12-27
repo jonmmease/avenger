@@ -63,6 +63,7 @@ impl Columns {
 impl Param {
     pub(super) fn optional(&self) -> bool {
         self.default.is_some()
+            || self.aggregate_default.is_some()
             || matches!(
                 &self.ty,
                 ParamTy::Selector(Selector {
@@ -1139,7 +1140,7 @@ impl Pass<'_> {
                         Role::Column(types.pop()?)
                     })
                 }
-                ParamTy::Any => return None,
+                ParamTy::Any | ParamTy::Aggregate(_) => return None,
             }
         }
         let mut order = vec![];

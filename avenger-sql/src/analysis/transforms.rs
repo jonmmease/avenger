@@ -782,12 +782,14 @@ impl Pass<'_> {
         let x_name = types::googlesql_name(&x_ty);
         let form_text = match &y_ty {
             Some(y_ty) => format!(
-                "rasterize({agg_desc}, x => {x_name}, width => INT64, y => {}, height => INT64) -> \
-                 {result_name}",
+                "rasterize(MEASURE<{agg_desc}>, x => {x_name}, width => INT64, y => {}, height => \
+                 INT64) -> {result_name}",
                 types::googlesql_name(y_ty)
             ),
             None => {
-                format!("rasterize({agg_desc}, x => {x_name}, width => INT64) -> {result_name}")
+                format!(
+                    "rasterize(MEASURE<{agg_desc}>, x => {x_name}, width => INT64) -> {result_name}"
+                )
             }
         };
         self.model.calls.push(CallForm {

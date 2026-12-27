@@ -162,6 +162,7 @@ pub(super) fn functions() -> Vec<Function> {
     for transform in [bin(), timeunit(), lump(), impute(), rasterize()] {
         functions.push(transform.family(Family::Transform));
     }
+    functions.push(agg());
     functions.push(selected());
     functions.push(
         Function::scalar("ARGUMENT_TITLE", "Returns the caller’s title for a component or tool parameter.")
@@ -1351,9 +1352,9 @@ fn lump() -> Function {
          `'drop'` gives its rows a `NULL` lump. When omitted, it is `'keep'`.",
     )
     .form(
-        "(category: ANY[, weight => ANY][, n => CONST INT64][, keep => BOOL][, other => CONST \
-         STRING][, null_category => ONEOF('keep', 'other', 'drop')]) -> STRUCT<value ANY, other \
-         STRING, weight FLOAT64, category_count INT64>",
+        "(category: ANY[, weight => MEASURE<ANY>][, n => CONST INT64][, keep => BOOL][, other => \
+         CONST STRING][, null_category => ONEOF('keep', 'other', 'drop')]) -> STRUCT<value ANY, \
+         other STRING, weight FLOAT64, category_count INT64>",
         planned_by_the_pass,
     )
     .example(
@@ -1454,6 +1455,30 @@ fn impute() -> Function {
     )
 }
 
+fn agg() -> Function {
+    Function::aggregate(
+        "AGG",
+        "Evaluates a `MEASURE<T>` parameter inside an aggregate scope or `rasterize(...)`.",
+    )
+    .without_where()
+    .without_window()
+    .description(
+        "Evaluates a `MEASURE<T>` parameter declared on an enclosing component, tool, or \
+         aggregate function. Inside `|> AGGREGATE` or `rasterize(AGG(m), ...)`, `AGG(m)` \
+         expands `m` to the caller's aggregate expression over the captured input rows.",
+    )
+    .param(
+        "measure",
+        "A `MEASURE<T>` parameter name declared by the enclosing component, tool, or aggregate \
+         function.",
+    )
+    .form("(measure: MEASURE<ANY>) -> ANY", planned_by_the_pass)
+    .example(
+        "CREATE AGGREGATE FUNCTION total<T>(m MEASURE<T>) RETURNS T AS ((FROM GROUP ROWS |> AGGREGATE AGG(m)));",
+        "Evaluates the caller's measure expression over GROUP ROWS.",
+    )
+}
+
 fn rasterize() -> Function {
     Function::aggregate(
         "rasterize",
@@ -1522,14 +1547,14 @@ fn rasterize() -> Function {
          values and `'linear'` otherwise.",
     )
     .form(
-        "(aggregate: ANY, x => ANY, width => INT64[, x_domain => ARRAY<ANY>][, x_scale => \
+        "(aggregate: MEASURE<ANY>, x => ANY, width => INT64[, x_domain => ARRAY<ANY>][, x_scale => \
          ONEOF('linear', 'log', 'sqrt', 'pow', 'symlog', 'time')]) -> STRUCT<width INT64, \
          x_domain ARRAY<ANY>, x_scale STRUCT<type STRING, base FLOAT64, exponent FLOAT64, \
          constant FLOAT64>, values ARRAY<ANY>>",
         planned_by_the_pass,
     )
     .form(
-        "(aggregate: ANY, x => ANY, width => INT64, y => ANY, height => INT64[, x_domain => \
+        "(aggregate: MEASURE<ANY>, x => ANY, width => INT64, y => ANY, height => INT64[, x_domain => \
          ARRAY<ANY>][, x_scale => ONEOF('linear', 'log', 'sqrt', 'pow', 'symlog', 'time')][, \
          y_domain => ARRAY<ANY>][, y_scale => ONEOF('linear', 'log', 'sqrt', 'pow', 'symlog', \
          'time')]) -> STRUCT<width INT64, height INT64, x_domain ARRAY<ANY>, x_scale STRUCT<type \

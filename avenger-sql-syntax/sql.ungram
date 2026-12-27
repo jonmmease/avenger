@@ -285,10 +285,15 @@ ParamType =
 | SelectorType
 | OutputNameType
 | StreamType
+| MeasureType
 
 /// `STREAM (col1 TYPE, ...)`
 StreamType =
   'stream' ColumnList
+
+/// `MEASURE<T>` or `MEASURE<ANY TYPE>`
+MeasureType =
+  'measure' '<' (Type | AnyType) '>'
 
 /// A column or an ordered group of columns from a table parameter.
 SelectorType =

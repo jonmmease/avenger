@@ -954,8 +954,30 @@ fn error_diagnostics_and_semantic_model() {
             .model
             .calls
             .iter()
-            .any(|c| c.form.to_string().starts_with("rasterize(") && c.index == Some(1)),
+            .any(|c| c.form.to_string().starts_with("rasterize(MEASURE<") && c.index == Some(1)),
         "{:?}",
         analysis.model.calls
     );
+
+    let lib = avenger_sql::library::Library::shared();
+    for (name, needle) in [
+        ("AGG", "MEASURE<ANY>"),
+        ("rasterize", "aggregate: MEASURE<ANY>"),
+        ("lump", "weight => MEASURE<ANY>"),
+    ] {
+        let func = lib
+            .functions()
+            .find(|f| f.name == name)
+            .unwrap_or_else(|| panic!("missing library function {name}"));
+        assert!(
+            func.forms
+                .iter()
+                .any(|form| form.signature.render(name).contains(needle)),
+            "expected `{needle}` in `{name}` forms: {:?}",
+            func.forms
+                .iter()
+                .map(|form| form.signature.render(name))
+                .collect::<Vec<_>>()
+        );
+    }
 }

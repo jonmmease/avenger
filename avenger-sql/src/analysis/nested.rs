@@ -616,6 +616,7 @@ impl Pass<'_> {
             columns: visible.clone(),
             vars: projected.vars.clone(),
             order: Vec::new(),
+            hidden: projected.hidden.clone(),
         };
         if truncate {
             // Each array stops at the length of the shortest.

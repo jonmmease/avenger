@@ -248,6 +248,7 @@ node_kinds! { syntax_kinds! {
         REDUCE_KW = "REDUCE",
         VALUES_KW = "VALUES",
         PER_KW = "PER",
+        MEASURE_KW = "MEASURE",
         MEASURES_KW = "MEASURES",
         MIN_KW = "MIN",
         MODULE_KW = "MODULE",

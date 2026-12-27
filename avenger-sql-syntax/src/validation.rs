@@ -708,6 +708,25 @@ impl Validator {
             }
             return;
         }
+        if let Some(ast::ParamType::MeasureType(_)) = parameter.param_type() {
+            if let Some(mode) = parameter.mode() {
+                if mode.kind() != IN_KW {
+                    self.error(
+                        DiagnosticCode::InvalidStatement,
+                        mode.text_range(),
+                        "a MEASURE<T> parameter must be IN",
+                    );
+                }
+            }
+            if let Some(range) = tokens_range(parameter.syntax(), &[NOT_KW], AGGREGATE_KW) {
+                self.error(
+                    DiagnosticCode::InvalidStatement,
+                    range,
+                    "NOT AGGREGATE does not apply to a MEASURE<T> parameter",
+                );
+            }
+            return;
+        }
         let Some(mode) = parameter.mode() else {
             return;
         };
@@ -815,6 +834,22 @@ impl Validator {
             );
         }
         let kind = function.function_kind();
+        if let Some(ast::ParamType::MeasureType(measure)) = parameter.param_type() {
+            if kind != FunctionKind::Aggregate {
+                self.error(
+                    DiagnosticCode::InvalidStatement,
+                    measure.range(),
+                    "a MEASURE<T> parameter belongs to a component, tool, or aggregate function",
+                );
+            }
+            if let Some(range) = tokens_range(parameter.syntax(), &[NOT_KW], AGGREGATE_KW) {
+                self.error(
+                    DiagnosticCode::InvalidStatement,
+                    range,
+                    "NOT AGGREGATE does not apply to a MEASURE<T> parameter",
+                );
+            }
+        }
         if let Some(ty) = table {
             if kind != FunctionKind::Table {
                 self.table_parameter(&ty);

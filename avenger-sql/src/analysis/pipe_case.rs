@@ -366,6 +366,7 @@ impl Pass<'_> {
             columns,
             vars: Vec::new(),
             order,
+            hidden: rows.hidden,
         }
     }
 
@@ -722,6 +723,7 @@ fn leaf_rows(name: &str, plan: &LogicalPlan, rows: &Rows) -> Result<Rows> {
         columns,
         vars,
         order,
+        hidden: rows.hidden.clone(),
     })
 }
 

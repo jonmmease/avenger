@@ -1268,9 +1268,13 @@ impl Pass<'_> {
             true => inner.order.clone(),
             false => Vec::new(),
         };
-        // The columns of the order's keys, each once, as two keys can read one column.
+        // The columns of the order's keys and hygienic hidden columns, each once.
         let mut keys = HashSet::new();
-        for column in order.iter().flat_map(|key| key.expr.column_refs()) {
+        for column in order
+            .iter()
+            .flat_map(|key| key.expr.column_refs())
+            .chain(inner.hidden.iter())
+        {
             if keys.insert(column) {
                 exprs.push(Expr::Column(column.clone()));
             }
@@ -1284,6 +1288,7 @@ impl Pass<'_> {
         match plan {
             Ok(plan) => Rows {
                 order,
+                hidden: inner.hidden,
                 ..Rows::new(plan, columns, vars)
             },
             Err(error) => {
@@ -1345,6 +1350,8 @@ impl Pass<'_> {
             (Some(l), Some(r)) => l.schema().join(r.schema()).ok(),
             _ => None,
         };
+        let mut hidden = left.hidden.clone();
+        hidden.extend(right.hidden.clone());
         match (kind, &condition) {
             (Kind::Cross, _) => {
                 let (Some(l), Some(r), true) = (left.plan, right.plan, ok) else {
@@ -1355,7 +1362,10 @@ impl Pass<'_> {
                     .and_then(|b| b.build());
                 let fallback = Rows::failed(columns.clone(), vars.clone());
                 self.built(
-                    plan.map(|plan| Rows::new(plan, columns, vars)),
+                    plan.map(|plan| Rows {
+                        hidden,
+                        ..Rows::new(plan, columns, vars)
+                    }),
                     range,
                     fallback,
                 )
@@ -1395,7 +1405,10 @@ impl Pass<'_> {
                     .and_then(|b| b.build());
                 let fallback = Rows::failed(columns.clone(), vars.clone());
                 self.built(
-                    plan.map(|plan| Rows::new(plan, columns, vars)),
+                    plan.map(|plan| Rows {
+                        hidden,
+                        ..Rows::new(plan, columns, vars)
+                    }),
                     range,
                     fallback,
                 )
@@ -1562,7 +1575,12 @@ impl Pass<'_> {
             }
         };
         items.extend(columns[keys.len()..].iter().cloned().map(Item::Carry));
-        let joined = Rows::new(plan, Vec::new(), vars);
+        let mut hidden = left.hidden;
+        hidden.extend(right.hidden);
+        let joined = Rows {
+            hidden,
+            ..Rows::new(plan, Vec::new(), vars)
+        };
         let mut output = self.projected(joined, items, true, false, range);
         for (col, (left, right, _)) in output.columns.iter_mut().zip(keys) {
             col.origins = left.origins;

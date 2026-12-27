@@ -586,7 +586,9 @@ fn filter<'a>(results: Vec<Match<'a>>, options: &Options) -> Vec<Match<'a>> {
                 && (options.takes.as_deref()).is_none_or(|ty| {
                     (function.forms.iter()).any(|form| {
                         (form.signature.args.iter()).any(|arg| match &arg.accept {
-                            Accept::Value(t) | Accept::Const(t) => same(&t.to_string(), ty),
+                            Accept::Value(t) | Accept::Const(t) | Accept::Measure(t) => {
+                                same(&t.to_string(), ty)
+                            }
                             Accept::OneOf(_) => same("STRING", ty),
                             Accept::Lambda { .. } | Accept::Part(_) => false,
                         })

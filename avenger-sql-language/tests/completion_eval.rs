@@ -290,6 +290,7 @@ fn call_of(signature: &Signature, wrapped: bool, chained: bool) -> String {
         let named = arg.named_only || values.len() != before;
         let mut value = match &arg.accept {
             Accept::Value(ty) | Accept::Const(ty) => literal(ty, &signature.vars),
+            Accept::Measure(_) => "COUNT(*)".to_string(),
             Accept::OneOf(values) => format!("'{}'", values[0]),
             // A reducer returns the state type. Pass the state through
             // instead of hardcoding a Boolean result for every lambda.

@@ -248,9 +248,19 @@ impl Pass<'_> {
                     .map(|(_, b)| b.clone()),
             })
             .collect();
-        self.inputs
-            .rows
-            .insert(instance, Rows::new(plan, cols, Vec::new()));
+        let hidden = plan
+            .schema()
+            .columns()
+            .into_iter()
+            .skip(records.len())
+            .collect();
+        self.inputs.rows.insert(
+            instance,
+            Rows {
+                hidden,
+                ..Rows::new(plan, cols, Vec::new())
+            },
+        );
         self.resume_deferred(instance);
         Some(())
     }
@@ -267,6 +277,7 @@ impl Pass<'_> {
             std::mem::take(&mut self.subqueries),
             std::mem::take(&mut self.param_records),
             std::mem::take(&mut self.param_bounds),
+            std::mem::take(&mut self.aggregate_params),
             std::mem::take(&mut self.static_args),
             std::mem::take(&mut self.named),
             std::mem::take(&mut self.missing),
@@ -279,6 +290,16 @@ impl Pass<'_> {
         let mut data = DataScript::default();
         let (waits, errors) = (self.waits, self.diagnostics.len());
         for (index, entry) in entries {
+            if let Some(instance) = entry.instance() {
+                self.aggregate_params = self
+                    .bindings
+                    .get(instance)
+                    .and_then(|b| b.as_ref())
+                    .map(|b| b.aggregate_params.clone())
+                    .unwrap_or_default();
+            } else {
+                self.aggregate_params.clear();
+            }
             self.plan_entry(index, &entry, &mut data, &mut None);
         }
         // A missing forward key can invalidate both the stream and its
@@ -296,6 +317,7 @@ impl Pass<'_> {
             self.subqueries,
             self.param_records,
             self.param_bounds,
+            self.aggregate_params,
             self.static_args,
             self.named,
             self.missing,

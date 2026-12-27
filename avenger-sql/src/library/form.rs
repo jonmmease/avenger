@@ -466,6 +466,8 @@ impl PartSet {
 pub enum Accept {
     /// The parameters and result of a lambda.
     Lambda { params: Vec<Ty>, result: Ty },
+    /// A measure parameter (`MEASURE<T>`), evaluated with `AGG(m)` or passed to `rasterize`.
+    Measure(Ty),
     /// A value of the type.
     Value(Ty),
     /// A literal of the type.
@@ -554,6 +556,7 @@ impl Signature {
                 }
                 format!("FUNCTION<{names}->{result}>")
             }
+            Accept::Measure(ty) => format!("MEASURE<{}>", ty.substitute(&single)),
             Accept::Value(ty) => ty.substitute(&single).to_string(),
             Accept::Const(ty) => format!("CONST {}", ty.substitute(&single)),
             Accept::OneOf(values) => {
@@ -753,7 +756,10 @@ impl Signature {
             match (&self.args[*index].accept, observed) {
                 (Accept::Part(_), Observed::Part(_)) => {}
                 (Accept::OneOf(_), Observed::Value(_)) => {}
-                (Accept::Value(want) | Accept::Const(want), Observed::Value(input)) => {
+                (
+                    Accept::Value(want) | Accept::Const(want) | Accept::Measure(want),
+                    Observed::Value(input),
+                ) => {
                     input.collect(want, &mut by_var).then_some(())?;
                 }
                 _ => return None,
@@ -792,7 +798,9 @@ impl Signature {
             return Some(Ty::Any);
         }
         match &self.args[index].accept {
-            Accept::Value(ty) | Accept::Const(ty) => Some(ty.substitute(&resolution.vars)),
+            Accept::Value(ty) | Accept::Const(ty) | Accept::Measure(ty) => {
+                Some(ty.substitute(&resolution.vars))
+            }
             Accept::OneOf(_) => Some(Ty::String),
             Accept::Lambda { .. } | Accept::Part(_) => None,
         }
@@ -924,7 +932,7 @@ impl<'a> Parser<'a> {
         let signature = Signature { args, result, vars };
         let types = (signature.args.iter())
             .filter_map(|arg| match &arg.accept {
-                Accept::Value(ty) | Accept::Const(ty) => Some(ty),
+                Accept::Value(ty) | Accept::Const(ty) | Accept::Measure(ty) => Some(ty),
                 _ => None,
             })
             .chain([&signature.result])
@@ -960,6 +968,10 @@ impl<'a> Parser<'a> {
             Accept::Part(set)
         } else if self.eat("CONST ") {
             Accept::Const(self.ty()?)
+        } else if self.eat("MEASURE<") {
+            let ty = self.ty()?;
+            self.expect(">")?;
+            Accept::Measure(ty)
         } else if self.eat("ONEOF(") {
             let mut values = Vec::new();
             loop {

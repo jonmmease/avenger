@@ -1384,6 +1384,7 @@ impl Pass<'_> {
                 .cloned()
                 .collect(),
             order: Vec::new(),
+            hidden: Vec::new(),
         };
         // The groups, each once, as a partition column can repeat. Live streams also group by
         // position and classifier so bare `MATCH_ROW_NUMBER()` and `CLASSIFIER()` stay non-null
