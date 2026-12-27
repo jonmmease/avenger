@@ -174,6 +174,24 @@ pub(super) fn functions() -> Vec<Function> {
     functions.push(agg());
     functions.push(selected());
     functions.push(
+        Function::scalar(
+            "plot_tools",
+            "Filters an `ARRAY<TOOL>` parameter to plot-level tools for forwarding in `tools => ...`.",
+        )
+        .description("Keeps `navigate(...)` and scalar SQL `CREATE TOOL` overlays while dropping layer-level tools (`tooltip`, `select`).")
+        .param("tools", "An `ARRAY<TOOL>` parameter declared by the enclosing mark or component.")
+        .form("(tools: ARRAY<TOOL>) -> ARRAY<TOOL>", planned_by_the_pass),
+    );
+    functions.push(
+        Function::scalar(
+            "layer_tools",
+            "Filters an `ARRAY<TOOL>` parameter to layer-level tools for forwarding in `tools => ...`.",
+        )
+        .description("Keeps `tooltip(...)` and `select(...)` while dropping plot-level tools (`navigate` and SQL `CREATE TOOL` overlays).")
+        .param("tools", "An `ARRAY<TOOL>` parameter declared by the enclosing mark or component.")
+        .form("(tools: ARRAY<TOOL>) -> ARRAY<TOOL>", planned_by_the_pass),
+    );
+    functions.push(
         Function::scalar("ARGUMENT_TITLE", "Returns the caller’s title for a component or tool parameter.")
             .description("Pass a formal name without `&`, as in `COALESCE(label, ARGUMENT_TITLE(target))`. A direct forward keeps the original title. Literals and omitted arguments give NULL. A title reads no value from the target.")
             .param("parameter", "A parameter declared by the enclosing component or tool.")
@@ -559,6 +577,15 @@ fn down(takes: &mut Takes, target: &str, array: bool) {
             form: String::new(),
         });
     }
+}
+
+/// What an `ARRAY<TOOL>` parameter accepts: the same constructors as `tools` on `layer(...)`
+/// (`navigate`, `tooltip`, `select`, and their nested option constructors).
+pub(crate) fn tools_takes() -> Takes {
+    avenger_chart::functions::composition("layer")
+        .and_then(|spec| spec.params.iter().find(|p| p.name == TOOLS))
+        .map(takes)
+        .unwrap_or_default()
 }
 
 /// What `coord` of a mark of the coordinate system `kind` takes: the constructor of the options of

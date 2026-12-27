@@ -309,6 +309,16 @@ impl MarkCall {
         self.detail = fields;
     }
 
+    /// Whether `name` matches a caller alias already carried by an encoding's `selection_field`
+    /// or by a `DetailField.field` on this mark.
+    pub fn has_column_alias(&mut self, name: &str) -> bool {
+        let mark = self.layer.as_mark();
+        let on_encoding = mark
+            .encodings()
+            .any(|(_, encoding)| encoding.selection_field == name);
+        on_encoding || self.detail.iter().any(|entry| entry.field == name)
+    }
+
     /// The columns captured by deferred `tooltip(content => ...)` tools declared on this mark.
     pub fn tooltip_captures(&self) -> Vec<String> {
         let mut columns = Vec::new();

@@ -492,10 +492,13 @@ impl Pass<'_> {
     pub(super) fn generated_id(
         &mut self,
         list: Option<&ast::ArgList>,
+        forwarded_selects: &[super::component::ForwardedSelect],
         fname: &str,
         range: TextRange,
     ) -> Option<String> {
-        if named(list, "id").is_some() || self.select_calls(list).is_empty() {
+        if named(list, "id").is_some()
+            || (self.select_calls(list).is_empty() && forwarded_selects.is_empty())
+        {
             return None;
         }
         Some(self.next_id(fname, range))

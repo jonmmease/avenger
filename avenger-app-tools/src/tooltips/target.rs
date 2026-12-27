@@ -153,6 +153,12 @@ impl InstanceTarget {
         self
     }
 
+    /// Resolves a caller/external column name on `mark` to its Arrow table column name, or
+    /// returns `name` unchanged when no alias matches.
+    pub fn resolve_column<'a>(&'a self, mark: &str, name: &'a str) -> &'a str {
+        super::content::resolve_column(&self.aliases, mark, name)
+    }
+
     /// The target, whose fields' labels bind the values that `values` gives for a row, such as
     /// the parts of a struct, where it gives any.
     pub fn with_values(mut self, values: FieldValues) -> Self {

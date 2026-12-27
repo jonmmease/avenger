@@ -435,7 +435,7 @@ fn bind(spec: &'static Mark, call: AggregateFunction, context: &SimplifyContext)
     // tooltip capture are marked `internal = true` so default tooltip inference excludes them.
     let mut added_internal = Vec::new();
     for capture in mark.tooltip_captures() {
-        if fields.iter().any(|field| *field.name() == capture) {
+        if fields.iter().any(|field| *field.name() == capture) || mark.has_column_alias(&capture) {
             continue;
         }
         let Ok((qualifier, field)) = schema.qualified_field_with_unqualified_name(&capture) else {

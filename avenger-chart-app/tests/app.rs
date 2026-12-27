@@ -2305,3 +2305,88 @@ async fn tooltip_resolves_selection_field_and_detail_aliases_and_titles() {
         "internal disambiguated name must not leak: {texts:?}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tooltip_content_captures_resolve_selection_field_and_detail_aliases() {
+    let table = RecordBatch::try_from_iter([
+        (
+            "x",
+            Arc::new(Float64Array::from(vec![1.0, 2.0])) as arrow::array::ArrayRef,
+        ),
+        ("y", Arc::new(Float64Array::from(vec![10.0, 20.0]))),
+        (
+            "__detail_x",
+            Arc::new(StringArray::from(vec!["tail-1", "tail-2"])),
+        ),
+    ])
+    .unwrap();
+    let symbols = CartesianLayer::symbol(
+        table.clone(),
+        SymbolMark::builder()
+            .x(Encoding::scaled_field("x").selection_field("dep_time"))
+            .y("y"),
+    )
+    .detail([avenger_chart::proto::DetailField {
+        column: "__detail_x".into(),
+        field: "tail".into(),
+        title: None,
+    }])
+    .tools([Tooltip::builder().nearest(true).max_radius(15.0).content(
+        avenger_chart::proto::TooltipContent {
+            slot: 0,
+            captures: vec![
+                avenger_chart::proto::TooltipCapture {
+                    column: "dep_time".into(),
+                    param: "$__tooltip_0_0".into(),
+                    internal: false,
+                },
+                avenger_chart::proto::TooltipCapture {
+                    column: "tail".into(),
+                    param: "$__tooltip_0_1".into(),
+                    internal: false,
+                },
+            ],
+        },
+    )]);
+    let chart = Chart::builder(Plot::cartesian([symbols])).build().unwrap();
+    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured = requests.clone();
+    let mut app = avenger_chart_app::ChartApp::new(chart, cascade(), engine())
+        .size(SIZE)
+        .on_tooltip_request(move |req| {
+            if let Some(req) = req {
+                captured.lock().unwrap().push(req);
+            }
+        })
+        .build()
+        .await
+        .unwrap();
+    app.refresh().await;
+    let plot = &app.state().plots()[0];
+    let x = table.column_by_name("x").unwrap().slice(0, 1);
+    let y = table.column_by_name("y").unwrap().slice(0, 1);
+    let [px, py] = plot.coords.pixels([&x, &y]).unwrap();
+    let pt = [plot.rect[0] + px.value(0), plot.rect[1] + py.value(0)];
+    send(&mut app, [moved(pt)]).await;
+    let reqs = requests.lock().unwrap();
+    assert_eq!(reqs.len(), 1, "expected one custom tooltip request");
+    let params: std::collections::HashMap<_, _> = reqs[0]
+        .params
+        .iter()
+        .map(|(k, v)| (k.as_str(), v))
+        .collect();
+    let dep = params
+        .get("__tooltip_0_0")
+        .expect("aliased selection_field capture")
+        .as_any()
+        .downcast_ref::<Float64Array>()
+        .unwrap();
+    assert_eq!(dep.value(0), 1.0);
+    let tail = params
+        .get("__tooltip_0_1")
+        .expect("aliased DetailField capture")
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .unwrap();
+    assert_eq!(tail.value(0), "tail-1");
+}

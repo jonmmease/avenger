@@ -461,6 +461,38 @@ fn group_rows_columns_selector_validation() {
             "CREATE FUNCTION f(cols COLUMNS) OVER w AS (1);",
             "belongs to a TABLE FUNCTION, AGGREGATE FUNCTION",
         ),
+        (
+            "CREATE MARK m(tools TOOL) BEGIN FROM GROUP ROWS |> SELECT 1; END",
+            "bare `TOOL` is not supported",
+        ),
+        (
+            "CREATE MARK m(OUT tools ARRAY<TOOL>) BEGIN FROM GROUP ROWS |> SELECT 1; END",
+            "must be IN",
+        ),
+        (
+            "CREATE MARK m(INOUT tools ARRAY<TOOL>) BEGIN FROM GROUP ROWS |> SELECT 1; END",
+            "must be IN",
+        ),
+        (
+            "CREATE MARK m(tools ARRAY<TOOL> DEFAULT [] NOT AGGREGATE) BEGIN FROM GROUP ROWS |> SELECT 1; END",
+            "NOT AGGREGATE",
+        ),
+        (
+            "CREATE MARK m(tools ARRAY<TOOL> DEFAULT [] COLUMN) BEGIN FROM GROUP ROWS |> SELECT 1; END",
+            "COLUMN requires a row parameter",
+        ),
+        (
+            "CREATE TOOL t(tools ARRAY<TOOL> DEFAULT []) BEGIN FROM GROUP ROWS |> SELECT 1; END",
+            "cannot declare an ARRAY<TOOL> parameter",
+        ),
+        (
+            "CREATE FUNCTION f(tools ARRAY<TOOL>) AS (1);",
+            "belongs to a component or mark",
+        ),
+        (
+            "CREATE FUNCTION f(tools TOOL) AS (1);",
+            "belongs to a component or mark",
+        ),
     ] {
         let parsed = parse(text);
         let msgs: Vec<_> = parsed
@@ -471,6 +503,22 @@ fn group_rows_columns_selector_validation() {
         assert!(
             msgs.iter().any(|m| m.contains(needle)),
             "expected `{needle}` for `{text}`, got {msgs:#?}"
+        );
+    }
+}
+
+#[test]
+fn tool_array_parameter_valid_on_mark_and_component() {
+    for text in [
+        "CREATE MARK m(x FLOAT64, tools ARRAY<TOOL> DEFAULT []) BEGIN FROM GROUP ROWS |> SELECT 1; END",
+        "CREATE COMPONENT c(tools ARRAY<TOOL> DEFAULT []) BEGIN FROM one_row |> SELECT 1; END",
+        "CREATE MARK m(x FLOAT64, IN tools array<tool> DEFAULT []) BEGIN FROM GROUP ROWS |> SELECT 1; END",
+    ] {
+        let parsed = parse(text);
+        assert!(
+            parsed.diagnostics().is_empty(),
+            "unexpected diagnostics for `{text}`: {:?}",
+            parsed.diagnostics()
         );
     }
 }

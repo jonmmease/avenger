@@ -601,7 +601,11 @@ fn component_reference(create: &ast::CreateComponentStmt, name: &str) -> Option<
                 .trim()
                 .to_string();
         }
-        function = function.param(&param, &doc);
+        if parameter.is_tool_array_param() {
+            function = function.chart_param(&param, &doc, super::avenger::tools_takes());
+        } else {
+            function = function.param(&param, &doc);
+        }
         let values = (parameter_options.as_ref())
             .map(crate::data::options_values)
             .unwrap_or_default();
