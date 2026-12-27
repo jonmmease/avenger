@@ -264,34 +264,25 @@ async fn a_tooltip_without_fields_titles_its_columns_as_their_encodings_do() {
 async fn a_tooltip_of_a_lump_shows_its_category_or_the_other_label() {
     // Ports by tons, lumped to the top 2: Rotterdam and Hamburg are kept, and Antwerp and Le Havre
     // are the Other group.
-    let fields = arrow::datatypes::Fields::from(vec![
-        arrow::datatypes::Field::new("value", arrow::datatypes::DataType::Utf8, true),
-        arrow::datatypes::Field::new("other", arrow::datatypes::DataType::Utf8, true),
-        arrow::datatypes::Field::new("weight", arrow::datatypes::DataType::Float64, true),
-        arrow::datatypes::Field::new("category_count", arrow::datatypes::DataType::Int64, false),
-    ]);
-    let port = arrow::array::StructArray::new(
-        fields,
-        vec![
-            Arc::new(StringArray::from(vec![
-                Some("Rotterdam"),
-                Some("Hamburg"),
-                None,
-                None,
-            ])),
-            Arc::new(StringArray::from(vec![
-                None,
-                None,
-                Some("Other"),
-                Some("Other"),
-            ])),
-            Arc::new(Float64Array::from(vec![40.0, 30.0, 25.0, 25.0])),
-            Arc::new(arrow::array::Int64Array::from(vec![1, 1, 2, 2])),
-        ],
+    let port = avenger_chart::lump::pack(
+        Arc::new(StringArray::from(vec![
+            Some("Rotterdam"),
+            Some("Hamburg"),
+            None,
+            None,
+        ])),
+        Arc::new(StringArray::from(vec![
+            None,
+            None,
+            Some("Other"),
+            Some("Other"),
+        ])),
+        Arc::new(Float64Array::from(vec![40.0, 30.0, 25.0, 25.0])),
+        Arc::new(arrow::array::Int64Array::from(vec![1, 1, 2, 2])),
         None,
     );
     let ports = RecordBatch::try_from_iter([
-        ("port", Arc::new(port) as arrow::array::ArrayRef),
+        ("port", port),
         ("x", Arc::new(Float64Array::from(vec![1.0, 2.0, 3.0, 4.0]))),
     ])
     .unwrap();
@@ -347,24 +338,15 @@ async fn a_tooltip_of_a_lump_shows_its_category_or_the_other_label() {
 async fn a_click_of_the_other_bar_selects_the_values_outside_the_kept_categories() {
     // The counts of cars by their cylinders lumped to the top 2: 4 and 8 are kept, and 6, 3, and
     // 5 are the Other group.
-    let fields = arrow::datatypes::Fields::from(vec![
-        arrow::datatypes::Field::new("value", arrow::datatypes::DataType::Int64, true),
-        arrow::datatypes::Field::new("other", arrow::datatypes::DataType::Utf8, true),
-        arrow::datatypes::Field::new("weight", arrow::datatypes::DataType::Float64, true),
-        arrow::datatypes::Field::new("category_count", arrow::datatypes::DataType::Int64, false),
-    ]);
-    let lumped = arrow::array::StructArray::new(
-        fields,
-        vec![
-            Arc::new(arrow::array::Int64Array::from(vec![Some(4), Some(8), None])),
-            Arc::new(StringArray::from(vec![None, None, Some("Other")])),
-            Arc::new(Float64Array::from(vec![207.0, 108.0, 91.0])),
-            Arc::new(arrow::array::Int64Array::from(vec![1, 1, 3])),
-        ],
+    let lumped = avenger_chart::lump::pack(
+        Arc::new(arrow::array::Int64Array::from(vec![Some(4), Some(8), None])),
+        Arc::new(StringArray::from(vec![None, None, Some("Other")])),
+        Arc::new(Float64Array::from(vec![207.0, 108.0, 91.0])),
+        Arc::new(arrow::array::Int64Array::from(vec![1, 1, 3])),
         None,
     );
     let counts = RecordBatch::try_from_iter([
-        ("lumped", Arc::new(lumped) as arrow::array::ArrayRef),
+        ("lumped", lumped),
         (
             "cars",
             Arc::new(Float64Array::from(vec![207.0, 108.0, 91.0])),
@@ -456,28 +438,19 @@ fn lumped_counts(
     cars: Vec<f64>,
     valid: Option<Vec<bool>>,
 ) -> RecordBatch {
-    let fields = arrow::datatypes::Fields::from(vec![
-        arrow::datatypes::Field::new("value", arrow::datatypes::DataType::Int64, true),
-        arrow::datatypes::Field::new("other", arrow::datatypes::DataType::Utf8, true),
-        arrow::datatypes::Field::new("weight", arrow::datatypes::DataType::Float64, true),
-        arrow::datatypes::Field::new("category_count", arrow::datatypes::DataType::Int64, true),
-    ]);
     let counts: Vec<i64> = others
         .iter()
         .map(|other| if other.is_some() { 3 } else { 1 })
         .collect();
-    let lumped = arrow::array::StructArray::new(
-        fields,
-        vec![
-            Arc::new(arrow::array::Int64Array::from(values)),
-            Arc::new(StringArray::from(others)),
-            Arc::new(Float64Array::from(cars.clone())),
-            Arc::new(arrow::array::Int64Array::from(counts)),
-        ],
-        valid.map(Into::into),
+    let lumped = avenger_chart::lump::pack(
+        Arc::new(arrow::array::Int64Array::from(values)),
+        Arc::new(StringArray::from(others)),
+        Arc::new(Float64Array::from(cars.clone())),
+        Arc::new(arrow::array::Int64Array::from(counts)),
+        valid,
     );
     RecordBatch::try_from_iter([
-        ("lumped", Arc::new(lumped) as arrow::array::ArrayRef),
+        ("lumped", lumped),
         ("cars", Arc::new(Float64Array::from(cars))),
     ])
     .unwrap()

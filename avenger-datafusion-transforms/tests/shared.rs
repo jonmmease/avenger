@@ -88,16 +88,20 @@ async fn the_readers_of_a_lump_share_its_input() -> Result<()> {
         lump::plan(input, call, Column::from_name("l"))
     })
     .await?;
-    let (explain, rows) = run(&ctx, "SELECT g, l['other'] AS other FROM lumped ORDER BY g").await?;
+    let (explain, rows) = run(
+        &ctx,
+        "SELECT g, l['__tag'] AS tag, CASE WHEN l IS NOT NULL AND l['__tag'] = 1 THEN l['_1']['label'] END AS other FROM lumped ORDER BY g",
+    )
+    .await?;
     assert!(explain.contains("SharedExec: id="), "{explain}");
     let want = [
-        "+---+-------+",
-        "| g | other |",
-        "+---+-------+",
-        "| 1 |       |",
-        "| 2 | Other |",
-        "| 3 | Other |",
-        "+---+-------+",
+        "+---+-----+-------+",
+        "| g | tag | other |",
+        "+---+-----+-------+",
+        "| 1 | 0   |       |",
+        "| 2 | 1   | Other |",
+        "| 3 | 1   | Other |",
+        "+---+-----+-------+",
     ]
     .join("\n");
     assert_eq!(rows, want);

@@ -506,7 +506,7 @@ impl Pass<'_> {
         self.model.calls.push(CallForm {
             range,
             form: format!(
-                "lump({ty}) -> STRUCT<value {ty}, other STRING, weight FLOAT64, category_count INT64>"
+                "lump({ty}) -> STRUCT<kind 'kept', value {ty}, weight FLOAT64> | STRUCT<kind 'other', label STRING, weight FLOAT64, category_count INT64>"
             ).into(),
             index: None,
         });

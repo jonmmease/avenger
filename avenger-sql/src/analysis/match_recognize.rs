@@ -315,8 +315,10 @@ impl Pass<'_> {
                         && narrowing.origin_ty.is_tagged_union()
                         && !rest_names.is_empty()
                     {
+                        let base_field = pass.field_of(&base, scope);
                         let mut next = pass.union_shared_field(
                             base,
+                            base_field.as_ref(),
                             &narrowing.origin_ty,
                             Some(&narrowing.variants),
                             &rest_names[0],

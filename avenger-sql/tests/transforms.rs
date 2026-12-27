@@ -59,7 +59,11 @@ async fn lump_keeps_the_heaviest_categories_of_each_partition() {
     let found = lines(
         "FROM penguins
 |> EXTEND lump(island, n => 1) OVER (PARTITION BY species) AS l
-|> AGGREGATE COUNT(*) AS c, MAX(l.category_count) AS k GROUP BY species, l.value AS kept, l.other AS other",
+|> EXTEND
+     MATCH l WHEN { kind: 'kept', value, ... } THEN value ELSE NULL END AS kept,
+     MATCH l WHEN { kind: 'other', label, ... } THEN label ELSE NULL END AS other,
+     MATCH l WHEN { kind: 'kept', ... } THEN 1 WHEN { kind: 'other', category_count, ... } THEN category_count END AS cat_count
+|> AGGREGATE COUNT(*) AS c, MAX(cat_count) AS k GROUP BY species, kept, other",
     )
     .await;
     assert_eq!(
@@ -92,7 +96,10 @@ async fn the_keep_of_lump_reads_aggregates_and_windows_of_the_categories() {
         let text = format!(
             "FROM penguins
 |> EXTEND lump(species, {keep}, other => 'Rest') OVER () AS l
-|> AGGREGATE COUNT(*) AS c GROUP BY l.value AS kept, l.other AS other"
+|> EXTEND
+     MATCH l WHEN {{ kind: 'kept', value, ... }} THEN value ELSE NULL END AS kept,
+     MATCH l WHEN {{ kind: 'other', label, ... }} THEN label ELSE NULL END AS other
+|> AGGREGATE COUNT(*) AS c GROUP BY kept, other"
         );
         assert_eq!(lines(&text).await, want, "{keep}");
     }
@@ -102,7 +109,7 @@ async fn the_keep_of_lump_reads_aggregates_and_windows_of_the_categories() {
 async fn a_lump_filters_the_rows_in_a_pipe_where() {
     // A pipe WHERE computes its windows over the rows before it, as GoogleSQL's does.
     let found = lines(
-        "FROM penguins |> WHERE lump(island, n => 1) OVER ().value IS NOT NULL |> AGGREGATE COUNT(*) AS n",
+        "FROM penguins |> WHERE lump(island, n => 1) OVER ().kind = 'kept' |> AGGREGATE COUNT(*) AS n",
     )
     .await;
     assert_eq!(found, ["168", "n"]);
@@ -113,7 +120,10 @@ async fn lumps_beside_other_windows_have_columns_of_their_own() {
     let found = lines(
         "FROM penguins
 |> EXTEND lump(island, n => 1) OVER () AS a, lump(island, n => 2) OVER () AS b, COUNT(*) OVER () AS total
-|> AGGREGATE COUNT(*) AS c GROUP BY a.value AS a, b.value AS b, total",
+|> EXTEND
+     MATCH a WHEN { kind: 'kept', value, ... } THEN value ELSE NULL END AS ak,
+     MATCH b WHEN { kind: 'kept', value, ... } THEN value ELSE NULL END AS bk
+|> AGGREGATE COUNT(*) AS c GROUP BY ak AS a, bk AS b, total",
     )
     .await;
     assert_eq!(
@@ -162,7 +172,10 @@ async fn the_null_category_of_lump() {
         let text = format!(
             "FROM penguins
 |> EXTEND lump(sex, n => 1, null_category => '{mode}') OVER () AS l
-|> AGGREGATE COUNT(*) AS c GROUP BY l.value AS kept, l.other AS other"
+|> EXTEND
+     MATCH l WHEN {{ kind: 'kept', value, ... }} THEN value ELSE NULL END AS kept,
+     MATCH l WHEN {{ kind: 'other', label, ... }} THEN label ELSE NULL END AS other
+|> AGGREGATE COUNT(*) AS c GROUP BY kept, other"
         );
         let want: Vec<&str> = want.into_iter().filter(|line| !line.is_empty()).collect();
         assert_eq!(lines(&text).await, want, "{mode}");
@@ -176,6 +189,28 @@ async fn the_null_category_of_lump() {
     )
     .await;
     assert_eq!(found, ["11", "c"]);
+    // Inline non-simple lump() over a Utf8 column works inside MATCH, IS, and CAST.
+    let inline = lines(
+        "FROM penguins
+|> EXTEND
+     MATCH lump(island, n => 1) OVER ()
+         WHEN { kind: 'kept', value, ... } THEN value
+         WHEN { kind: 'other', label, ... } THEN label
+     END AS lbl,
+     lump(island, n => 1) OVER () IS STRUCT<kind 'kept', value STRING, weight FLOAT64> AS is_kept,
+     SAFE_CAST(lump(island, n => 1) OVER () AS STRUCT<kind 'kept', value STRING, weight FLOAT64>).value AS kept_val
+|> AGGREGATE COUNT(*) AS c GROUP BY lbl, is_kept, kept_val IS NOT NULL
+|> ORDER BY c DESC",
+    )
+    .await;
+    assert!(
+        inline.iter().any(|l| l.starts_with("Biscoe | true | true |")),
+        "{inline:?}"
+    );
+    assert!(
+        inline.iter().any(|l| l.starts_with("Other | false | false |")),
+        "{inline:?}"
+    );
 }
 
 #[test]
@@ -441,7 +476,12 @@ async fn an_aggregate_grouped_by_a_lump_merges_its_categories() {
     let lumped = "FROM penguins
 |> EXTEND lump(island, n => 1, weight => SUM(body_mass_g)) OVER (PARTITION BY species) AS l";
     let aggregate = "|> AGGREGATE COUNT(*) AS n, AVG(body_mass_g) AS m, MAX(flipper_length_mm) AS f, MIN(bill_depth_mm) AS s GROUP BY species, l
-|> SELECT species, l.value, l.other, l.category_count, n, ROUND(m, 6) AS m, f, ROUND(s, 6) AS s";
+|> SELECT species,
+     MATCH l WHEN { kind: 'kept', value, ... } THEN value ELSE NULL END AS kept,
+     MATCH l WHEN { kind: 'other', label, ... } THEN label ELSE NULL END AS other,
+     MATCH l WHEN { kind: 'kept', ... } THEN 1 WHEN { kind: 'other', category_count, ... } THEN category_count END AS category_count,
+     l.weight,
+     n, ROUND(m, 6) AS m, f, ROUND(s, 6) AS s";
     let fused = format!("{lumped}\n{aggregate}");
     let unfused = format!("{lumped}\n|> WHERE TRUE\n{aggregate}");
     assert_eq!(lines(&fused).await, lines(&unfused).await);
@@ -484,8 +524,8 @@ async fn a_script_variable_stands_in_the_options_of_the_transforms() {
         ),
         (
             "DECLARE n INT64 DEFAULT (FROM penguins |> AGGREGATE COUNT(DISTINCT species) - 2);",
-            "FROM penguins |> EXTEND lump(island, n => n, other => o) OVER () AS l |> SELECT l.value, l.other",
-            "FROM penguins |> EXTEND lump(island, n => 1, other => 'Rest') OVER () AS l |> SELECT l.value, l.other",
+            "FROM penguins |> EXTEND lump(island, n => n, other => o) OVER () AS l |> SELECT MATCH l WHEN { kind: 'kept', value, ... } THEN value ELSE NULL END AS v, MATCH l WHEN { kind: 'other', label, ... } THEN label ELSE NULL END AS o",
+            "FROM penguins |> EXTEND lump(island, n => 1, other => 'Rest') OVER () AS l |> SELECT MATCH l WHEN { kind: 'kept', value, ... } THEN value ELSE NULL END AS v, MATCH l WHEN { kind: 'other', label, ... } THEN label ELSE NULL END AS o",
         ),
         (
             "DECLARE u STRING DEFAULT 'week(2)';",

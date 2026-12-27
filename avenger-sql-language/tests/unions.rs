@@ -372,3 +372,17 @@ fn match_pattern_completions_and_binding_hover() {
         "unexpected hover for ev: {h_ev:?}"
     );
 }
+
+#[test]
+fn lump_column_completions_and_narrowing() {
+    let base = "FROM UNNEST([STRUCT('a' AS cat), STRUCT('b' AS cat)]) |> EXTEND lump(cat, n => 1) OVER () AS l";
+    let c = complete(&format!("{base} |> SELECT l.$0"));
+    let mut fields = labels(&c, CompletionKind::Field);
+    fields.sort();
+    assert_eq!(fields, vec!["kind", "weight"]);
+
+    let narrowed = complete(&format!("{base} |> WHERE l.kind = 'kept' |> SELECT l.$0"));
+    let mut narrowed_fields = labels(&narrowed, CompletionKind::Field);
+    narrowed_fields.sort();
+    assert_eq!(narrowed_fields, vec!["kind", "value", "weight"]);
+}

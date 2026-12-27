@@ -1728,7 +1728,7 @@ fn coerce(expr: Expr, ty: Option<Ty>, context: &PlanContext) -> Result<Expr, Cal
         return Ok(form::null_geometry());
     }
     if let Some(from_ty) = observed_field(&expr, &current_field) {
-        if let Some(upcast) = union::upcast_expr(expr.clone(), &from_ty, &ty) {
+        if let Some(upcast) = union::upcast_expr(expr.clone(), &from_ty, &ty, Some(&current_field)) {
             return Ok(upcast);
         }
     }

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use arrow::{
-    array::{ArrayRef, Float64Array, Int64Array, RecordBatch, StringArray, StructArray},
+    array::{Float64Array, Int64Array, RecordBatch, StringArray},
     datatypes::{DataType, Field, Fields},
 };
 use avenger_chart::{lump, prelude::*, proto::scale, ChartError};
@@ -12,34 +12,25 @@ use avenger_chart::{lump, prelude::*, proto::scale, ChartError};
 /// Ports by tons, lumped to the top 2: Rotterdam and Hamburg are kept, and Antwerp and Le Havre
 /// are the Other group.
 fn ports() -> RecordBatch {
-    let fields = Fields::from(vec![
-        Field::new("value", DataType::Utf8, true),
-        Field::new("other", DataType::Utf8, true),
-        Field::new("weight", DataType::Float64, true),
-        Field::new("category_count", DataType::Int64, false),
-    ]);
-    let lumps = StructArray::new(
-        fields,
-        vec![
-            Arc::new(StringArray::from(vec![
-                Some("Rotterdam"),
-                Some("Hamburg"),
-                None,
-                None,
-            ])) as ArrayRef,
-            Arc::new(StringArray::from(vec![
-                None,
-                None,
-                Some("Other"),
-                Some("Other"),
-            ])),
-            Arc::new(Float64Array::from(vec![40.0, 30.0, 25.0, 25.0])),
-            Arc::new(Int64Array::from(vec![1, 1, 2, 2])),
-        ],
+    let lumps = lump::pack(
+        Arc::new(StringArray::from(vec![
+            Some("Rotterdam"),
+            Some("Hamburg"),
+            None,
+            None,
+        ])),
+        Arc::new(StringArray::from(vec![
+            None,
+            None,
+            Some("Other"),
+            Some("Other"),
+        ])),
+        Arc::new(Float64Array::from(vec![40.0, 30.0, 25.0, 25.0])),
+        Arc::new(Int64Array::from(vec![1, 1, 2, 2])),
         None,
     );
     RecordBatch::try_from_iter([
-        ("port", Arc::new(lumps) as ArrayRef),
+        ("port", lumps),
         (
             "tons",
             Arc::new(Float64Array::from(vec![40.0, 30.0, 15.0, 10.0])),
@@ -79,10 +70,38 @@ fn invalid(built: Result<Chart, ChartError>, path: &str, reason: &str) {
 }
 
 #[test]
-fn a_lump_is_a_struct_of_four_fields() {
+fn a_lump_is_a_tagged_union() {
     let port = ports().column(0).clone();
     assert!(lump::is_lump(port.data_type()));
     assert_eq!(lump::values_type(port.data_type()), DataType::Utf8);
+    let DataType::Struct(outer) = port.data_type() else {
+        panic!("expected struct");
+    };
+    assert!(!outer[0].is_nullable(), "__tag must be non-nullable");
+    assert_eq!(
+        outer[0].metadata().get("ARROW:extension:name").map(String::as_str),
+        Some("avenger.union")
+    );
+    let DataType::Struct(kept_fields) = outer[1].data_type() else {
+        panic!("expected kept struct");
+    };
+    let DataType::Struct(other_fields) = outer[2].data_type() else {
+        panic!("expected other struct");
+    };
+    assert_eq!(
+        kept_fields[0]
+            .metadata()
+            .get("ARROW:extension:metadata")
+            .map(String::as_str),
+        Some("\"kept\"")
+    );
+    assert_eq!(
+        other_fields[0]
+            .metadata()
+            .get("ARROW:extension:metadata")
+            .map(String::as_str),
+        Some("\"other\"")
+    );
     let others = lump::others(&port).unwrap();
     assert_eq!(
         others.iter().collect::<Vec<_>>(),
@@ -96,6 +115,30 @@ fn a_lump_is_a_struct_of_four_fields() {
         Field::new("end", DataType::Float64, true),
     ]));
     assert!(!lump::is_lump(&span));
+    // A tagged-union struct with the same field names but wrong literal tags is not a lump.
+    let wrong_tag = DataType::Struct(Fields::from(vec![
+        Field::new("__tag", DataType::Int8, false),
+        Field::new(
+            "_0",
+            DataType::Struct(Fields::from(vec![
+                Field::new("kind", DataType::Utf8View, true),
+                Field::new("value", DataType::Utf8, true),
+                Field::new("weight", DataType::Float64, true),
+            ])),
+            true,
+        ),
+        Field::new(
+            "_1",
+            DataType::Struct(Fields::from(vec![
+                Field::new("kind", DataType::Utf8View, true),
+                Field::new("label", DataType::Utf8View, true),
+                Field::new("weight", DataType::Float64, true),
+                Field::new("category_count", DataType::Int64, true),
+            ])),
+            true,
+        ),
+    ]));
+    assert!(!lump::is_lump(&wrong_tag));
 }
 
 #[test]

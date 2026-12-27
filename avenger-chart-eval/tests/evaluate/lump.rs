@@ -4,10 +4,8 @@
 use std::sync::Arc;
 
 use arrow::{
-    array::{
-        Array, ArrayRef, AsArray, Float64Array, Int64Array, RecordBatch, StringArray, StructArray,
-    },
-    datatypes::{DataType, Field, Fields, Int64Type},
+    array::{Array, ArrayRef, AsArray, Float64Array, Int64Array, RecordBatch, StringArray},
+    datatypes::Int64Type,
 };
 use avenger_chart::prelude::*;
 
@@ -16,26 +14,17 @@ use crate::support::*;
 /// A column of lumps of `values`, each kept, or the Other group where `kept` is false, with its
 /// weight and its number of categories.
 fn lumps(values: &[Option<i64>], kept: &[bool], weights: &[f64], counts: &[i64]) -> ArrayRef {
-    let fields = Fields::from(vec![
-        Field::new("value", DataType::Int64, true),
-        Field::new("other", DataType::Utf8, true),
-        Field::new("weight", DataType::Float64, true),
-        Field::new("category_count", DataType::Int64, false),
-    ]);
     let value: Int64Array = (values.iter().zip(kept))
         .map(|(value, kept)| if *kept { *value } else { None })
         .collect();
     let other: StringArray = kept.iter().map(|kept| (!kept).then_some("Other")).collect();
-    Arc::new(StructArray::new(
-        fields,
-        vec![
-            Arc::new(value) as ArrayRef,
-            Arc::new(other),
-            Arc::new(Float64Array::from(weights.to_vec())),
-            Arc::new(Int64Array::from(counts.to_vec())),
-        ],
+    avenger_chart::lump::pack(
+        Arc::new(value),
+        Arc::new(other),
+        Arc::new(Float64Array::from(weights.to_vec())),
+        Arc::new(Int64Array::from(counts.to_vec())),
         None,
-    ))
+    )
 }
 
 /// The cars with their cylinders lumped to the 3 most common counts, 4, 8, and 6, and the Other
@@ -548,23 +537,26 @@ fn a_polar_axis_of_lumps_labels_the_other_group() {
 /// a kept NULL category, as `'nulls', 'keep'` writes it, or with `drop`, a NULL lump, as
 /// `'nulls', 'drop'` writes it.
 fn counted_cars_with_nulls(drop: bool) -> RecordBatch {
-    let lumped = lumps(
-        &[Some(4), Some(8), Some(6), None, None],
-        &[true, true, true, false, true],
-        &[207.0, 108.0, 84.0, 7.0, 5.0],
-        &[1, 1, 1, 2, 1],
+    let valid = drop.then(|| vec![true, true, true, true, false]);
+    let lumped = avenger_chart::lump::pack(
+        Arc::new(Int64Array::from(vec![
+            Some(4),
+            Some(8),
+            Some(6),
+            None,
+            None,
+        ])),
+        Arc::new(StringArray::from(vec![
+            None,
+            None,
+            None,
+            Some("Other"),
+            None,
+        ])),
+        Arc::new(Float64Array::from(vec![207.0, 108.0, 84.0, 7.0, 5.0])),
+        Arc::new(Int64Array::from(vec![1, 1, 1, 2, 1])),
+        valid,
     );
-    let lumped = match drop {
-        true => {
-            let parts = lumped.as_struct();
-            Arc::new(StructArray::new(
-                parts.fields().clone(),
-                parts.columns().to_vec(),
-                Some(vec![true, true, true, true, false].into()),
-            )) as ArrayRef
-        }
-        false => lumped,
-    };
     RecordBatch::try_from_iter([
         ("lumped", lumped),
         (
@@ -659,4 +651,24 @@ fn a_summary_of_lumps_gives_the_categories_and_the_weights_of_its_lumps() {
     let evaluated = evaluate(&chart, [360.0, 240.0]);
     assert!(evaluated.warnings.is_empty(), "{:#?}", evaluated.warnings);
     assert_eq!(axis_labels(&evaluated)[..4], ["4", "8", "6", "Other"]);
+}
+
+#[test]
+fn lump_label_values_handles_null_other_label_and_count() {
+    let col = avenger_chart::lump::pack(
+        Arc::new(Int64Array::from(vec![None, None])),
+        Arc::new(StringArray::from(vec![Some("Other"), Some("Other")])),
+        Arc::new(Float64Array::from(vec![10.0, 20.0])),
+        Arc::new(Int64Array::from(vec![None, Some(3)])),
+        None,
+    );
+    let engine = engine();
+    let row0 = avenger_chart_eval::lump_label_values(&col, 0, "d", &engine)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row0.get("count"), Some(&avenger_typst_label::LabelValue::None));
+    let row1 = avenger_chart_eval::lump_label_values(&col, 1, "d", &engine)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row1.get("count"), Some(&avenger_typst_label::LabelValue::Int(3)));
 }

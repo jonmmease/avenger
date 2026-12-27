@@ -602,7 +602,7 @@ fn subset_expr_and_pred(
     let sub_tys: Vec<Ty> = variant_idxs.iter().map(|&i| orig_vs[i].clone()).collect();
     let target_ty = Ty::union(sub_tys).unwrap_or_else(|_| orig_ty.clone());
     let target_field = target_ty.field("");
-    let remapped = union::cast_expr(scrutinee.clone(), orig_ty, &target_ty, true)
+    let remapped = union::cast_expr(scrutinee.clone(), orig_ty, &target_ty, true, None)
         .unwrap_or_else(|| cast_to_field(scrutinee.clone(), &target_field));
     (pred, remapped, target_ty)
 }
@@ -627,7 +627,10 @@ impl Pass<'_> {
             let narrow_path = narrow::extract_path(ast_e);
             let planned = self.expr(ast_e, scope)?;
             let ty = self.observed_ty(&planned, scope)?;
-            let field = ty.field("");
+            let field = self
+                .field_of(&planned, scope)
+                .map(|f| f.with_name(""))
+                .unwrap_or_else(|| ty.field(""));
             let expr = if union::is_simple(&planned) {
                 planned
             } else {
@@ -1450,7 +1453,7 @@ impl Pass<'_> {
                 let mut values: Vec<Expr> = per_alt
                     .into_iter()
                     .map(|(e, from_ty)| {
-                        union::upcast_expr(e.clone(), &from_ty, &common_ty).unwrap_or_else(|| {
+                        union::upcast_expr(e.clone(), &from_ty, &common_ty, None).unwrap_or_else(|| {
                             if crate::types::has_extension(&target_field) {
                                 cast_to_field(e, &target_field)
                             } else {
@@ -1958,7 +1961,7 @@ impl Pass<'_> {
                 let values: Vec<Expr> = per_v
                     .into_iter()
                     .map(|(e, from_ty)| {
-                        union::upcast_expr(e.clone(), &from_ty, &common_ty).unwrap_or_else(|| {
+                        union::upcast_expr(e.clone(), &from_ty, &common_ty, None).unwrap_or_else(|| {
                             if crate::types::has_extension(&target_field) {
                                 cast_to_field(e, &target_field)
                             } else {

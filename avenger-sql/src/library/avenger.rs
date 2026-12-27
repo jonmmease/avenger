@@ -1346,14 +1346,15 @@ fn lump() -> Function {
     .in_marks(DefaultWindow::Whole, true)
     .description(
         "`lump` decides each category of each partition of its `OVER` clause, which takes no \
-         `ORDER BY` or frame, and returns the lump of each row's category: \
-         `STRUCT<value, other, weight, category_count>`. For a kept category, `value` is the \
-         category, `other` is `NULL`, `weight` is its weight, and `category_count` is 1. For the \
-         Other group, `value` is `NULL`, `other` is the label, `weight` is the weight of all \
-         the rows of the lumped categories, and `category_count` is their number, for a label \
-         such as \"Other (12)\". A call takes exactly one of `n` and `keep`. The plan groups the \
-         rows by the partition and the category and joins the decisions back to the rows, so \
-         it reads its input more than once.",
+         `ORDER BY` or frame, and returns a closed tagged union for each row's category: \
+         `STRUCT<kind 'kept', value T, weight FLOAT64> | STRUCT<kind 'other', label STRING, \
+         weight FLOAT64, category_count INT64>`. For a kept category, `kind` is `'kept'`, \
+         `value` is the category (possibly `NULL` for a kept `NULL` category), and `weight` is \
+         its weight. For the Other group, `kind` is `'other'`, `label` is the label, `weight` \
+         is the weight of all the rows of the lumped categories, and `category_count` is their \
+         number, for a label such as \"Other (12)\". A call takes exactly one of `n` and \
+         `keep`. The plan groups the rows by the partition and the category and joins the \
+         decisions back to the rows, so it reads its input more than once.",
     )
     .param("category", "The category of each row.")
     .param(
@@ -1387,22 +1388,22 @@ fn lump() -> Function {
     )
     .form(
         "(category: ANY[, weight => MEASURE<ANY>][, n => CONST INT64][, keep => BOOL][, other => \
-         CONST STRING][, null_category => CONST 'keep' | 'other' | 'drop']) -> STRUCT<value ANY, \
-         other STRING, weight FLOAT64, category_count INT64>",
+         CONST STRING][, null_category => CONST 'keep' | 'other' | 'drop']) -> STRUCT<kind 'kept', \
+         value ANY, weight FLOAT64> | STRUCT<kind 'other', label STRING, weight FLOAT64, \
+         category_count INT64>",
         planned_by_the_pass,
     )
     .example(
         "FROM UNNEST(['a', 'a', 'a', 'b', 'b', 'c']) AS port |> EXTEND lump(port, n => 1) OVER \
-         () AS l |> SELECT DISTINCT port, l.value AS value, l.other AS other, l.category_count \
-         AS categories",
-        "port | value | other | categories\n'a' | 'a' | NULL | 1\n'b' | NULL | 'Other' | \
-         2\n'c' | NULL | 'Other' | 2",
+         () AS l |> SELECT DISTINCT port, MATCH l WHEN { kind: 'kept', value, ... } THEN value \
+         WHEN { kind: 'other', label, ... } THEN label END AS label",
+        "port | label\n'a' | 'a'\n'b' | 'Other'\n'c' | 'Other'",
     )
     .example(
         "FROM UNNEST([STRUCT('a' AS port, 5.0 AS tons), STRUCT('b', 1.0), STRUCT('c', 4.0)]) \
          |> EXTEND lump(port, weight => SUM(tons), keep => SUM(tons) >= 0.25 * SUM(SUM(tons)) \
-         OVER ()) OVER () AS l |> SELECT port, l.value AS value, l.weight AS weight",
-        "port | value | weight\n'a' | 'a' | 5.0\n'b' | NULL | 1.0\n'c' | 'c' | 4.0",
+         OVER ()) OVER () AS l |> SELECT port, l.weight AS weight",
+        "port | weight\n'a' | 5.0\n'b' | 1.0\n'c' | 4.0",
     )
 }
 

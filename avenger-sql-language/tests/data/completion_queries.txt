@@ -23,13 +23,17 @@ FROM penguins
 transforms
 FROM penguins
 |> EXTEND lump(island, n => 1) OVER (PARTITION BY species) AS l
-|> AGGREGATE COUNT(*) AS c, MAX(l.category_count) AS k GROUP BY species, l.value AS kept, l.other AS other
+|> MATCH l
+    WHEN { kind: 'kept', value, ... } THEN (|> SELECT species, value AS kept, CAST(NULL AS STRING) AS other, CAST(NULL AS INT64) AS category_count)
+    WHEN { kind: 'other', label, category_count, ... } THEN (|> SELECT species, CAST(NULL AS STRING) AS kept, label AS other, category_count)
+END
+|> AGGREGATE COUNT(*) AS c, MAX(category_count) AS k GROUP BY species, kept, other
 transforms
-FROM penguins |> WHERE lump(island, n => 1) OVER ().value IS NOT NULL |> AGGREGATE COUNT(*) AS n
+FROM penguins |> WHERE lump(island, n => 1) OVER ().kind = 'kept' |> AGGREGATE COUNT(*) AS n
 transforms
 FROM penguins
 |> EXTEND lump(island, n => 1) OVER () AS a, lump(island, n => 2) OVER () AS b, COUNT(*) OVER () AS total
-|> AGGREGATE COUNT(*) AS c GROUP BY a.value AS a, b.value AS b, total
+|> AGGREGATE COUNT(*) AS c GROUP BY a.kind AS a, b.kind AS b, total
 transforms
 FROM penguins
 |> EXTEND lump(sex, n => 1, null_category => 'drop') OVER () AS l

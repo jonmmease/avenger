@@ -6,7 +6,7 @@ use std::sync::Arc;
 use arrow::{
     array::{Array, ArrayRef, AsArray, Float64Array, UInt32Array},
     compute::{concat, take},
-    datatypes::{DataType, Float64Type, Int64Type},
+    datatypes::DataType,
 };
 use avenger_chart::lump;
 use avenger_format::PrecisionSharing;
@@ -95,9 +95,8 @@ impl Lumps {
         let mut count_of: Vec<Option<Agreed<i64>>> = vec![None; keys.len()];
         let mut others: Vec<ArrayRef> = Vec::new();
         for (column, column_keys) in &columns {
-            let lumps = column.as_struct();
-            let weight = lumps.column(2).as_primitive::<Float64Type>();
-            let count = lumps.column(3).as_primitive::<Int64Type>();
+            let weight = lump::weights(column).expect("a lump");
+            let count = lump::counts(column).expect("a lump");
             let other = lump::others(column).expect("a lump");
             for (row, key) in index.positions(column_keys)?.into_iter().enumerate() {
                 let Some(key) = key else {
@@ -108,7 +107,9 @@ impl Lumps {
                     weights[key] = Some(weights[key].map_or(value, |known| known.max(value)));
                     agree(&mut weight_of[key], value);
                 }
-                agree(&mut count_of[key], count.value(row));
+                if count.is_valid(row) {
+                    agree(&mut count_of[key], count.value(row));
+                }
             }
             let other_rows: UInt32Array = (0..column_keys.len())
                 .filter(|&row| other.value(row))
@@ -307,32 +308,33 @@ pub fn lump_label_values(
     if !lump::is_lump(column.data_type()) {
         return Ok(None);
     }
-    let lumps = column.as_struct();
     let none = LabelValue::None;
-    if lumps.is_null(row) {
+    let Some(info) = lump::row_info(column, row) else {
         return Ok(Some(bound(none.clone(), false, false, none.clone(), none)));
-    }
-    let other = lumps.column(1).as_string::<i32>();
-    let weight = lumps.column(2).as_primitive::<Float64Type>();
-    let count = lumps.column(3).as_primitive::<Int64Type>();
-    let is_other = other.is_valid(row);
-    let is_null = !is_other && lumps.column(0).is_null(row);
-    let value = match (is_other, is_null) {
-        (true, _) => LabelValue::Str(other.value(row).to_string()),
+    };
+    let lumps = column.as_struct();
+    let value = match (info.is_other, info.is_null) {
+        (true, _) => info
+            .other_label
+            .map(|s| LabelValue::Str(s.to_string()))
+            .unwrap_or(LabelValue::None),
         (_, true) => null_text(),
         _ => (engine.format_array(
-            &lumps.column(0).slice(row, 1),
+            &lumps.column(1).as_struct().column(1).slice(row, 1),
             pattern,
             PrecisionSharing::PerValue,
         )?)
         .remove(0),
     };
-    let weight = match weight.is_valid(row) {
-        true => weight_text(weight.value(row), engine)?,
-        false => LabelValue::None,
+    let weight = match info.weight {
+        Some(w) => weight_text(w, engine)?,
+        None => LabelValue::None,
     };
-    let count = LabelValue::Int(count.value(row));
-    Ok(Some(bound(value, is_other, is_null, count, weight)))
+    let count = match info.count {
+        Some(c) => LabelValue::Int(c),
+        None => LabelValue::None,
+    };
+    Ok(Some(bound(value, info.is_other, info.is_null, count, weight)))
 }
 
 /// The lumps that `summary`, a producer's summary of a scale, holds as its categories, with their

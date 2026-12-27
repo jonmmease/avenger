@@ -287,7 +287,8 @@ async fn rows(ctx: &SessionContext, sql: &str, columns: &str) -> Result<Vec<Vec<
     common::rows(ctx, &format!("SELECT {columns} FROM ({sql})")).await
 }
 
-const COLUMNS: &str = "region, port, tons, l['value'] AS value, l['other'] AS other, round(l['weight'], 9) AS weight, l['category_count'] AS category_count";
+const COLUMNS: &str = "region, port, tons, CASE WHEN l IS NOT NULL AND l['__tag'] = 0 THEN l['_0']['value'] END AS value, CASE WHEN l IS NOT NULL AND l['__tag'] = 1 THEN CAST(l['_1']['label'] AS VARCHAR) END AS other, round(CASE WHEN l IS NOT NULL AND l['__tag'] = 0 THEN l['_0']['weight'] WHEN l IS NOT NULL AND l['__tag'] = 1 THEN l['_1']['weight'] END, 9) AS weight, CASE WHEN l IS NOT NULL AND l['__tag'] = 0 THEN 1 WHEN l IS NOT NULL AND l['__tag'] = 1 THEN l['_1']['category_count'] END AS category_count";
+const HAND_COLUMNS: &str = "region, port, tons, l['value'] AS value, l['other'] AS other, round(l['weight'], 9) AS weight, l['category_count'] AS category_count";
 
 #[tokio::test]
 async fn hand_sql() -> Result<()> {
@@ -297,7 +298,7 @@ async fn hand_sql() -> Result<()> {
             for nulls in NULLS {
                 let lump = lumped(&ctx, call(&ctx, case, keys, nulls).await?).await?;
                 let ours = rows(&ctx, &lump, COLUMNS).await?;
-                let hand = rows(&ctx, &hand_query(case, keys, nulls), COLUMNS).await?;
+                let hand = rows(&ctx, &hand_query(case, keys, nulls), HAND_COLUMNS).await?;
                 assert_eq!(ours, hand, "{} by '{keys}' {nulls:?}", case.0);
             }
         }
@@ -310,17 +311,19 @@ async fn hand_sql() -> Result<()> {
 async fn aggregates() -> Result<()> {
     let ctx = context().await?;
     let aggs = "count(*) AS n, count(tons) AS nt, sum(tons) AS s, min(tons) AS lo, max(tons) AS hi, avg(tons) AS mean, var_samp(tons) AS vs, stddev_pop(tons) AS sp";
-    let cols = "CAST(l['value'] AS VARCHAR) AS v, l['other'] AS o, round(l['weight'], 9) AS w, l['category_count'] AS c, n, nt, round(s, 9) AS s, lo, hi, round(mean, 9) AS mean, round(vs, 9) AS vs, round(sp, 9) AS sp";
+    let cols = "CAST(CASE WHEN l IS NOT NULL AND l['__tag'] = 0 THEN l['_0']['value'] END AS VARCHAR) AS v, CASE WHEN l IS NOT NULL AND l['__tag'] = 1 THEN CAST(l['_1']['label'] AS VARCHAR) END AS o, round(CASE WHEN l IS NOT NULL AND l['__tag'] = 0 THEN l['_0']['weight'] WHEN l IS NOT NULL AND l['__tag'] = 1 THEN l['_1']['weight'] END, 9) AS w, CASE WHEN l IS NOT NULL AND l['__tag'] = 0 THEN 1 WHEN l IS NOT NULL AND l['__tag'] = 1 THEN l['_1']['category_count'] END AS c, n, nt, round(s, 9) AS s, lo, hi, round(mean, 9) AS mean, round(vs, 9) AS vs, round(sp, 9) AS sp";
+    let hand_cols = "CAST(l['value'] AS VARCHAR) AS v, l['other'] AS o, round(l['weight'], 9) AS w, l['category_count'] AS c, n, nt, round(s, 9) AS s, lo, hi, round(mean, 9) AS mean, round(vs, 9) AS vs, round(sp, 9) AS sp";
     for case in &CASES {
         for (keys, extra) in KEYS.into_iter().flat_map(|k| [(k, ""), (k, ", region")]) {
             let grouped = |q| format!("SELECT l{extra}, {aggs} FROM ({q}) GROUP BY l{extra}");
             let cols = format!("{cols}{extra}");
+            let hand_cols = format!("{hand_cols}{extra}");
             for nulls in NULLS {
                 let lump = grouped(lumped(&ctx, call(&ctx, case, keys, nulls).await?).await?);
                 let hand = grouped(hand_query(case, keys, nulls));
                 assert_eq!(
                     rows(&ctx, &lump, &cols).await?,
-                    rows(&ctx, &hand, &cols).await?,
+                    rows(&ctx, &hand, &hand_cols).await?,
                     "{} by '{keys}'{extra} {nulls:?}",
                     case.0
                 );
@@ -384,8 +387,9 @@ async fn an_aggregate_grouped_by_a_lump_merges_its_categories() -> Result<()> {
 /// In region S, of a, b, c, d, and e, they are b and c. The NULL region has 2 ports.
 #[tokio::test]
 async fn category_count() -> Result<()> {
-    let cols = "region, port IS NULL AS null_port, l IS NULL AS dropped, l['other'] AS other, \
-                l['category_count'] AS category_count";
+    let cols = "region, port IS NULL AS null_port, l IS NULL AS dropped, \
+                CASE WHEN l IS NOT NULL AND l['__tag'] = 1 THEN CAST(l['_1']['label'] AS VARCHAR) END AS other, \
+                CASE WHEN l IS NOT NULL AND l['__tag'] = 0 THEN 1 WHEN l IS NOT NULL AND l['__tag'] = 1 THEN l['_1']['category_count'] END AS category_count";
     let cases = [
         (
             Nulls::Keep,
@@ -496,9 +500,19 @@ async fn mixed() -> Result<()> {
     let got = rows(
         &ctx,
         "SELECT * FROM two",
-        "port, l['other'] AS lo, m['other'] AS mo",
+        "port, CASE WHEN l['__tag'] = 1 THEN CAST(l['_1']['label'] AS VARCHAR) END AS lo, CASE WHEN m['__tag'] = 1 THEN CAST(m['_1']['label'] AS VARCHAR) END AS mo",
     )
     .await?;
     assert_eq!(got.len(), 19);
+    let schema = ctx.table("lumped").await?;
+    let l_field = schema.schema().field_with_unqualified_name("l").unwrap();
+    assert_eq!(
+        l_field.metadata().get("ARROW:extension:name").map(String::as_str),
+        Some("avenger.union")
+    );
+    let datafusion::arrow::datatypes::DataType::Struct(outer) = l_field.data_type() else {
+        panic!("expected struct");
+    };
+    assert!(!outer[0].is_nullable(), "__tag must be non-nullable");
     Ok(())
 }

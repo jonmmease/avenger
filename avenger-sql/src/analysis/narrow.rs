@@ -468,8 +468,14 @@ pub(super) fn apply_narrowing(
     if narrowing.variants.len() == 1 {
         return union::unpack(base_expr, narrowing.variants[0]);
     }
-    union::cast_expr(base_expr.clone(), &narrowing.origin_ty, &narrowing.narrowed_ty, true)
-        .unwrap_or(base_expr)
+    union::cast_expr(
+        base_expr.clone(),
+        &narrowing.origin_ty,
+        &narrowing.narrowed_ty,
+        true,
+        None,
+    )
+    .unwrap_or(base_expr)
 }
 
 fn extract_path_and_string_literal_ast<'a>(

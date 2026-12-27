@@ -27,9 +27,9 @@ fn lumped() -> Tables {
 
 /// The row of the Other group among the counts of the genres.
 fn other_row(genres: &RecordBatch) -> usize {
-    let lumped = genres.column_by_name("lumped").unwrap().as_struct();
+    let others = avenger_chart::lump::others(genres.column_by_name("lumped").unwrap()).unwrap();
     (0..genres.num_rows())
-        .find(|&row| lumped.column(1).is_valid(row))
+        .find(|&row| others.value(row))
         .expect("an Other group")
 }
 
@@ -46,9 +46,9 @@ fn the_lump_keeps_the_five_genres_with_the_most_movies() {
     assert_eq!(tables.genres.num_rows(), KEPT + 2);
     let nulls = avenger_chart::lump::nulls(lumped).unwrap();
     assert_eq!(nulls.true_count(), 1);
-    let lumped = lumped.as_struct();
     let other = other_row(&tables.genres);
-    assert_eq!(lumped.column(1).as_string::<i32>().value(other), "Other");
+    let labels = avenger_chart::lump::other_labels(lumped).unwrap();
+    assert_eq!(labels.value(other), "Other");
     // The Other group holds every movie outside the kept genres with a genre, and names its number
     // of genres.
     let movies = tables
@@ -58,11 +58,9 @@ fn the_lump_keeps_the_five_genres_with_the_most_movies() {
         .as_primitive::<Int64Type>();
     let total: i64 = movies.values().iter().sum();
     assert_eq!(total as usize, tables.movies.num_rows());
-    let genres = lumped.column(3).as_primitive::<Int64Type>();
+    let genres = avenger_chart::lump::counts(lumped).unwrap();
     assert!(genres.value(other) > 1, "{genres:?}");
-    let weights = lumped
-        .column(2)
-        .as_primitive::<arrow::datatypes::Float64Type>();
+    let weights = avenger_chart::lump::weights(lumped).unwrap();
     assert_eq!(weights.value(other), movies.value(other) as f64);
 }
 
@@ -184,11 +182,10 @@ async fn a_click_on_the_other_bar_grays_the_movies_of_the_kept_genres() {
     // The movies of the kept genres and of no genre are gray, and the movies of the Other group
     // keep their color.
     let after = fills(&app.scenes()[0].marks, "ratings");
-    let lumped = tables.movies.column_by_name("lumped").unwrap().as_struct();
-    let others = lumped.column(1);
+    let others = avenger_chart::lump::others(tables.movies.column_by_name("lumped").unwrap()).unwrap();
     assert_eq!(after.len(), tables.movies.num_rows());
     for (row, fill) in after.iter().enumerate() {
-        assert_eq!(light_gray(fill), others.is_null(row), "row {row}: {fill:?}");
+        assert_eq!(light_gray(fill), !others.value(row), "row {row}: {fill:?}");
     }
 }
 

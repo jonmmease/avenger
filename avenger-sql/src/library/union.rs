@@ -71,7 +71,7 @@ fn needs_union_upcast(from: &Ty, to: &Ty) -> bool {
 fn coerce_variant(expr: Expr, from_ty: &Ty, to_ty: &Ty) -> Expr {
     if same_type(from_ty, to_ty) {
         expr
-    } else if let Some(u) = upcast_expr(expr.clone(), from_ty, to_ty) {
+    } else if let Some(u) = upcast_expr(expr.clone(), from_ty, to_ty, None) {
         u
     } else if to_ty.contains_struct() || to_ty.has_general() {
         super::structure::positional_field(expr, &to_ty.field(""))
@@ -117,7 +117,12 @@ pub(crate) fn bind_once(
 /// Coerce/upcast `expr` of type `from_ty` to `to_ty` when union/enum/literal conversions apply.
 /// Returns `None` if no union/literal-specific conversion is needed (caller falls back to ordinary
 /// casting/positional conversion).
-pub(crate) fn upcast_expr(expr: Expr, from_ty: &Ty, to_ty: &Ty) -> Option<Expr> {
+pub(crate) fn upcast_expr(
+    expr: Expr,
+    from_ty: &Ty,
+    to_ty: &Ty,
+    from_field: Option<&Field>,
+) -> Option<Expr> {
     if same_type(from_ty, to_ty) {
         return None;
     }
@@ -168,7 +173,7 @@ pub(crate) fn upcast_expr(expr: Expr, from_ty: &Ty, to_ty: &Ty) -> Option<Expr> 
             let Ty::Union(from_vs) = from_ty else {
                 unreachable!()
             };
-            let from_field = from_ty.field("");
+            let from_field = from_field.cloned().unwrap_or_else(|| from_ty.field(""));
             let mapped = bind_once("$u_sub", expr, &from_field, |u| {
                 use datafusion::functions::core::expr_fn::get_field;
                 let mut whens = Vec::with_capacity(from_vs.len() + 1);
@@ -371,7 +376,13 @@ pub(crate) fn union_castable(from: &Ty, to: &Ty) -> Option<bool> {
 
 /// Lower `CAST(value AS to)` / `SAFE_CAST(value AS to)` when `from` or `to` involves
 /// `Ty::Union` or `Ty::StringLiteral`. Returns `None` to fall back to ordinary casting.
-pub(crate) fn cast_expr(value: Expr, from: &Ty, to: &Ty, safe: bool) -> Option<Expr> {
+pub(crate) fn cast_expr(
+    value: Expr,
+    from: &Ty,
+    to: &Ty,
+    safe: bool,
+    from_field: Option<&Field>,
+) -> Option<Expr> {
     use datafusion::{
         functions::core::expr_fn::get_field,
         logical_expr::{expr::InList, Case},
@@ -393,7 +404,7 @@ pub(crate) fn cast_expr(value: Expr, from: &Ty, to: &Ty, safe: bool) -> Option<E
         let Ty::Union(from_vs) = from else {
             unreachable!()
         };
-        let from_field = from.field("");
+        let from_field = from_field.cloned().unwrap_or_else(|| from.field(""));
         let err_msg = format!("Cannot cast union value to {to}");
         let remap_tagged_union = |value: Expr,
                                   tags: &[usize],
@@ -469,7 +480,7 @@ pub(crate) fn cast_expr(value: Expr, from: &Ty, to: &Ty, safe: bool) -> Option<E
                 })
                 .collect();
             if matches.len() == from_vs.len() {
-                return upcast_expr(value, from, to);
+                return upcast_expr(value, from, to, Some(&from_field));
             }
             let tags: Vec<usize> = matches.iter().map(|(old_i, _)| *old_i).collect();
             return Some(remap_tagged_union(value, &tags, &|u, pos| {
@@ -571,7 +582,7 @@ pub(crate) fn cast_expr(value: Expr, from: &Ty, to: &Ty, safe: bool) -> Option<E
                 false
             };
             if all_covered {
-                return upcast_expr(value, from, to);
+                return upcast_expr(value, from, to, from_field);
             }
             let raw_field = Field::new("", DataType::Utf8View, true);
             let raw_val = datafusion::logical_expr::cast(value, DataType::Utf8View);
@@ -613,7 +624,7 @@ pub(crate) fn cast_expr(value: Expr, from: &Ty, to: &Ty, safe: bool) -> Option<E
             });
             return Some(cast_to_field(res, &to_field));
         }
-        return upcast_expr(value, from, to);
+        return upcast_expr(value, from, to, from_field);
     }
 
     None
@@ -627,6 +638,7 @@ pub(crate) fn type_test_expr(
     target_ty: &Ty,
     not: bool,
     allow_empty_overlap: bool,
+    from_field: Option<&Field>,
 ) -> std::result::Result<Expr, String> {
     use datafusion::{
         functions::core::expr_fn::{coalesce, get_field},
@@ -686,7 +698,7 @@ pub(crate) fn type_test_expr(
         if matches.len() == from_vs.len() {
             return Ok(finish(lhs.is_not_null()));
         }
-        let from_field = from_ty.field("");
+        let from_field = from_field.cloned().unwrap_or_else(|| from_ty.field(""));
         let cond = bind_once("$u_is", lhs, &from_field, |u| {
             let tags = matches.iter().map(|&i| lit(i as i8)).collect();
             let tag_match = match_any(get_field(u.clone(), "__tag"), tags);
@@ -773,6 +785,7 @@ pub(crate) fn shared_field_ty(types: &[Ty]) -> Option<Ty> {
 /// narrowed subset `active_indices` of its variants).
 pub(crate) fn shared_field_expr(
     base: Expr,
+    base_field: Option<&Field>,
     union_ty: &Ty,
     active_indices: Option<&[usize]>,
     name: &str,
@@ -821,7 +834,9 @@ pub(crate) fn shared_field_expr(
     let res_ty = shared_field_ty(&field_tys).ok_or_else(|| {
         format!("Shared field {name} has incompatible types across variants of {union_ty}")
     })?;
-    let union_field = union_ty.field("");
+    let union_field = base_field
+        .cloned()
+        .unwrap_or_else(|| union_ty.field(""));
     let res_field = res_ty.field(&display_name);
     let null_out = null_of_field(&res_field);
     let expr = bind_once("$u_fld", base, &union_field, |u| {

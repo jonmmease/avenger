@@ -526,7 +526,9 @@ impl Pass<'_> {
         }
         // Union / enum / literal upcasting (including ARRAY<Member> -> ARRAY<Union>).
         if let Some(from_ty) = library::observed_field(&expr, &current_field) {
-            if let Some(upcast) = library::union::upcast_expr(expr.clone(), &from_ty, ty) {
+            if let Some(upcast) =
+                library::union::upcast_expr(expr.clone(), &from_ty, ty, Some(&current_field))
+            {
                 return Some(upcast);
             }
         }
@@ -848,6 +850,7 @@ impl Pass<'_> {
                                 let text = name.text()?;
                                 return self.union_shared_field(
                                     base,
+                                    None,
                                     &narrowing.origin_ty,
                                     Some(&narrowing.variants),
                                     &text,
@@ -2106,6 +2109,7 @@ impl Pass<'_> {
                     {
                         let expr = self.union_shared_field(
                             base_expr,
+                            None,
                             &narrowing.origin_ty,
                             Some(&narrowing.variants),
                             &rest_names[0],
@@ -2159,8 +2163,10 @@ impl Pass<'_> {
                     && narrowing.origin_ty.is_tagged_union()
                     && !rest.is_empty()
                 {
+                    let base_field = self.field_of(&base_expr, scope);
                     let (mut expr, _, _) = library::union::shared_field_expr(
                         base_expr,
+                        base_field.as_ref(),
                         &narrowing.origin_ty,
                         Some(&narrowing.variants),
                         &rest[0],
@@ -2866,12 +2872,14 @@ impl Pass<'_> {
         );
         let allow_empty_overlap = !self.type_args.is_empty()
             && (target_uses_type_param || (lhs_is_path && self.type_args.has_bound_ty(&from_ty)));
+        let from_field = self.field_of(&lhs, scope);
         match library::union::type_test_expr(
             lhs,
             &from_ty,
             &target,
             test.not_kw().is_some(),
             allow_empty_overlap,
+            from_field.as_ref(),
         ) {
             Ok(expr) => Some(expr),
             Err(message) => {
@@ -3013,12 +3021,19 @@ impl Pass<'_> {
     pub(super) fn union_shared_field(
         &mut self,
         base: Expr,
+        base_field: Option<&Field>,
         union_ty: &Ty,
         active_indices: Option<&[usize]>,
         name: &str,
         range: TextRange,
     ) -> Option<Expr> {
-        match library::union::shared_field_expr(base, union_ty, active_indices, name) {
+        match library::union::shared_field_expr(
+            base,
+            base_field,
+            union_ty,
+            active_indices,
+            name,
+        ) {
             Ok((expr, res_ty, display_name)) => {
                 self.record_field_use(range, display_name, &res_ty);
                 Some(expr)
@@ -3050,7 +3065,7 @@ impl Pass<'_> {
                 );
                 return None;
             };
-            return self.union_shared_field(base, &union_ty, None, name, range);
+            return self.union_shared_field(base, Some(&base_field), &union_ty, None, name, range);
         }
         let ty = base_field.data_type().clone();
         let DataType::Struct(fields) = &ty else {
@@ -4226,7 +4241,9 @@ impl Pass<'_> {
         }
         let safe = cast_expr.safe_cast_kw().is_some();
         if let Some(source) = &source_ty {
-            if let Some(lowered) = library::union::cast_expr(value.clone(), source, &ty, safe) {
+            if let Some(lowered) =
+                library::union::cast_expr(value.clone(), source, &ty, safe, Some(&from_field))
+            {
                 return Some(lowered);
             }
         }

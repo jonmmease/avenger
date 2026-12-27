@@ -17,12 +17,14 @@
 //! - `other`: the label of the Other group, `'Other'` by default.
 //! - `null_category`: the NULL category, which `keep` doesn't decide, [`Nulls`].
 //!
-//! The result is `struct<value, other, weight, category_count>`: for a kept category, the
-//! category, its weight, and 1; for the Other group, the label, the weight of all rows of the
-//! lumped categories, and the number of lumped categories of the partition, for a label such as
-//! "Other (12)". The weight is a `DOUBLE`. A kept NULL category has NULL in both `value` and
-//! `other`, so `other` tells it from the Other group, and the NULL category counts in the
-//! weight and the `category_count` of the Other group only with [`Nulls::Other`].
+//! The result is a closed tagged union
+//! `STRUCT<kind 'kept', value T, weight FLOAT64> | STRUCT<kind 'other', label STRING, weight FLOAT64, category_count INT64>`
+//! stored using Avenger's packed-union layout (`__tag: Int8`, `_0`, `_1` with `avenger.union` and
+//! `avenger.literal` Arrow extension metadata). A kept category has `__tag = 0`, `kind = 'kept'`,
+//! its category in `value` (possibly NULL for a kept NULL category), and its weight. The Other
+//! group has `__tag = 1`, `kind = 'other'`, its label in `label`, the weight of all rows of the
+//! lumped categories, and their number. A dropped NULL category (`Nulls::Drop`) produces a NULL
+//! union value.
 //!
 //! The plan groups the rows by the partition and the category, decides each category, and
 //! joins the decisions to the rows, so it reads the input more than once, through a shared node
@@ -132,14 +134,58 @@ pub struct LumpCall {
     pub null_category: Expr,
 }
 
-/// The fields of the struct of a lump of a category of the type `category`.
-pub fn lump_fields(category: &DataType) -> Fields {
+const UNION_EXT: &str = "avenger.union";
+const LITERAL_EXT: &str = "avenger.literal";
+
+fn literal_field(name: &str, value: &str) -> Field {
+    Field::new(name, DataType::Utf8View, true).with_metadata(
+        [
+            ("ARROW:extension:name".to_string(), LITERAL_EXT.to_string()),
+            (
+                "ARROW:extension:metadata".to_string(),
+                format!("\"{value}\""),
+            ),
+        ]
+        .into(),
+    )
+}
+
+fn kept_fields(category: &DataType) -> Fields {
     Fields::from(vec![
+        literal_field("kind", "kept"),
         Field::new("value", category.clone(), true),
-        Field::new("other", DataType::Utf8, true),
         Field::new("weight", DataType::Float64, true),
-        Field::new("category_count", DataType::Int64, false),
     ])
+}
+
+fn other_fields() -> Fields {
+    Fields::from(vec![
+        literal_field("kind", "other"),
+        Field::new("label", DataType::Utf8View, true),
+        Field::new("weight", DataType::Float64, true),
+        Field::new("category_count", DataType::Int64, true),
+    ])
+}
+
+/// The fields of the packed tagged-union struct of a lump of a category of type `category`.
+pub fn lump_fields(category: &DataType) -> Fields {
+    let tag = Field::new("__tag", DataType::Int8, false)
+        .with_metadata([("ARROW:extension:name".to_string(), UNION_EXT.to_string())].into());
+    Fields::from(vec![
+        tag,
+        Field::new("_0", DataType::Struct(kept_fields(category)), true),
+        Field::new("_1", DataType::Struct(other_fields()), true),
+    ])
+}
+
+fn lump_outer_field(name: &str, category: &DataType) -> Field {
+    Field::new(name, DataType::Struct(lump_fields(category)), true).with_metadata(
+        [
+            ("ARROW:extension:name".to_string(), UNION_EXT.to_string()),
+            ("ARROW:extension:metadata".to_string(), "{}".to_string()),
+        ]
+        .into(),
+    )
 }
 
 /// `COUNT(*)`, the default weight.
@@ -351,27 +397,38 @@ fn lit_bool(value: bool) -> Expr {
     Expr::Literal(ScalarValue::Boolean(Some(value)), None)
 }
 
-/// The lump struct of a category, the column `category`, from the columns of its decision, its
-/// weight, the Other weight and the number of lumped categories.
+/// The lump tagged-union struct of a category, the column `category`, from the columns of its
+/// decision, its weight, the Other weight and the number of lumped categories.
 fn lump_struct(category: &str, category_type: &DataType, other: Expr) -> Result<Expr> {
     let (kept, lumped) = (kept(), lumped());
-    let parts = vec![
-        // The struct is NULL where the rows have no lump.
+    let kept_field = Field::new("_0", DataType::Struct(kept_fields(category_type)), true);
+    let kept_val = crate::utils::struct_udf(&kept_field).call(vec![
+        // `_0` is NULL when not kept (including dropped NULL rows).
+        !kept.clone(),
+        Expr::Literal(ScalarValue::Utf8View(Some("kept".to_string())), None),
+        cast(col(category), category_type.clone()),
+        col(WEIGHT),
+    ]);
+    let other_field = Field::new("_1", DataType::Struct(other_fields()), true);
+    let other_val = crate::utils::struct_udf(&other_field).call(vec![
+        // `_1` is NULL when not lumped (including dropped NULL rows).
+        !lumped.clone(),
+        Expr::Literal(ScalarValue::Utf8View(Some("other".to_string())), None),
+        cast(other, DataType::Utf8View),
+        col(OTHER),
+        col(LUMPED),
+    ]);
+    let tag = when(kept, Expr::Literal(ScalarValue::Int8(Some(0)), None))
+        .when(lumped, Expr::Literal(ScalarValue::Int8(Some(1)), None))
+        .otherwise(Expr::Literal(ScalarValue::Int8(Some(0)), None))?;
+    let field = lump_outer_field("lump", category_type);
+    Ok(crate::utils::struct_udf(&field).call(vec![
+        // The union struct is NULL where the rows have no lump.
         col(KEEP).is_null(),
-        cast(
-            when(kept.clone(), col(category)).end()?,
-            category_type.clone(),
-        ),
-        when(lumped.clone(), cast(other, DataType::Utf8)).end()?,
-        when(kept.clone(), col(WEIGHT))
-            .when(lumped.clone(), col(OTHER))
-            .end()?,
-        when(kept, Expr::Literal(ScalarValue::Int64(Some(1)), None))
-            .when(lumped, col(LUMPED))
-            .end()?,
-    ];
-    let field = Field::new("lump", DataType::Struct(lump_fields(category_type)), true);
-    Ok(crate::utils::struct_udf(&field).call(parts))
+        tag,
+        kept_val,
+        other_val,
+    ]))
 }
 
 /// The plan of `input` with the column `output`, the lump of each row by `call`, after the
@@ -483,13 +540,9 @@ fn joined_by_keys(
     }
 }
 
-/// The field of the lump of a category of the type `category`.
-pub fn lump_field(category: &DataType) -> Arc<Field> {
-    Arc::new(Field::new(
-        "lump",
-        DataType::Struct(lump_fields(category)),
-        true,
-    ))
+/// The field named `name` of the lump of a category of the type `category`.
+pub fn lump_field(name: &str, category: &DataType) -> Arc<Field> {
+    Arc::new(lump_outer_field(name, category))
 }
 
 /// The lump of `call` as a window expression over the rows, whose type is the lump's struct. The
@@ -786,12 +839,19 @@ pub fn fuse(plan: &LogicalPlan) -> Result<Option<LogicalPlan>> {
     let merged = LogicalPlanBuilder::from(categories)
         .aggregate(final_groups, merges)?
         .build()?;
-    // The columns of `plan`, with its names and types.
+    // The columns of `plan`, with its names, types, and extension metadata.
     let exprs: Vec<Expr> = (merged.schema().columns().into_iter())
         .zip(plan.schema().iter())
         .map(|(column, (qualifier, field))| {
-            cast(Expr::Column(column), field.data_type().clone())
-                .alias_qualified(qualifier.cloned(), field.name())
+            let casted = if field.metadata().is_empty() {
+                cast(Expr::Column(column), field.data_type().clone())
+            } else {
+                Expr::Cast(datafusion::logical_expr::expr::Cast::new_from_field(
+                    Box::new(Expr::Column(column)),
+                    Arc::new(field.as_ref().clone().with_name("")),
+                ))
+            };
+            casted.alias_qualified(qualifier.cloned(), field.name())
         })
         .collect();
     Ok(Some(

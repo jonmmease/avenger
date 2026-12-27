@@ -8,7 +8,7 @@
 use std::any::Any;
 use std::sync::Arc;
 
-use datafusion::arrow::datatypes::{DataType, Field, FieldRef};
+use datafusion::arrow::datatypes::FieldRef;
 use datafusion::common::{Column, Result, plan_err};
 use datafusion::logical_expr::expr::WindowFunction;
 use datafusion::logical_expr::function::{PartitionEvaluatorArgs, WindowUDFFieldArgs};
@@ -92,11 +92,7 @@ impl WindowUDFImpl for Placeholder {
         match &self.transform {
             Transform::Bin { .. } => bin::result_field(args.name(), input),
             Transform::TimeUnit { .. } => timeunit::window_field(args.name(), input, None),
-            Transform::Lump(_) => Ok(Arc::new(Field::new(
-                args.name(),
-                DataType::Struct(lump::lump_fields(input.data_type())),
-                true,
-            ))),
+            Transform::Lump(_) => Ok(lump::lump_field(args.name(), input.data_type())),
         }
     }
 }
