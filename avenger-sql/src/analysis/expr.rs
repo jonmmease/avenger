@@ -4695,8 +4695,8 @@ impl Pass<'_> {
                                 ranges.push(arg_range);
                                 strings.push(None);
                             }
+                            forwarded_selects.extend(bound.all_select_calls());
                             attached.extend(bound.attached);
-                            forwarded_selects.extend(bound.select_calls);
                         }
                         None => ok = false,
                     }
@@ -5238,8 +5238,21 @@ impl Pass<'_> {
                 function.name.as_str(),
                 "popup" | "button" | "listbox" | "text_field"
             );
-            let generated = (action && super::selection::named(list.as_ref(), "id").is_none())
-                .then(|| self.next_id(fname, range));
+            let generated = if function.name == "layer" {
+                self.generated_id(list.as_ref(), &forwarded_selects, fname, range)
+            } else {
+                (action && super::selection::named(list.as_ref(), "id").is_none())
+                    .then(|| self.next_id(fname, range))
+            };
+            if function.name == "layer" {
+                self.layer_selections(
+                    list.as_ref(),
+                    &forwarded_selects,
+                    generated.as_deref(),
+                    range,
+                    arg_scope,
+                );
+            }
             self.owner_id(list.as_ref(), generated.as_deref(), owner, range);
             if matches!(function.name.as_str(), "listbox" | "text_field") {
                 self.event_mark(

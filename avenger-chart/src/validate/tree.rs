@@ -960,20 +960,31 @@ impl Checker<'_> {
 /// a field, which is one column: the `selection_field` of the layer's encoding, or its encoded
 /// column. `None` when no layer draws the channel with a field. A tool of a plot acts on each of
 /// its layers, so layers that record two columns through one channel are a failure.
+fn recorded_column(layer: LayerRef<'_>, channel: Channel) -> Option<&str> {
+    let encoding = layer.mark().and_then(|mark| mark.encoding(channel))?;
+    match (encoding.selection_field.as_str(), encoding.kind.as_ref()) {
+        ("", Some(Kind::DirectField(column) | Kind::ScaledField(column))) => Some(column.as_str()),
+        ("", _) => None,
+        (field, _) => Some(field),
+    }
+}
+
 fn recorded(
     channel: Channel,
     layers: &[(LayerRef, &RecordBatch)],
     path: &str,
 ) -> Result<Option<String>> {
+    let has_interactive = layers.len() > 1
+        && layers
+            .iter()
+            .any(|(layer, _)| layer.interactive() && recorded_column(*layer, channel).is_some());
     let mut found: Option<String> = None;
     for (layer, _) in layers {
-        let Some(encoding) = layer.mark().and_then(|mark| mark.encoding(channel)) else {
+        if has_interactive && !layer.interactive() {
             continue;
-        };
-        let column = match (encoding.selection_field.as_str(), encoding.kind.as_ref()) {
-            ("", Some(Kind::DirectField(column) | Kind::ScaledField(column))) => column,
-            ("", _) => continue,
-            (field, _) => field,
+        }
+        let Some(column) = recorded_column(*layer, channel) else {
+            continue;
         };
         match &found {
             Some(other) if other != column => {

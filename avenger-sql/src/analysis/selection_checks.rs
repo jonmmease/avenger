@@ -420,6 +420,71 @@ impl Pass<'_> {
         }
     }
 
+    /// Records the plot-level `select(...)` tools attached to a `layer(...)` call.
+    pub(super) fn layer_selections(
+        &mut self,
+        list: Option<&ast::ArgList>,
+        forwarded_selects: &[super::component::ForwardedSelect],
+        generated: Option<&str>,
+        range: TextRange,
+        scope: super::expr::Scope,
+    ) {
+        let known = (self.selection_writes.iter())
+            .any(|write| write.mark == range && write.instance == self.instance);
+        if self.defining || known {
+            return;
+        }
+        let id = (named(list, "id")
+            .and_then(|expr| string(&expr))
+            .or_else(|| generated.map(str::to_string)))
+        .map(|id| self.instance_qualified(&id));
+        let selects = self
+            .select_calls(list)
+            .into_iter()
+            .map(|call| (call, None))
+            .chain(
+                forwarded_selects
+                    .iter()
+                    .map(|fs| (fs.call.clone(), fs.selection.clone())),
+            );
+        for (select, pre_resolved) in selects {
+            let first = (select.arg_list()).and_then(|list| list.arguments().next());
+            let Some((selection, _)) = first.and_then(|arg| match arg {
+                ast::Argument::Arg(arg) => single_name(&arg.expr()?),
+                _ => None,
+            }) else {
+                continue;
+            };
+            let bound = match pre_resolved {
+                Some(sel) => sel,
+                None => match self.instance {
+                    Some(instance) => {
+                        let Some(bound) = self.instance_variable(instance, &selection) else {
+                            continue;
+                        };
+                        bound
+                    }
+                    None => selection.to_string(),
+                },
+            };
+            let selection = (self.selections.iter())
+                .find(|declared| declared.name.eq_ignore_ascii_case(&bound))
+                .map_or(bound, |declared| declared.name.clone());
+            if let Some(owner) = &id {
+                self.record_panel(&selection, owner, scope);
+            }
+            self.selection_writes.push(Write {
+                selection,
+                fields: None,
+                id: id.clone(),
+                statement: self.statement,
+                mark: range,
+                instance: self.instance,
+                writer: Writer::Tool,
+            });
+        }
+    }
+
     /// Records the id of the call at `range`, whose arguments are `list`, as the id of `owner`:
     /// the `id` that the call writes, or `generated`, once for its `(range, instance)`, as a
     /// lifted call plans its arguments again. Inside an instance, the id is qualified by the

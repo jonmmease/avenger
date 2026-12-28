@@ -228,6 +228,20 @@ fn a_selection_records_the_column_of_the_layer_of_its_tool() {
     assert_eq!(column(Some(0)).as_deref(), Some("weight"));
     // A tool of the plot takes the first layer that draws the channel.
     assert_eq!(column(None).as_deref(), Some("weight"));
+    // A non-interactive anchor layer is skipped in favor of the interactive layer.
+    let anchor = CartesianLayer::symbol(cars(), SymbolMark::builder().x("weight").y("mpg"))
+        .interactive(false);
+    let data = CartesianLayer::symbol(cars(), SymbolMark::builder().x("mpg").y("mpg"));
+    let anchored = Chart::builder(Plot::cartesian([anchor, data]).id("cars"))
+        .selections([Selection::new("brush", SelectionResolution::Union)])
+        .build()
+        .unwrap();
+    assert_eq!(
+        crate::support::evaluator(&anchored)
+            .selection_column(0, None, Channel::X)
+            .as_deref(),
+        Some("mpg")
+    );
 }
 
 /// The first `rows` cars, and the cars after them with weights twice as large.

@@ -92,14 +92,16 @@ pub(crate) struct ForwardedSelect {
 /// Bound tools for an `ARRAY<TOOL>` parameter on a `CREATE MARK` or `CREATE COMPONENT`.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct BoundTools {
-    /// Plot-level built-in tool fragments (`navigate(...)`).
+    /// Plot-level built-in tool fragments (`navigate(...)`, coordinate-based `select(...)`).
     pub plot_builtin: Vec<datafusion::logical_expr::Expr>,
-    /// Layer-level built-in tool fragments (`tooltip(...)`, `select(...)`).
+    /// Layer-level built-in tool fragments (`tooltip(...)`, instance-based `select(...)`).
     pub layer_builtin: Vec<datafusion::logical_expr::Expr>,
     /// Scalar SQL `CREATE TOOL` overlay chart expressions evaluated in caller scope.
     pub attached: Vec<(datafusion::logical_expr::Expr, TextRange)>,
-    /// Forwarded `select(...)` AST calls with caller-resolved selection names.
-    pub select_calls: Vec<ForwardedSelect>,
+    /// Forwarded coordinate-based `select(...)` calls (`interval`, default, unkeyed `lasso`).
+    pub plot_select_calls: Vec<ForwardedSelect>,
+    /// Forwarded instance-based `select(...)` calls (`point`, keyed `lasso`, channel `lasso`).
+    pub layer_select_calls: Vec<ForwardedSelect>,
 }
 
 impl BoundTools {
@@ -108,7 +110,8 @@ impl BoundTools {
             plot_builtin: self.plot_builtin.clone(),
             layer_builtin: Vec::new(),
             attached: self.attached.clone(),
-            select_calls: Vec::new(),
+            plot_select_calls: self.plot_select_calls.clone(),
+            layer_select_calls: Vec::new(),
         }
     }
 
@@ -117,8 +120,17 @@ impl BoundTools {
             plot_builtin: Vec::new(),
             layer_builtin: self.layer_builtin.clone(),
             attached: Vec::new(),
-            select_calls: self.select_calls.clone(),
+            plot_select_calls: Vec::new(),
+            layer_select_calls: self.layer_select_calls.clone(),
         }
+    }
+
+    pub(crate) fn all_select_calls(&self) -> Vec<ForwardedSelect> {
+        let mut out =
+            Vec::with_capacity(self.plot_select_calls.len() + self.layer_select_calls.len());
+        out.extend(self.plot_select_calls.iter().cloned());
+        out.extend(self.layer_select_calls.iter().cloned());
+        out
     }
 
     pub(crate) fn all_builtin(&self) -> Vec<datafusion::logical_expr::Expr> {
@@ -127,6 +139,39 @@ impl BoundTools {
         out.extend(self.layer_builtin.iter().cloned());
         out
     }
+}
+
+/// Whether a `select(...)` call operates purely on plot coordinates (`interval`, default omitted
+/// `type`, or unkeyed `lasso` without `channels`) and should therefore route to `plot_tools`.
+fn is_plot_select(call: &ast::CallExpr) -> bool {
+    let Some(ty) = super::selection::named(call.arg_list().as_ref(), "type") else {
+        return true;
+    };
+    let ast::Expr::CallExpr(ty_call) = ty else {
+        return false;
+    };
+    let Some(name) = ty_call
+        .path()
+        .and_then(|p| p.names())
+        .and_then(|names| names.last().cloned())
+    else {
+        return false;
+    };
+    if name.eq_ignore_ascii_case("interval") {
+        return true;
+    }
+    if name.eq_ignore_ascii_case("lasso") {
+        let list = ty_call.arg_list();
+        let has_channels = super::selection::named(list.as_ref(), "channels").is_some();
+        let is_keyed = super::selection::named(list.as_ref(), "keyed").is_some_and(|expr| {
+            expr.syntax()
+                .text()
+                .to_string()
+                .eq_ignore_ascii_case("true")
+        });
+        return !has_channels && !is_keyed;
+    }
+    false
 }
 
 /// A parameter of a component or tool.
@@ -5648,11 +5693,17 @@ impl super::Pass<'_> {
                                             Some(inst) => self.instance_variable(inst, &sel_name),
                                             None => Some(sel_name),
                                         });
-                                    bound.layer_builtin.push(expr);
-                                    bound.select_calls.push(ForwardedSelect {
+                                    let forwarded = ForwardedSelect {
                                         call: elem_call.clone(),
                                         selection,
-                                    });
+                                    };
+                                    if is_plot_select(&elem_call) {
+                                        bound.plot_builtin.push(expr);
+                                        bound.plot_select_calls.push(forwarded);
+                                    } else {
+                                        bound.layer_builtin.push(expr);
+                                        bound.layer_select_calls.push(forwarded);
+                                    }
                                 }
                                 _ => bound.layer_builtin.push(expr),
                             },

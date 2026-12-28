@@ -1768,3 +1768,175 @@ FROM pts |> AGGREGATE mark_datashade(
         "expected only the 2 rows with grp = 'a', got sum {sum}"
     );
 }
+
+#[tokio::test]
+async fn mark_datashade_box_selection_and_self_overlay() {
+    use avenger_chart::proto::{select, tool};
+    use avenger_selection::{Clause, Condition, Resolution, SelectionState};
+    use avenger_sql::analysis::Overrides;
+
+    let catalog = catalog_with("pts", points_batch());
+
+    // 1. Box select forwarded into mark_datashade attaches at plot level in BOTH raster and scatter
+    //    modes with a non-empty plot id and resolves selection_column to caller's `xi` / `yi`.
+    let mut plot_ids = Vec::new();
+    for threshold in [0, 100] {
+        let sql = format!(
+            "
+DECLARE brush SELECTION;
+IMPORT MODULE avenger.raster.mark_datashade;
+IMPORT MODULE avenger.tools.select;
+FROM pts |> AGGREGATE mark_datashade(
+    x => xi,
+    y => yi,
+    scatter_threshold => {threshold},
+    tools => [select(&brush, type => interval())]
+) AS chart;
+"
+        );
+        let analysis = analysis_in(&catalog, &sql);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "threshold {threshold}: {:?}",
+            analysis.diagnostics
+        );
+        let batches = analysis.run(&session()).await.unwrap();
+        let chart = first_chart(&batches[0], "chart");
+        let resolved = chart.resolve();
+        let plot = &resolved.tree.plots[0].plot;
+        assert!(!plot.id.is_empty(), "threshold {threshold}: plot needs id");
+        assert!(
+            plot.tools
+                .iter()
+                .any(|t| matches!(t.kind, Some(tool::Kind::Select(_)))),
+            "threshold {threshold}: expected plot-level Select(Interval), got {:?}",
+            plot.tools
+        );
+        plot_ids.push(plot.id.clone());
+
+        let eval = ChartEvaluator::new(chart, cascade(), engine(), Registry::default()).unwrap();
+        assert_eq!(
+            eval.selection_column(0, None, Channel::X).as_deref(),
+            Some("xi"),
+            "threshold {threshold}"
+        );
+        assert_eq!(
+            eval.selection_column(0, None, Channel::Y).as_deref(),
+            Some("yi"),
+            "threshold {threshold}"
+        );
+    }
+    assert_eq!(
+        plot_ids[0], plot_ids[1],
+        "plot id must remain stable across raster/scatter switch"
+    );
+
+    // 2. Self-overlay: layer(bg, fg_filtered, tools => [select(&brush, type => interval())])
+    //    has zero diagnostics (no self-filter warning, no anchor conflict) and evaluates cleanly
+    //    with an active 2D range clause on `brush`.
+    let overlay_sql = "
+DECLARE brush SELECTION;
+IMPORT MODULE avenger.raster.mark_datashade;
+IMPORT MODULE avenger.tools.*;
+FROM pts |> AGGREGATE layer(
+    mark_datashade(
+        x => x,
+        y => y,
+        fill => fill(COUNT(*), scale => scale(range => ['#e2e8f0', '#64748b']), legend => FALSE),
+        scatter_threshold => 0,
+        id => 'bg'
+    ),
+    mark_datashade(
+        x => x,
+        y => y,
+        fill => fill(COUNT(* WHERE selected(brush)), scale => scale(range => 'viridis')),
+        scatter_threshold => 0,
+        id => 'fg'
+    ),
+    resolve => resolve(fill => 'independent'),
+    tools => [select(&brush, type => interval())]
+) AS chart;
+";
+    let sess = session();
+    let analysis = analysis_in(&catalog, overlay_sql);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "expected 0 diagnostics, got {:?}",
+        analysis.diagnostics
+    );
+    let brush = SelectionState::new(
+        Resolution::Global,
+        vec![Clause::new("overlay").condition(Condition::Range {
+            column: "x".to_string(),
+            channel: Some("x".to_string()),
+            ends: Arc::new(Float64Array::from(vec![0.0, 5.0])),
+            exclude_start: false,
+            exclude_end: false,
+            cells: None,
+        })],
+    );
+    let mut query = analysis
+        .planned_query(&Default::default(), &sess, &Overrides::new())
+        .await
+        .unwrap();
+    query.selections.insert("brush".to_string(), brush);
+    let batches = query
+        .dataframe(&sess)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let chart = first_chart(&batches[0], "chart");
+    let resolved = chart.resolve();
+    let plot = &resolved.tree.plots[0].plot;
+    assert!(!plot.id.is_empty());
+    assert!(plot.tools.iter().any(|t| {
+        matches!(
+            &t.kind,
+            Some(tool::Kind::Select(s)) if matches!(s.r#type, Some(select::Type::Interval(_)))
+        )
+    }));
+    let fg_layer = resolved
+        .tree
+        .layers
+        .iter()
+        .rev()
+        .find(|l| l.table.column_by_name("r").is_some())
+        .expect("fg raster layer");
+    let fg_vals = fg_layer
+        .table
+        .column_by_name("r")
+        .unwrap()
+        .as_struct()
+        .column_by_name("values")
+        .unwrap()
+        .as_list::<i32>()
+        .value(0);
+    let fg_sum: i64 = fg_vals.as_primitive::<Int64Type>().iter().flatten().sum();
+    assert_eq!(fg_sum, 2, "expected only the 2 rows with x in [0, 5]");
+
+    // 3. Instance-based point() select still routes to layer_tools (not the outer raster plot).
+    let point_sql = "
+DECLARE picks SELECTION;
+IMPORT MODULE avenger.raster.mark_datashade;
+IMPORT MODULE avenger.tools.select;
+FROM pts |> AGGREGATE mark_datashade(
+    x => x,
+    y => y,
+    scatter_threshold => 0,
+    tools => [select(&picks, type => point(channels => ['x']))]
+) AS chart;
+";
+    let point_batches = run_in(&session(), &catalog, point_sql).await.unwrap();
+    let point_chart = first_chart(&point_batches[0], "chart");
+    let point_resolved = point_chart.resolve();
+    assert!(
+        point_resolved.tree.plots[0]
+            .plot
+            .tools
+            .iter()
+            .all(|t| !matches!(t.kind, Some(tool::Kind::Select(_)))),
+        "point() select must not attach at plot level in raster mode"
+    );
+}
