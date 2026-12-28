@@ -796,10 +796,7 @@ impl ChartEvaluator {
             }
             self.prepared = Some(prepared);
             self.fitted.clear();
-            for entry in self.raster_cache.drain(..).flatten() {
-                self.carry_raster_cache
-                    .insert(entry.content_key, entry.rasters);
-            }
+            park_raster_cache(&mut self.raster_cache, &mut self.carry_raster_cache);
             // The guides of a chart that prepared again are other guides under the same content
             // keys, as after new clauses of a selection that a domain reads, so the layout asks
             // every answer again.
@@ -1575,10 +1572,7 @@ impl ChartEvaluator {
         self.measured = None;
         self.sizes.clear();
         self.fitted.clear();
-        for entry in self.raster_cache.drain(..).flatten() {
-            self.carry_raster_cache
-                .insert(entry.content_key, entry.rasters);
-        }
+        park_raster_cache(&mut self.raster_cache, &mut self.carry_raster_cache);
         Ok(())
     }
 
@@ -2706,6 +2700,15 @@ fn numeric_list_values(
 ///   finite weights per pixel within each grid and returns positive totals; otherwise flattens
 ///   positive finite cell values across rows.
 #[inline(never)]
+fn park_raster_cache(
+    raster_cache: &mut Vec<Option<crate::raster::CachedRasterLayer>>,
+    carry: &mut std::collections::HashMap<u64, Vec<crate::raster::CachedRaster>>,
+) {
+    for entry in raster_cache.drain(..).flatten() {
+        carry.insert(entry.content_key, entry.rasters);
+    }
+}
+
 fn raster_member_values(
     chart: &Chart,
     spec: &avenger_chart::proto::RasterMark,

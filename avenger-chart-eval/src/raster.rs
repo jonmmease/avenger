@@ -526,15 +526,7 @@ pub(crate) fn rasters_cached(
     let opacity_enc = rows.encoding(Channel::Opacity);
     let opacity_scale = rows.scale_for(Channel::Opacity);
     let base_opacity: Option<ScalarOrArray<f32>> = match opacity_enc {
-        Some(_) => {
-            let convert = |values: &ArrayRef, scale: Option<&ConfiguredScale>| -> Result<_> {
-                match scale {
-                    Some(scale) => Ok(scale.scale_to_numeric(values)?),
-                    None => Ok(Coercer::default().to_numeric(values, None)?),
-                }
-            };
-            rows.resolve(Channel::Opacity, &convert)?
-        }
+        Some(_) => rows.resolve(Channel::Opacity, &to_opacity_numeric)?,
         None => None,
     };
     let arm_values: Vec<ScalarOrArray<f32>> = match opacity_enc {
@@ -704,6 +696,16 @@ fn selection_field_for(mark: &dyn MarkMessage, channel: Channel) -> Option<Strin
     raster::field_name(enc).map(str::to_string)
 }
 
+fn to_opacity_numeric(
+    values: &ArrayRef,
+    scale: Option<&ConfiguredScale>,
+) -> Result<ScalarOrArray<f32>> {
+    match scale {
+        Some(scale) => Ok(scale.scale_to_numeric(values)?),
+        None => Ok(Coercer::default().to_numeric(values, None)?),
+    }
+}
+
 fn resolve_opacity_arm(
     rows: &LayerRows,
     cond: &proto::ConditionalValue,
@@ -713,12 +715,6 @@ fn resolve_opacity_arm(
         .kind
         .as_ref()
         .expect("a valid conditional value has a kind");
-    let convert = |values: &ArrayRef, scale: Option<&ConfiguredScale>| -> Result<_> {
-        match scale {
-            Some(scale) => Ok(scale.scale_to_numeric(values)?),
-            None => Ok(Coercer::default().to_numeric(values, None)?),
-        }
-    };
     let (array, scaled, is_value) = match kind {
         conditional_value::Kind::DirectField(name) => {
             (rows.column(name).expect("valid column"), false, false)
@@ -729,7 +725,7 @@ fn resolve_opacity_arm(
         conditional_value::Kind::DirectValue(v) => (rows.chart.value(v).clone(), false, true),
         conditional_value::Kind::ScaledValue(v) => (rows.chart.value(v).clone(), true, true),
     };
-    let res = convert(&array, scaled.then_some(scale).flatten())?;
+    let res = to_opacity_numeric(&array, scaled.then_some(scale).flatten())?;
     Ok(if is_value && res.len() == 1 {
         scalar(at(&res, 0))
     } else {
@@ -990,7 +986,7 @@ fn eval_row_condition(condition: &Condition, rows: &LayerRows, row_index: usize)
     for col in condition.columns() {
         let arr = drawn(rows, col).or_else(|| {
             rows.mark.encodings().into_iter().find_map(|(_, enc)| {
-                (enc.selection_field == col)
+                (!col.is_empty() && enc.selection_field == col)
                     .then(|| raster::field_name(enc))
                     .flatten()
                     .and_then(|field| drawn(rows, field))
@@ -1002,203 +998,217 @@ fn eval_row_condition(condition: &Condition, rows: &LayerRows, row_index: usize)
     Some(mask.value(row_index))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn eval_predicate_for_row(
-    pred: &Predicate,
-    row_index: usize,
+struct SpatialEvalCtx<'a, 'b> {
     rect: ScreenRect,
     img_w: usize,
     img_h: usize,
-    x_field: Option<&str>,
-    y_field: Option<&str>,
-    x_scale: Option<&ConfiguredScale>,
-    y_scale: Option<&ConfiguredScale>,
-    rows: &LayerRows,
-    states: &BTreeMap<String, SelectionState>,
-    owners: &[String],
-    path: &str,
-    warnings: &mut Vec<EvalWarning>,
-) -> SpatialMask {
-    let _ = owners;
-    match pred {
-        Predicate::And(items) => {
-            let mut acc = SpatialMask::All;
-            for item in items {
-                let m = eval_predicate_for_row(
-                    item, row_index, rect, img_w, img_h, x_field, y_field, x_scale, y_scale, rows,
-                    states, owners, path, warnings,
-                );
-                acc = acc.and(m, img_w, img_h);
-                if matches!(acc, SpatialMask::None) {
-                    break;
-                }
-            }
-            acc
-        }
-        Predicate::Or(items) => {
-            let mut acc = SpatialMask::None;
-            for item in items {
-                let m = eval_predicate_for_row(
-                    item, row_index, rect, img_w, img_h, x_field, y_field, x_scale, y_scale, rows,
-                    states, owners, path, warnings,
-                );
-                acc = acc.or(m, img_w, img_h);
-                if matches!(acc, SpatialMask::All) {
-                    break;
-                }
-            }
-            acc
-        }
-        Predicate::Not(inner) => eval_predicate_for_row(
-            inner, row_index, rect, img_w, img_h, x_field, y_field, x_scale, y_scale, rows, states,
-            owners, path, warnings,
-        )
-        .not(img_w, img_h),
-        Predicate::Selected(sel) => {
-            let state = states.get(&sel.selection);
-            let skip = |owner: &str| {
-                sel.options.exclude_own.iter().any(|o| o == owner)
-                    || sel.options.without.iter().any(|w| w == owner)
-            };
-            let clauses: Vec<_> = state
-                .map(|s| s.clauses.iter().filter(|c| !skip(&c.owner)).collect())
-                .unwrap_or_default();
-            if clauses.is_empty() {
-                return SpatialMask::from_bool(!sel.options.empty_selects_none);
-            }
-            let resolution = state.map_or(Resolution::Intersect, |s| s.resolution);
-            let mut acc = match resolution {
-                Resolution::Intersect => SpatialMask::All,
-                Resolution::Global | Resolution::Union => SpatialMask::None,
-            };
-            for clause in clauses {
-                let mut cm = SpatialMask::All;
-                for cond in &clause.conditions {
-                    let m = eval_condition_for_row(
-                        cond,
-                        row_index,
-                        rect,
-                        img_w,
-                        img_h,
-                        x_field,
-                        y_field,
-                        x_scale,
-                        y_scale,
-                        rows,
-                        &sel.selection,
-                        path,
-                        warnings,
-                    );
-                    cm = cm.and(m, img_w, img_h);
-                    if matches!(cm, SpatialMask::None) {
+    x_field: Option<&'a str>,
+    y_field: Option<&'a str>,
+    x_scale: Option<&'a ConfiguredScale>,
+    y_scale: Option<&'a ConfiguredScale>,
+    rows: &'a LayerRows<'b>,
+    states: &'a BTreeMap<String, SelectionState>,
+    path: &'a str,
+}
+
+impl SpatialEvalCtx<'_, '_> {
+    fn eval_predicate(
+        &self,
+        pred: &Predicate,
+        row_index: usize,
+        warnings: &mut Vec<EvalWarning>,
+    ) -> SpatialMask {
+        match pred {
+            Predicate::And(items) => {
+                let mut acc = SpatialMask::All;
+                for item in items {
+                    let m = self.eval_predicate(item, row_index, warnings);
+                    acc = acc.and(m, self.img_w, self.img_h);
+                    if matches!(acc, SpatialMask::None) {
                         break;
                     }
                 }
-                acc = match resolution {
-                    Resolution::Intersect => acc.and(cm, img_w, img_h),
-                    Resolution::Global | Resolution::Union => acc.or(cm, img_w, img_h),
-                };
+                acc
             }
-            acc
+            Predicate::Or(items) => {
+                let mut acc = SpatialMask::None;
+                for item in items {
+                    let m = self.eval_predicate(item, row_index, warnings);
+                    acc = acc.or(m, self.img_w, self.img_h);
+                    if matches!(acc, SpatialMask::All) {
+                        break;
+                    }
+                }
+                acc
+            }
+            Predicate::Not(inner) => self
+                .eval_predicate(inner, row_index, warnings)
+                .not(self.img_w, self.img_h),
+            Predicate::Selected(sel) => {
+                let state = self.states.get(&sel.selection);
+                let skip = |owner: &str| {
+                    sel.options.exclude_own.iter().any(|o| o == owner)
+                        || sel.options.without.iter().any(|w| w == owner)
+                };
+                let clauses: Vec<_> = state
+                    .map(|s| s.clauses.iter().filter(|c| !skip(&c.owner)).collect())
+                    .unwrap_or_default();
+                if clauses.is_empty() {
+                    return SpatialMask::from_bool(!sel.options.empty_selects_none);
+                }
+                let resolution = state.map_or(Resolution::Intersect, |s| s.resolution);
+                let mut acc = match resolution {
+                    Resolution::Intersect => SpatialMask::All,
+                    Resolution::Global | Resolution::Union => SpatialMask::None,
+                };
+                for clause in clauses {
+                    let mut cm = SpatialMask::All;
+                    for cond in &clause.conditions {
+                        let m = self.eval_condition(cond, row_index, &sel.selection, warnings);
+                        cm = cm.and(m, self.img_w, self.img_h);
+                        if matches!(cm, SpatialMask::None) {
+                            break;
+                        }
+                    }
+                    acc = match resolution {
+                        Resolution::Intersect => acc.and(cm, self.img_w, self.img_h),
+                        Resolution::Global | Resolution::Union => acc.or(cm, self.img_w, self.img_h),
+                    };
+                }
+                acc
+            }
+        }
+    }
+
+    fn eval_condition(
+        &self,
+        cond: &Condition,
+        row_index: usize,
+        sel_name: &str,
+        warnings: &mut Vec<EvalWarning>,
+    ) -> SpatialMask {
+        match cond {
+            Condition::Range { column, ends, .. } => {
+                if self.x_field.is_some_and(|f| f == column) {
+                    if let Some(xs) = self.x_scale {
+                        return match range_to_pixel_span(
+                            ends,
+                            xs,
+                            self.rect.left,
+                            self.rect.w,
+                            self.img_w,
+                        ) {
+                            Some((0, c1)) if c1 == self.img_w => SpatialMask::All,
+                            Some((c0, c1)) => SpatialMask::Rect {
+                                c0,
+                                c1,
+                                r0: 0,
+                                r1: self.img_h,
+                            },
+                            None => SpatialMask::None,
+                        };
+                    }
+                }
+                if self.y_field.is_some_and(|f| f == column) {
+                    if let Some(ys) = self.y_scale {
+                        return match range_to_pixel_span(
+                            ends,
+                            ys,
+                            self.rect.top,
+                            self.rect.h,
+                            self.img_h,
+                        ) {
+                            Some((0, r1)) if r1 == self.img_h => SpatialMask::All,
+                            Some((r0, r1)) => SpatialMask::Rect {
+                                c0: 0,
+                                c1: self.img_w,
+                                r0,
+                                r1,
+                            },
+                            None => SpatialMask::None,
+                        };
+                    }
+                }
+            }
+            Condition::Polygon {
+                x_column,
+                y_column,
+                polygons,
+                ..
+            } => {
+                if let (Some(xf), Some(yf), Some(xs), Some(ys)) =
+                    (self.x_field, self.y_field, self.x_scale, self.y_scale)
+                {
+                    if (x_column == xf && y_column == yf) || (x_column == yf && y_column == xf) {
+                        let swapped = x_column == yf;
+                        let mut bits = vec![false; self.img_w * self.img_h];
+                        for (px, py) in polygons {
+                            if swapped {
+                                polygon_to_bitmap(
+                                    py,
+                                    px,
+                                    xs,
+                                    ys,
+                                    self.rect,
+                                    self.img_w,
+                                    self.img_h,
+                                    &mut bits,
+                                );
+                            } else {
+                                polygon_to_bitmap(
+                                    px,
+                                    py,
+                                    xs,
+                                    ys,
+                                    self.rect,
+                                    self.img_w,
+                                    self.img_h,
+                                    &mut bits,
+                                );
+                            }
+                        }
+                        let any = bits.iter().any(|&b| b);
+                        let all = any && bits.iter().all(|&b| b);
+                        return if !any {
+                            SpatialMask::None
+                        } else if all {
+                            SpatialMask::All
+                        } else {
+                            SpatialMask::Bitmap(bits)
+                        };
+                    }
+                }
+            }
+            _ => {}
+        }
+        match eval_row_condition(cond, self.rows, row_index) {
+            Some(matched) => SpatialMask::from_bool(matched),
+            None => {
+                for col in cond.columns() {
+                    let warning = EvalWarning::NotDrawn {
+                        path: self.path.to_string(),
+                        reason: format!(
+                            "the selection `{sel_name}` checks the column `{col}`, which the raster's \
+                             axes, table, and partition do not have, so its condition holds for no pixel"
+                        ),
+                    };
+                    if !warnings.contains(&warning) {
+                        warnings.push(warning);
+                    }
+                }
+                SpatialMask::None
+            }
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn eval_condition_for_row(
-    cond: &Condition,
-    row_index: usize,
-    rect: ScreenRect,
-    img_w: usize,
-    img_h: usize,
-    x_field: Option<&str>,
-    y_field: Option<&str>,
-    x_scale: Option<&ConfiguredScale>,
-    y_scale: Option<&ConfiguredScale>,
-    rows: &LayerRows,
-    sel_name: &str,
-    path: &str,
-    warnings: &mut Vec<EvalWarning>,
-) -> SpatialMask {
-    match cond {
-        Condition::Range { column, ends, .. } => {
-            if x_field.is_some_and(|f| f == column) {
-                if let Some(xs) = x_scale {
-                    return match range_to_pixel_span(ends, xs, rect.left, rect.w, img_w) {
-                        Some((0, c1)) if c1 == img_w => SpatialMask::All,
-                        Some((c0, c1)) => SpatialMask::Rect {
-                            c0,
-                            c1,
-                            r0: 0,
-                            r1: img_h,
-                        },
-                        None => SpatialMask::None,
-                    };
-                }
-            }
-            if y_field.is_some_and(|f| f == column) {
-                if let Some(ys) = y_scale {
-                    return match range_to_pixel_span(ends, ys, rect.top, rect.h, img_h) {
-                        Some((0, r1)) if r1 == img_h => SpatialMask::All,
-                        Some((r0, r1)) => SpatialMask::Rect {
-                            c0: 0,
-                            c1: img_w,
-                            r0,
-                            r1,
-                        },
-                        None => SpatialMask::None,
-                    };
-                }
-            }
-        }
-        Condition::Polygon {
-            x_column,
-            y_column,
-            polygons,
-            ..
-        } => {
-            if let (Some(xf), Some(yf), Some(xs), Some(ys)) = (x_field, y_field, x_scale, y_scale) {
-                if (x_column == xf && y_column == yf) || (x_column == yf && y_column == xf) {
-                    let swapped = x_column == yf;
-                    let mut bits = vec![false; img_w * img_h];
-                    for (px, py) in polygons {
-                        if swapped {
-                            polygon_to_bitmap(py, px, xs, ys, rect, img_w, img_h, &mut bits);
-                        } else {
-                            polygon_to_bitmap(px, py, xs, ys, rect, img_w, img_h, &mut bits);
-                        }
-                    }
-                    let any = bits.iter().any(|&b| b);
-                    let all = any && bits.iter().all(|&b| b);
-                    return if !any {
-                        SpatialMask::None
-                    } else if all {
-                        SpatialMask::All
-                    } else {
-                        SpatialMask::Bitmap(bits)
-                    };
-                }
-            }
-        }
-        _ => {}
-    }
-    match eval_row_condition(cond, rows, row_index) {
-        Some(matched) => SpatialMask::from_bool(matched),
-        None => {
-            for col in cond.columns() {
-                let warning = EvalWarning::NotDrawn {
-                    path: path.to_string(),
-                    reason: format!(
-                        "the selection `{sel_name}` checks the column `{col}`, which the raster's \
-                         axes, table, and partition do not have, so its condition holds for no pixel"
-                    ),
-                };
-                if !warnings.contains(&warning) {
-                    warnings.push(warning);
-                }
-            }
-            SpatialMask::None
-        }
+fn apply_uniform_opacity(image: &Arc<RgbaImage>, factor: f32) -> Option<Arc<RgbaImage>> {
+    if factor <= 0.0 {
+        None
+    } else if (factor - 1.0).abs() < 1e-6 {
+        Some(Arc::clone(image))
+    } else {
+        Some(scale_image_alpha(image, factor))
     }
 }
 
@@ -1322,13 +1332,20 @@ fn apply_raster_opacity(
     let img_w = entry.image.width as usize;
     let img_h = entry.image.height as usize;
     let Some(enc) = opacity_enc.filter(|e| !e.conditional.is_empty()) else {
-        return Ok(if fallback <= 0.0 {
-            None
-        } else if (fallback - 1.0).abs() < 1e-6 {
-            Some(Arc::clone(&entry.image))
-        } else {
-            Some(scale_image_alpha(&entry.image, fallback))
-        });
+        return Ok(apply_uniform_opacity(&entry.image, fallback));
+    };
+
+    let eval_ctx = SpatialEvalCtx {
+        rect,
+        img_w,
+        img_h,
+        x_field,
+        y_field,
+        x_scale,
+        y_scale,
+        rows,
+        states,
+        path,
     };
 
     let preds: Vec<Predicate> = enc
@@ -1363,10 +1380,7 @@ fn apply_raster_opacity(
                 let mut op = fallback;
                 let mut masks = Vec::with_capacity(preds.len());
                 for (i, pred) in preds.iter().enumerate() {
-                    let m = eval_predicate_for_row(
-                        pred, r_idx, rect, img_w, img_h, x_field, y_field, x_scale, y_scale, rows,
-                        states, owners, path, warnings,
-                    );
+                    let m = eval_ctx.eval_predicate(pred, r_idx, warnings);
                     let val = at(&arm_values[i], r_idx).clamp(0.0, 1.0);
                     if matches!(m, SpatialMask::Rect { .. } | SpatialMask::Bitmap(_)) {
                         has_spatial = true;
@@ -1424,10 +1438,7 @@ fn apply_raster_opacity(
     // Standard per-pixel mask application over the cached base `RgbaImage`.
     let mut arms: Vec<(SpatialMask, f32)> = Vec::with_capacity(preds.len());
     for (i, pred) in preds.iter().enumerate() {
-        let m = eval_predicate_for_row(
-            pred, rep_row, rect, img_w, img_h, x_field, y_field, x_scale, y_scale, rows, states,
-            owners, path, warnings,
-        );
+        let m = eval_ctx.eval_predicate(pred, rep_row, warnings);
         let val = at(&arm_values[i], rep_row).clamp(0.0, 1.0);
         if matches!(m, SpatialMask::None) {
             continue;
@@ -1440,23 +1451,10 @@ fn apply_raster_opacity(
     }
 
     if arms.is_empty() {
-        return Ok(if fallback <= 0.0 {
-            None
-        } else if (fallback - 1.0).abs() < 1e-6 {
-            Some(Arc::clone(&entry.image))
-        } else {
-            Some(scale_image_alpha(&entry.image, fallback))
-        });
+        return Ok(apply_uniform_opacity(&entry.image, fallback));
     }
     if arms.len() == 1 && matches!(arms[0].0, SpatialMask::All) {
-        let val = arms[0].1;
-        return Ok(if val <= 0.0 {
-            None
-        } else if (val - 1.0).abs() < 1e-6 {
-            Some(Arc::clone(&entry.image))
-        } else {
-            Some(scale_image_alpha(&entry.image, val))
-        });
+        return Ok(apply_uniform_opacity(&entry.image, arms[0].1));
     }
 
     let mut data = entry.image.data.clone();
