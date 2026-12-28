@@ -8,19 +8,22 @@
 
 use avenger_selection::Resolution;
 use avenger_sql_syntax::{
-    ast::{self, AstNode},
     TextRange,
+    ast::{self, AstNode},
 };
 use datafusion::{
     arrow::datatypes::DataType,
-    common::{tree_node::TreeNode, ExprSchema, ScalarValue},
+    common::{
+        ExprSchema, ScalarValue,
+        tree_node::{TreeNode, TreeNodeRecursion},
+    },
     logical_expr::{
-        expr::{Placeholder, ScalarFunction},
         Expr,
+        expr::{Placeholder, ScalarFunction},
     },
 };
 
-use super::{expr::Scope, model::Definition, selection_checks::Read, Pass, StatementPlan};
+use super::{Pass, StatementPlan, expr::Scope, model::Definition, selection_checks::Read};
 
 /// A selection of a script, by its `DECLARE`.
 #[derive(Clone, Debug, PartialEq)]
@@ -578,9 +581,10 @@ impl Pass<'_> {
 
     /// The channel argument `expr` of a mark, at `at`, with a searched `CASE` or an `IF` over
     /// selections as a restyle that the renderer tests, or `None` after the error of another read
-    /// of a selection in the channel, which a conditional encoding can't hold.
+    /// of a selection in the channel, which a conditional encoding can't hold. Selection reads
+    /// inside an aggregate's `WHERE` modifier evaluate in SQL and bypass restyle lowering.
     pub(super) fn restyle(&mut self, expr: Expr, at: TextRange) -> Option<Expr> {
-        if !reads_selection(&expr) {
+        if !reads_selection_outside_agg_filter(&expr) {
             return Some(expr);
         }
         let mut error = None;
@@ -604,6 +608,36 @@ impl Pass<'_> {
 /// Whether `expr` reads a selection.
 pub(super) fn reads_selection(expr: &Expr) -> bool {
     expr.exists(|expr| Ok(is_read(expr))).unwrap_or(false)
+}
+
+/// Whether `expr` reads a selection anywhere outside an `AggregateFunction`'s `FILTER` clause.
+fn reads_selection_outside_agg_filter(expr: &Expr) -> bool {
+    let mut found = false;
+    let _ = expr.apply(|node| match node {
+        Expr::AggregateFunction(af) => {
+            if af
+                .params
+                .args
+                .iter()
+                .any(reads_selection_outside_agg_filter)
+                || af
+                    .params
+                    .order_by
+                    .iter()
+                    .any(|sort| reads_selection_outside_agg_filter(&sort.expr))
+            {
+                found = true;
+                return Ok(TreeNodeRecursion::Stop);
+            }
+            Ok(TreeNodeRecursion::Jump)
+        }
+        other if is_read(other) => {
+            found = true;
+            Ok(TreeNodeRecursion::Stop)
+        }
+        _ => Ok(TreeNodeRecursion::Continue),
+    });
+    found
 }
 
 /// The restyle of the channel value `value`, a searched `CASE` over selections, as `IF` plans
@@ -660,7 +694,7 @@ fn restyled(value: &Expr) -> Result<Expr, String> {
 /// The predicate of the condition `when` of a restyle: selections, `selected(...)` calls, and
 /// their combinations with `AND`, `OR`, and `NOT`.
 fn predicate(when: &Expr) -> Result<avenger_chart::proto::Predicate, String> {
-    use avenger_chart::proto::{predicate::Predicate, EmptySelection, PredicateList, Selected};
+    use avenger_chart::proto::{EmptySelection, PredicateList, Selected, predicate::Predicate};
     use datafusion::logical_expr::{BinaryExpr, Operator};
     let list = |exprs: [&Expr; 2]| -> Result<PredicateList, String> {
         Ok(PredicateList {
@@ -713,7 +747,7 @@ fn predicate(when: &Expr) -> Result<avenger_chart::proto::Predicate, String> {
                  nothing else of a row: compute the other test in a column and filter by it, as \
                  `|> WHERE year > 2000`"
                     .into(),
-            )
+            );
         }
     };
     Ok(avenger_chart::proto::Predicate {

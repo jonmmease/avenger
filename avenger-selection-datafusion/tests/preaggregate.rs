@@ -7,9 +7,9 @@ use std::sync::Arc;
 use avenger_scales::scales::linear::LinearScale;
 use avenger_selection::{Clause, Condition, PixelGrid, PolygonCells, Resolution, SelectionState};
 use avenger_selection_datafusion::{
-    bind_selections,
-    preaggregate::{prepare, DirectReason, Focus, FocusDimension, Preaggregation, Strategy},
-    selection_reads, Owners, SelectionRead,
+    Owners, SelectionRead, bind_selections,
+    preaggregate::{DirectReason, Focus, FocusDimension, Preaggregation, Strategy, prepare},
+    selection_reads,
 };
 use datafusion::{
     arrow::{
@@ -511,8 +511,10 @@ async fn sets_and_mixed_keys_match() {
     let strip = |low: f64, high: f64, values: &[&str]| {
         SelectionState::new(
             Resolution::Intersect,
-            vec![Clause::new("strip")
-                .conditions([gridded("delay", delay_grid(), low, high), carriers(values)])],
+            vec![
+                Clause::new("strip")
+                    .conditions([gridded("delay", delay_grid(), low, high), carriers(values)]),
+            ],
         )
     };
     contract(
@@ -718,9 +720,11 @@ async fn the_guard_rejects_states_that_the_rollup_cannot_serve() {
     }
     let cases = [
         vec![Clause::new("delay").condition(strict)],
-        vec![Clause::new("delay")
-            .partition("carrier", "AA")
-            .condition(gridded("delay", delay_grid(), 10.0, 50.0))],
+        vec![
+            Clause::new("delay")
+                .partition("carrier", "AA")
+                .condition(gridded("delay", delay_grid(), 10.0, 50.0)),
+        ],
         // Another grid, after a resize.
         vec![Clause::new("delay").condition(gridded("delay", resized, 10.0, 50.0))],
         // An exact range, which has no cells.
@@ -768,7 +772,7 @@ async fn ineligible_sites_say_why() {
             Strategy::Direct(DirectReason::EmptySelectsNone),
         ),
         (
-            "SELECT carrier, count(*) FROM (SELECT carrier FROM flights WHERE selected($s)) \
+            "SELECT carrier, count(*) FROM (SELECT carrier FROM flights) WHERE selected($s) \
              GROUP BY carrier",
             Strategy::Direct(DirectReason::MissingKey),
         ),
@@ -986,6 +990,231 @@ async fn float_grouping_preserves_arrow_range_order() {
             rows(&ctx, direct.clone(), &state).await,
             "{:x}",
             value.to_bits()
+        );
+    }
+}
+
+#[tokio::test]
+async fn aggregate_filter_preserves_empty_groups_and_every_family() {
+    let sql = "SELECT carrier, count(*) AS total, \
+               count(*) FILTER (WHERE selected($s)) AS n, \
+               sum(distance) FILTER (WHERE selected($s)) AS total_dist, \
+               min(distance) FILTER (WHERE selected($s)) AS low, \
+               max(distance) FILTER (WHERE selected($s)) AS high, \
+               avg(distance) FILTER (WHERE selected($s)) AS mean, \
+               var_samp(distance) FILTER (WHERE selected($s)) AS vs, \
+               var_pop(distance) FILTER (WHERE selected($s)) AS vp, \
+               stddev(distance) FILTER (WHERE selected($s)) AS ss, \
+               stddev_pop(distance) FILTER (WHERE selected($s)) AS sp, \
+               count(delay) FILTER (WHERE selected($s)) AS delays \
+               FROM flights GROUP BY carrier";
+    let mut states = delay_states();
+    // A tight brush that leaves some carriers with zero matching rows.
+    states.push(delay_state(100.0, 108.0));
+    contract(sql, delay_focus(), states).await;
+}
+
+#[tokio::test]
+async fn ungrouped_aggregate_filter_handles_empty_matches() {
+    let sql = "SELECT count(*) AS total, \
+               count(*) FILTER (WHERE selected($s)) AS n, \
+               sum(distance) FILTER (WHERE selected($s)) AS dist, \
+               avg(distance) FILTER (WHERE selected($s) AND carrier = 'AA') AS aa_mean \
+               FROM flights";
+    let mut states = delay_states();
+    // Empty span with zero matching rows.
+    states.push(delay_state(239.0, 240.0));
+    contract(sql, delay_focus(), states).await;
+}
+
+#[tokio::test]
+async fn mixed_filtered_unfiltered_compound_and_unaffected_aggregates_match() {
+    let sql = "SELECT carrier, \
+               count(*) AS all_rows, \
+               count(*) FILTER (WHERE selected($s)) AS brushed, \
+               avg(distance) FILTER (WHERE selected($s) AND carrier <> 'WN') AS non_wn_mean, \
+               count(*) FILTER (WHERE selected($s, NULL, NULL, NULL, NULL, ['delay'])) AS unaffected \
+               FROM flights GROUP BY carrier";
+    let mut states = delay_states();
+    states.push(delay_state(100.0, 108.0));
+    contract(sql, delay_focus(), states).await;
+}
+
+#[tokio::test]
+async fn upstream_and_aggregate_filters_compose() {
+    let combined = "SELECT carrier, count(*) AS total, \
+                    count(*) FILTER (WHERE selected($s)) AS brushed \
+                    FROM flights WHERE selected($s) GROUP BY carrier";
+    contract(combined, delay_focus(), delay_states()).await;
+
+    let unaffected_upstream = "SELECT carrier, count(*) AS total, \
+                               count(*) FILTER (WHERE selected($s)) AS brushed \
+                               FROM flights \
+                               WHERE selected($s, exclude_own => true, owner => 'delay') \
+                               GROUP BY carrier";
+    contract(unaffected_upstream, delay_focus(), delay_states()).await;
+}
+
+#[tokio::test]
+async fn projection_aliased_filter_and_carried_focus_keys_match() {
+    // Phase 2a: selected($s) computed in an inner Projection and used as a bare FILTER conjunct.
+    let aliased = "SELECT carrier, count(*) AS total, count(*) FILTER (WHERE flag) AS brushed \
+                   FROM (SELECT carrier, delay, distance, selected($s) AS flag FROM flights) \
+                   GROUP BY carrier";
+    contract(aliased, delay_focus(), delay_states()).await;
+
+    // Phase 2b (upstream WHERE): focus column dropped by an intermediate Projection.
+    let dropped_upstream = "SELECT carrier, count(*) AS n \
+                            FROM (SELECT carrier FROM flights WHERE selected($s)) \
+                            GROUP BY carrier";
+    contract(dropped_upstream, delay_focus(), delay_states()).await;
+
+    // Phase 2a + 2b: focus column dropped and group column renamed by an intermediate Projection.
+    let dropped_aliased = "SELECT x, count(*) AS total, count(*) FILTER (WHERE flag) AS brushed \
+                           FROM (SELECT carrier AS x, selected($s) AS flag FROM flights) \
+                           GROUP BY x";
+    contract(dropped_aliased, delay_focus(), delay_states()).await;
+}
+
+#[tokio::test]
+async fn aggregate_filter_supports_value_and_polygon_foci() {
+    // Point / set focus (KeyKind::Value).
+    let value_focus = Focus {
+        parameter: "$s".into(),
+        owner: "bars".into(),
+        dimensions: vec![FocusDimension {
+            column: "carrier".into(),
+            grid: None,
+        }],
+    };
+    let set_state = |names: &[&str]| {
+        SelectionState::new(
+            Resolution::Intersect,
+            vec![Clause::new("bars").condition(carriers(names))],
+        )
+    };
+    let sql = "SELECT floor(air_time / 50) AS band, count(*) AS total, \
+               count(*) FILTER (WHERE selected($s)) AS picked \
+               FROM flights GROUP BY floor(air_time / 50)";
+    contract(
+        sql,
+        value_focus,
+        vec![set_state(&[]), set_state(&["AA"]), set_state(&["AA", "UA"])],
+    )
+    .await;
+
+    // 2D lasso polygon focus (Condition::Polygon with PixelGrids).
+    let gx = delay_grid();
+    let gy = air_grid();
+    let poly_focus = Focus {
+        parameter: "$s".into(),
+        owner: "lasso".into(),
+        dimensions: vec![
+            FocusDimension {
+                column: "delay".into(),
+                grid: Some(gx.clone()),
+            },
+            FocusDimension {
+                column: "air_time".into(),
+                grid: Some(gy.clone()),
+            },
+        ],
+    };
+    let polygon_state = |verts: Vec<(f64, f64)>| {
+        let (xs, ys): (Vec<f64>, Vec<f64>) = verts.into_iter().unzip();
+        let polygons = vec![(
+            Arc::new(Float64Array::from(xs)) as ArrayRef,
+            Arc::new(Float64Array::from(ys)) as ArrayRef,
+        )];
+        let cells = PolygonCells::cover_values([gx.clone(), gy.clone()], &polygons).unwrap();
+        SelectionState::new(
+            Resolution::Intersect,
+            vec![Clause::new("lasso").condition(Condition::Polygon {
+                x_column: "delay".into(),
+                y_column: "air_time".into(),
+                polygons,
+                cells: Some(cells),
+            })],
+        )
+    };
+    let poly_sql = "SELECT carrier, count(*) AS total, \
+                    count(*) FILTER (WHERE selected($s)) AS picked, \
+                    sum(distance) FILTER (WHERE selected($s)) AS dist \
+                    FROM flights GROUP BY carrier";
+    contract(
+        poly_sql,
+        poly_focus,
+        vec![
+            SelectionState::new(Resolution::Intersect, vec![]),
+            polygon_state(vec![
+                (-10.0, 50.0),
+                (40.0, 50.0),
+                (40.0, 200.0),
+                (-10.0, 200.0),
+            ]),
+            polygon_state(vec![(10.0, 100.0), (80.0, 80.0), (60.0, 250.0)]),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn ineligible_aggregate_filters_say_why() {
+    let ctx = context();
+    let cases = [
+        (
+            "SELECT carrier, count(*) FILTER (WHERE NOT selected($s)) FROM flights GROUP BY carrier",
+            Strategy::Direct(DirectReason::UnsupportedAggregate),
+        ),
+        (
+            "SELECT carrier, count(*) FILTER (WHERE selected($s) OR carrier = 'AA') \
+             FROM flights GROUP BY carrier",
+            Strategy::Direct(DirectReason::UnsupportedAggregate),
+        ),
+        (
+            "SELECT carrier, count(*) FILTER (WHERE selected($s, NULL, NULL, NULL, 'none')) \
+             FROM flights GROUP BY carrier",
+            Strategy::Direct(DirectReason::EmptySelectsNone),
+        ),
+        (
+            "SELECT carrier, count(*) FILTER (WHERE selected($s, true, 'delay', \
+             named_struct('carrier', carrier))) FROM flights GROUP BY carrier",
+            Strategy::Direct(DirectReason::FacetedOwner),
+        ),
+        (
+            "SELECT carrier, count(DISTINCT distance) FILTER (WHERE selected($s)) \
+             FROM flights GROUP BY carrier",
+            Strategy::Direct(DirectReason::UnsupportedAggregate),
+        ),
+        (
+            "SELECT carrier, sum(CASE WHEN selected($s) THEN 1 ELSE 0 END) \
+             FROM flights GROUP BY carrier",
+            Strategy::Direct(DirectReason::UnsupportedAggregate),
+        ),
+        (
+            "SELECT flag, count(*) FROM (SELECT carrier, selected($s) AS flag FROM flights) \
+             GROUP BY flag",
+            Strategy::Direct(DirectReason::UnsupportedAggregate),
+        ),
+        (
+            "SELECT carrier, count(*) FILTER (WHERE selected($s)), median(distance) \
+             FROM flights GROUP BY carrier",
+            Strategy::Direct(DirectReason::UnsupportedAggregate),
+        ),
+        (
+            "SELECT carrier, count(*) FILTER (WHERE selected($s, NULL, NULL, NULL, NULL, ['delay'])) \
+             FROM flights GROUP BY carrier",
+            Strategy::Unaffected,
+        ),
+    ];
+    for (sql, expected) in cases {
+        let plan = ctx.sql(sql).await.unwrap().into_unoptimized_plan();
+        let strategies = prepare(&plan, &delay_focus()).unwrap().strategies;
+        assert_eq!(strategies.len(), 1, "{sql}");
+        assert_eq!(
+            format!("{:?}", strategies[0]),
+            format!("{expected:?}"),
+            "{sql}"
         );
     }
 }

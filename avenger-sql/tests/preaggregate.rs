@@ -15,10 +15,10 @@ use avenger_scales::scales::linear::LinearScale;
 use avenger_selection::{Clause, Condition, PixelGrid, Resolution, SelectionState};
 use avenger_selection_datafusion::{
     bind_selections,
-    preaggregate::{prepare, DirectReason, Focus, FocusDimension, Strategy},
+    preaggregate::{DirectReason, Focus, FocusDimension, Strategy, prepare},
     selection_reads,
 };
-use avenger_sql::analysis::{selection_placeholder, Overrides, PlannedQuery};
+use avenger_sql::analysis::{Overrides, PlannedQuery, selection_placeholder};
 use datafusion::{
     common::tree_node::TreeNodeRecursion, logical_expr::LogicalPlan, prelude::SessionContext,
 };
@@ -483,4 +483,151 @@ async fn a_condition_that_only_holds_the_selection_runs_its_direct_plan() {
         let direct = (strategies.iter()).all(|strategy| matches!(strategy, Strategy::Direct(_)));
         assert!(direct && !strategies.is_empty(), "{text}: {strategies:?}");
     }
+}
+
+/// Checks that `text` pre-aggregates at least `expected` aggregates for `focus` (allowing any
+/// unaffected/unrelated aggregates, e.g. empty-chart sentinels or bin extents), and that every
+/// rollup matches its direct aggregate across `states`.
+async fn preaggregates_filter(
+    text: &str,
+    focus: &Focus,
+    states: &[SelectionState],
+    expected: usize,
+) {
+    let ctx = pass::session();
+    let query = planned(&ctx, text).await;
+    let prepared = prepare(&query.plan, focus).unwrap();
+    let rollups: Vec<_> = prepared
+        .strategies
+        .iter()
+        .filter_map(|strategy| match strategy {
+            Strategy::Preaggregated(preaggregation) => Some(preaggregation),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        rollups.len() >= expected,
+        "{text}: expected at least {expected} rollups, got {:?}",
+        prepared.strategies
+    );
+    assert!(
+        prepared
+            .strategies
+            .iter()
+            .all(|s| !matches!(s, Strategy::Direct(_))),
+        "{text}: unexpected direct fallback in {:?}",
+        prepared.strategies
+    );
+    for state in states {
+        assert!(focus.serves(state), "{text}: {state:?}");
+        for rollup in &rollups {
+            assert!(!reads_owner(rollup.cells(), focus), "{text}");
+            let direct = rows(&ctx, &query, rollup.aggregate(), state).await;
+            let rolled = rows(&ctx, &query, rollup.rollup(), state).await;
+            assert!(close(&direct, &rolled), "{text}:\n{direct:?}\n{rolled:?}");
+        }
+        assert_eq!(
+            rows(&ctx, &query, &query.plan, state).await.len(),
+            rows(&ctx, &query, &prepared.plan, state).await.len(),
+            "{text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn aggregate_where_marks_pre_aggregate() {
+    // Direct filter-in-measure inside mark channels.
+    let direct_bar = "DECLARE brush SELECTION;\n\
+                      FROM penguins |> AGGREGATE mark_bar(x => species, y => COUNT(* WHERE brush)) AS chart";
+    preaggregates_filter(direct_bar, &islands(), &island_states(), 1).await;
+    preaggregates_filter(direct_bar, &masses(), &mass_states(), 1).await;
+
+    let direct_hist = "DECLARE brush SELECTION;\n\
+                       FROM penguins |> AGGREGATE mark_bar(\
+                         x => bin(bill_length_mm, maxbins => 20),\
+                         y => COUNT(* WHERE brush)\
+                       ) AS chart";
+    preaggregates_filter(direct_hist, &islands(), &island_states(), 1).await;
+    preaggregates_filter(direct_hist, &masses(), &mass_states(), 1).await;
+
+    let direct_ratio = "DECLARE brush SELECTION;\n\
+                        FROM penguins |> AGGREGATE mark_bar(\
+                          x => species,\
+                          y => COUNT(* WHERE brush) / COUNT(*)\
+                        ) AS chart";
+    preaggregates_filter(direct_ratio, &islands(), &island_states(), 1).await;
+    preaggregates_filter(direct_ratio, &masses(), &mass_states(), 1).await;
+
+    let direct_layered = "DECLARE brush SELECTION;\n\
+                          FROM penguins |> AGGREGATE layer(\
+                            mark_bar(x => species, y => COUNT(*)),\
+                            mark_bar(x => species, y => COUNT(* WHERE brush))\
+                          ) AS chart";
+    preaggregates_filter(direct_layered, &islands(), &island_states(), 1).await;
+    preaggregates_filter(direct_layered, &masses(), &mass_states(), 1).await;
+
+    // Plain pipe AGGREGATE with WHERE modifier (COUNT(* WHERE brush)) preserving empty groups.
+    let agg_where = "DECLARE brush SELECTION;\n\
+                     FROM penguins |> AGGREGATE COUNT(* WHERE brush) AS picked, COUNT(*) AS total \
+                     GROUP BY species \
+                     |> AGGREGATE mark_bar(x => species, y => picked / total) AS chart";
+    preaggregates_filter(agg_where, &islands(), &island_states(), 1).await;
+    preaggregates_filter(agg_where, &masses(), &mass_states(), 1).await;
+
+    // Mark-level WHERE modifier (outside parens).
+    let mark_where = "DECLARE brush SELECTION;\n\
+                      FROM penguins |> AGGREGATE mark_bar(x => species, y => COUNT(*) WHERE brush) AS chart";
+    preaggregates_filter(mark_where, &islands(), &island_states(), 1).await;
+    preaggregates_filter(mark_where, &masses(), &mass_states(), 1).await;
+
+    // Histogram with fixed bins and filtered count staged ahead of mark_bar.
+    let hist = "DECLARE brush SELECTION;\n\
+                FROM penguins\n\
+                |> EXTEND bin(bill_length_mm, maxbins => 20) OVER () AS b\n\
+                |> AGGREGATE COUNT(* WHERE brush) AS picked GROUP BY b\n\
+                |> AGGREGATE mark_bar(x => b, y => picked) AS chart";
+    preaggregates_filter(hist, &islands(), &island_states(), 1).await;
+    preaggregates_filter(hist, &masses(), &mass_states(), 1).await;
+
+    // Layered filtered vs unfiltered comparison using mark-level WHERE.
+    let layered = "DECLARE brush SELECTION;\n\
+                   FROM penguins |> AGGREGATE layer(\
+                     mark_bar(x => species, y => COUNT(*)),\
+                     mark_bar(x => species, y => COUNT(*) WHERE brush)\
+                   ) AS chart";
+    preaggregates_filter(layered, &islands(), &island_states(), 1).await;
+    preaggregates_filter(layered, &masses(), &mass_states(), 1).await;
+}
+
+#[tokio::test]
+async fn extend_flag_and_measure_component_pre_aggregate() {
+    // Phase 2a: EXTEND brush AS flag with both aggregate and mark-level WHERE flag.
+    let extended_agg = "DECLARE brush SELECTION;\n\
+                        FROM penguins\n\
+                        |> EXTEND brush AS flag\n\
+                        |> AGGREGATE COUNT(* WHERE flag) AS picked, COUNT(*) AS total GROUP BY species\n\
+                        |> AGGREGATE mark_bar(x => species, y => picked / total) AS chart";
+    preaggregates_filter(extended_agg, &islands(), &island_states(), 1).await;
+    preaggregates_filter(extended_agg, &masses(), &mass_states(), 1).await;
+
+    let extended_mark = "DECLARE brush SELECTION;\n\
+                         FROM penguins\n\
+                         |> EXTEND brush AS flag\n\
+                         |> AGGREGATE mark_bar(x => species, y => COUNT(*) WHERE flag) AS chart";
+    preaggregates_filter(extended_mark, &islands(), &island_states(), 1).await;
+    preaggregates_filter(extended_mark, &masses(), &mass_states(), 1).await;
+
+    // Phase 2a + 2b: stateful component (which lowers via `project_input`) taking MEASURE<INT64>
+    // where `brush` reads columns not passed to the component.
+    let component = "DECLARE brush SELECTION;\n\
+                     CREATE COMPONENT filtered_bars(x ANY TYPE, m MEASURE<INT64>) BEGIN\n\
+                       DECLARE total INT64;\n\
+                       SET total = (FROM GROUP ROWS |> AGGREGATE COUNT(*));\n\
+                       FROM GROUP ROWS\n\
+                       |> AGGREGATE mark_bar(x => x, y => AGG(m)) AS chart;\n\
+                     END;\n\
+                     FROM penguins\n\
+                     |> AGGREGATE filtered_bars(x => species, m => COUNT(* WHERE brush)) AS chart";
+    preaggregates_filter(component, &islands(), &island_states(), 1).await;
+    preaggregates_filter(component, &masses(), &mass_states(), 1).await;
 }
