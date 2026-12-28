@@ -609,7 +609,7 @@ fn component_reference(create: &ast::CreateComponentStmt, name: &str) -> Option<
                 .trim()
                 .to_string();
         }
-        if parameter.is_tool_array_param() {
+        if parameter.is_tools_param() {
             function = function.chart_param(&param, &doc, super::avenger::tools_takes());
         } else {
             function = function.param(&param, &doc);

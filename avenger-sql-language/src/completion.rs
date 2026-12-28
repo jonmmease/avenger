@@ -1534,7 +1534,7 @@ impl Document {
                                 .param_list()
                                 .into_iter()
                                 .flat_map(|list| list.parameters())
-                                .any(|p| p.is_tool_array_param())
+                                .any(|p| p.is_tools_param())
                         })
                     })
                 })
@@ -2130,17 +2130,18 @@ impl Document {
             return false;
         };
         let Some(function) = self.called(&call_node).map(|called| called.function) else {
-            if self.is_tool_array_target(&call_node, &param, root, start) {
+            if self.is_tools_target(&call_node, &param, root, start) {
+                self.push_bound_tools_completions(root, start, items);
                 push_tools(items);
                 return true;
             }
             return false;
         };
-        let host_array = host_array_of(&array, &self.library).or_else(|| {
-            function_has_tool_array_param(function, &param).then_some(HostArray::Tools)
-        });
+        let host_array = host_array_of(&array, &self.library)
+            .or_else(|| function_has_tools_param(function, &param).then_some(HostArray::Tools));
         match host_array {
             Some(HostArray::Tools) => {
+                self.push_bound_tools_completions(root, start, items);
                 self.push_constructors(function, &param, true, items);
                 push_tools(items);
                 true
@@ -2157,9 +2158,37 @@ impl Document {
         }
     }
 
+    /// Offers enclosing `TOOLS` parameter names and `plot_tools`/`layer_tools` inside
+    /// `tools => [...]` so splat forwarding completes cleanly.
+    fn push_bound_tools_completions(&self, root: &SyntaxNode, start: Offset, items: &mut Items) {
+        let Some(token) = token_before(root, start) else {
+            return;
+        };
+        let params: Vec<String> = token
+            .parent_ancestors()
+            .find_map(ast::CreateComponentStmt::cast)
+            .into_iter()
+            .flat_map(|create| create.param_list())
+            .flat_map(|list| list.parameters())
+            .filter(|p| p.is_tools_param())
+            .filter_map(|p| p.name()?.text())
+            .collect();
+        if params.is_empty() {
+            return;
+        }
+        for name in params {
+            items.simple(name, CompletionKind::Variable, Some("TOOLS".to_string()), rank::ARGUMENT);
+        }
+        for helper in ["plot_tools", "layer_tools"] {
+            if let Some(function) = self.library.get(helper) {
+                items.push(self.function_item(function));
+            }
+        }
+    }
+
     /// Whether `call` invokes a standard-module function or script-local `CREATE MARK` /
-    /// `CREATE COMPONENT` whose parameter named `param` has type `ARRAY<TOOL>`.
-    fn is_tool_array_target(
+    /// `CREATE COMPONENT` whose parameter named `param` has type `TOOLS`.
+    fn is_tools_target(
         &self,
         call: &SyntaxNode,
         param: &str,
@@ -2187,7 +2216,7 @@ impl Document {
                         .into_iter()
                         .flat_map(|list| list.parameters())
                         .any(|p| {
-                            p.is_tool_array_param()
+                            p.is_tools_param()
                                 && p.name()
                                     .and_then(|n| n.text())
                                     .is_some_and(|n| n.eq_ignore_ascii_case(param))
@@ -2202,7 +2231,7 @@ impl Document {
                     .rsplit('.')
                     .next()
                     .is_some_and(|n| n.eq_ignore_ascii_case(&callee))
-                    && function_has_tool_array_param(func, param)
+                    && function_has_tools_param(func, param)
             })
         })
     }
@@ -2802,15 +2831,14 @@ fn temporary_functions(
         .collect()
 }
 
-/// Whether `function` declares a parameter named `param` with type `ARRAY<TOOL>`.
-fn function_has_tool_array_param(function: &Function, param: &str) -> bool {
+/// Whether `function` declares a parameter named `param` with type `TOOLS`.
+fn function_has_tools_param(function: &Function, param: &str) -> bool {
     function.forms.iter().any(|form| {
         form.signature.args.iter().any(|arg| {
             arg.param.eq_ignore_ascii_case(param)
                 && matches!(
                     &arg.accept,
-                    avenger_sql::library::Accept::Value(avenger_sql::library::Ty::Array(inner))
-                        if **inner == avenger_sql::library::Ty::Tool
+                    avenger_sql::library::Accept::Value(avenger_sql::library::Ty::Tools)
                 )
         })
     })

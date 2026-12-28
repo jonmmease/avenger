@@ -81,7 +81,7 @@ pub(crate) struct ColumnsParam {
     pub default: Option<Vec<String>>,
 }
 
-/// A forwarded `select(...)` call bound on an `ARRAY<TOOL>` parameter, carrying the caller's
+/// A forwarded `select(...)` call bound on a `TOOLS` parameter, carrying the caller's
 /// already-resolved selection name so `mark_selections` attributes writes accurately.
 #[derive(Clone, Debug)]
 pub(crate) struct ForwardedSelect {
@@ -89,7 +89,7 @@ pub(crate) struct ForwardedSelect {
     pub selection: Option<String>,
 }
 
-/// Bound tools for an `ARRAY<TOOL>` parameter on a `CREATE MARK` or `CREATE COMPONENT`.
+/// Bound tools for a `TOOLS` parameter on a `CREATE MARK` or `CREATE COMPONENT`.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct BoundTools {
     /// Plot-level built-in tool fragments (`navigate(...)`, coordinate-based `select(...)`).
@@ -131,6 +131,14 @@ impl BoundTools {
         out.extend(self.plot_select_calls.iter().cloned());
         out.extend(self.layer_select_calls.iter().cloned());
         out
+    }
+
+    pub(crate) fn extend(&mut self, other: Self) {
+        self.plot_builtin.extend(other.plot_builtin);
+        self.layer_builtin.extend(other.layer_builtin);
+        self.attached.extend(other.attached);
+        self.plot_select_calls.extend(other.plot_select_calls);
+        self.layer_select_calls.extend(other.layer_select_calls);
     }
 
     pub(crate) fn all_builtin(&self) -> Vec<datafusion::logical_expr::Expr> {
@@ -194,9 +202,9 @@ pub(crate) struct ComponentParam {
     pub measure_default: Option<super::measure_params::MeasureDefault>,
     /// `COLUMNS` / `COLUMNS<T>` selector parameter over `GROUP ROWS`.
     pub columns: Option<ColumnsParam>,
-    /// Whether the parameter is an `ARRAY<TOOL>` forwarding parameter.
+    /// Whether the parameter is a `TOOLS` forwarding parameter.
     pub tools: bool,
-    /// Constant default for an `ARRAY<TOOL>` parameter (`DEFAULT []` or built-in tool array).
+    /// Constant default for a `TOOLS` parameter (`DEFAULT []` or built-in tool array).
     pub tools_default: Option<BoundTools>,
     /// A `COLUMN` row parameter keeps the caller's field name and type.
     pub column: bool,
@@ -1000,7 +1008,7 @@ pub(crate) struct Bindings {
     pub(super) measure_params: Vec<super::measure_params::BoundMeasureParam>,
     /// Bound `COLUMNS` / `COLUMNS<T>` parameters over `GROUP ROWS` of this instance.
     pub(super) group_columns: super::script::table::Columns,
-    /// Bound `ARRAY<TOOL>` forwarding parameters of this instance.
+    /// Bound `TOOLS` forwarding parameters of this instance.
     pub(super) bound_tools: Vec<(String, BoundTools)>,
     /// Bound selection-restyle `NOT AGGREGATE` parameters of this instance.
     pub(super) restyle_params: Vec<(String, BoundRestyle)>,
@@ -1427,11 +1435,11 @@ impl super::Pass<'_> {
             let mut tools_default = None;
             let selection = parameter.param_type().is_some_and(|ty| ty.is_selection());
             let ty = match parameter.param_type() {
-                Some(ty) if ty.is_bare_tool() => {
+                Some(ty) if ty.is_legacy_tool_type() => {
                     valid = false;
                     continue;
                 }
-                Some(ty) if ty.is_tool_array() => {
+                Some(ty) if ty.is_tools() => {
                     tools = true;
                     tools_default = match parameter.expr() {
                         Some(default_expr) => match self.parse_tools_default(&default_expr) {
@@ -5336,7 +5344,7 @@ fn mentions_any(node: &avenger_sql_syntax::SyntaxNode, tables: &[String]) -> boo
 }
 
 impl super::Pass<'_> {
-    /// Whether `call` sits directly inside the `ArrayExpr` of an `ARRAY<TOOL>` parameter
+    /// Whether `call` sits directly inside the `ArrayExpr` of a `TOOLS` parameter
     /// argument currently being bound (so script-local `CREATE MARK` / `CREATE COMPONENT` tool
     /// elements behave identically to `tools => [...]` on built-in marks and `layer`).
     pub(super) fn in_tools_array_element(&self, call: &ast::CallExpr) -> bool {
@@ -5349,19 +5357,19 @@ impl super::Pass<'_> {
             .is_some_and(|array| array.syntax().text_range() == range)
     }
 
-    /// Parses the `DEFAULT` expression of an `ARRAY<TOOL>` parameter (`DEFAULT []` or a constant
+    /// Parses the `DEFAULT` expression of a `TOOLS` parameter (`DEFAULT []` or a constant
     /// array of built-in plot/layer tools).
     fn parse_tools_default(&mut self, default_expr: &ast::Expr) -> Option<BoundTools> {
         let ast::Expr::ArrayExpr(array) = default_expr else {
             self.error(
                 default_expr.syntax().text_range(),
-                "an ARRAY<TOOL> DEFAULT must be an array, such as `DEFAULT []`",
+                "a TOOLS DEFAULT must be an array, such as `DEFAULT []`",
             );
             return None;
         };
         let mut bound = BoundTools::default();
         let empty = datafusion::common::DFSchema::empty();
-        let scope = super::expr::Scope::constant(&empty, "an ARRAY<TOOL> DEFAULT");
+        let scope = super::expr::Scope::constant(&empty, "a TOOLS DEFAULT");
         let saved = self.in_tools_array.replace(array.syntax().text_range());
         let mut ok = true;
         for elem in array.exprs() {
@@ -5372,7 +5380,7 @@ impl super::Pass<'_> {
             }) else {
                 self.error(
                     elem_range,
-                    "an ARRAY<TOOL> DEFAULT can only hold built-in tool calls such as `navigate()`",
+                    "a TOOLS DEFAULT can only hold built-in tool calls such as `navigate()`",
                 );
                 ok = false;
                 continue;
@@ -5382,7 +5390,7 @@ impl super::Pass<'_> {
             {
                 self.error(
                     elem_range,
-                    "`tooltip(content => ...)` cannot be used in an ARRAY<TOOL> DEFAULT",
+                    "`tooltip(content => ...)` cannot be used in a TOOLS DEFAULT",
                 );
                 ok = false;
                 continue;
@@ -5391,7 +5399,7 @@ impl super::Pass<'_> {
             let Some(builtin) = self.imported_builtin(&names) else {
                 self.error(
                     elem_range,
-                    "an ARRAY<TOOL> DEFAULT can only hold built-in tool calls such as `navigate()` or `tooltip()`",
+                    "a TOOLS DEFAULT can only hold built-in tool calls such as `navigate()` or `tooltip()`",
                 );
                 ok = false;
                 continue;
@@ -5407,7 +5415,7 @@ impl super::Pass<'_> {
             if builtin.name == "select" {
                 self.error(
                     elem_range,
-                    "`select(...)` cannot be used in an ARRAY<TOOL> DEFAULT",
+                    "`select(...)` cannot be used in a TOOLS DEFAULT",
                 );
                 ok = false;
                 continue;
@@ -5423,7 +5431,7 @@ impl super::Pass<'_> {
     }
 
     /// Computes `(grouped, allowed_columns)` for deferred `tooltip(content => hit -> ...)` calls
-    /// passed to a `CREATE MARK`'s `ARRAY<TOOL>` parameter. Only columns explicitly passed to the
+    /// passed to a `CREATE MARK`'s `TOOLS` parameter. Only columns explicitly passed to the
     /// mark call (through `COLUMNS`, row channel arguments, or outer `GROUP BY` keys) may be
     /// captured.
     fn mark_tooltip_columns(
@@ -5506,7 +5514,7 @@ impl super::Pass<'_> {
     }
 
     /// Resolves a forwarding expression (`tools`, `plot_tools(tools)`, or `layer_tools(tools)`)
-    /// referencing an active `ARRAY<TOOL>` parameter in `self.bound_tools`.
+    /// referencing an active `TOOLS` parameter in `self.bound_tools`.
     pub(super) fn resolve_bound_tools_expr(
         &mut self,
         expr: &ast::Expr,
@@ -5543,7 +5551,7 @@ impl super::Pass<'_> {
                 if args.len() != 1 {
                     self.error(
                         call_range,
-                        format!("`{fname}` takes exactly one `ARRAY<TOOL>` parameter"),
+                        format!("`{fname}` takes exactly one `TOOLS` parameter"),
                     );
                     return Some(None);
                 }
@@ -5552,7 +5560,7 @@ impl super::Pass<'_> {
                     other => {
                         self.error(
                             other.syntax().text_range(),
-                            format!("`{fname}` takes a positional `ARRAY<TOOL>` parameter"),
+                            format!("`{fname}` takes a positional `TOOLS` parameter"),
                         );
                         return Some(None);
                     }
@@ -5569,7 +5577,7 @@ impl super::Pass<'_> {
                 else {
                     self.error(
                         call_range,
-                        format!("`{fname}` takes an `ARRAY<TOOL>` parameter name"),
+                        format!("`{fname}` takes a `TOOLS` parameter name"),
                     );
                     return Some(None);
                 };
@@ -5580,7 +5588,7 @@ impl super::Pass<'_> {
                 else {
                     self.error(
                         call_range,
-                        format!("`{param_name}` is not an `ARRAY<TOOL>` parameter in scope"),
+                        format!("`{param_name}` is not a `TOOLS` parameter in scope"),
                     );
                     return Some(None);
                 };
@@ -5594,7 +5602,7 @@ impl super::Pass<'_> {
         }
     }
 
-    /// Binds one `ARRAY<TOOL>` parameter at a `CREATE MARK` or `CREATE COMPONENT` call site,
+    /// Binds one `TOOLS` parameter at a `CREATE MARK` or `CREATE COMPONENT` call site,
     /// compiling `tooltip(content => hit -> ...)` lambdas once in caller scope.
     #[allow(clippy::too_many_arguments)]
     fn bind_tools_param(
@@ -5658,6 +5666,13 @@ impl super::Pass<'_> {
         let mut ok = true;
         for elem in array.exprs() {
             let elem_range = elem.syntax().text_range();
+            if let Some(forwarded) = self.resolve_bound_tools_expr(&elem) {
+                match forwarded {
+                    Some(other) => bound.extend(other),
+                    None => ok = false,
+                }
+                continue;
+            }
             if let ast::Expr::CallExpr(elem_call) = &elem {
                 if self.is_component_call(elem_call) {
                     let comp_def = self

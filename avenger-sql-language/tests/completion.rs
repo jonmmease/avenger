@@ -850,7 +850,7 @@ fn an_element_of_an_array_completes_the_constructors_of_its_elements() {
         !labels.iter().any(|label| label == "navigate"),
         "bare tools arg should not complete element constructors: {labels:?}"
     );
-    // `mark_datashade` declares `tools ARRAY<TOOL> DEFAULT []` in a standard module, so the LSP
+    // `mark_datashade` declares `tools TOOLS DEFAULT []` in a standard module, so the LSP
     // offers the same tool completions inside `tools => [...]`.
     let datashade = labels_of(
         "IMPORT MODULE avenger.raster.mark_datashade;\n\
@@ -885,6 +885,21 @@ fn mark_datashade_scatter_param_and_struct_fields_complete() {
         labels(&fields, CompletionKind::Field),
         ["filled", "opacity", "shape", "size", "stroke", "stroke_width"]
     );
+    let (splat, _) = complete(
+        "IMPORT MODULE avenger.tools.*;\n\
+         CREATE MARK m(x FLOAT64, y FLOAT64, tools TOOLS DEFAULT []) BEGIN\n\
+             FROM GROUP ROWS\n\
+             |> AGGREGATE mark_symbol(x => x, y => y) AS pts\n\
+             |> SELECT layer(pts, tools => [navigate(), $0]) AS chart;\n\
+         END",
+    );
+    for want in ["tools", "plot_tools", "layer_tools"] {
+        assert!(
+            item(&splat, want).is_some(),
+            "expected `{want}` in tools splat completion: {:?}",
+            splat.items
+        );
+    }
 }
 
 #[test]

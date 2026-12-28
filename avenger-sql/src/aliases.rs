@@ -50,7 +50,7 @@ pub(crate) fn reserved(name: &str) -> bool {
 
 fn reserved_alias(name: &str) -> bool {
     let key = name.to_ascii_uppercase();
-    reserved(&key) || matches!(key.as_str(), "COLUMN" | "COLUMNS" | "FUNCTION")
+    reserved(&key) || matches!(key.as_str(), "COLUMN" | "COLUMNS" | "TOOLS" | "FUNCTION")
 }
 
 #[derive(Clone)]

@@ -50,7 +50,7 @@ pub(crate) struct TooltipContext {
     pub captures: Vec<(String, String, DataType)>,
     pub active_components: Vec<String>,
     /// Optional hint context `(caller_table_columns, detail_param_name, mark_name)` for
-    /// `CREATE MARK` `ARRAY<TOOL>` tooltips when a column exists on the caller table but was not
+    /// `CREATE MARK` `TOOLS` tooltips when a column exists on the caller table but was not
     /// passed to the mark.
     pub missing_hint: Option<(Vec<String>, Option<String>, String)>,
 }
@@ -521,7 +521,7 @@ impl Pass<'_> {
     }
 
     /// Compiles a `tools.tooltip(..., content => hit -> ...)` call against an explicit allowed
-    /// capture column list. Used directly by `CREATE MARK` / `CREATE COMPONENT` `ARRAY<TOOL>`
+    /// capture column list. Used directly by `CREATE MARK` / `CREATE COMPONENT` `TOOLS`
     /// parameter binding so deferred tooltip lambdas compile once in the caller's scope.
     pub(crate) fn tooltip_content_call_with_columns(
         &mut self,

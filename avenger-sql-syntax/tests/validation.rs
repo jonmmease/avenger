@@ -463,27 +463,35 @@ fn group_rows_columns_selector_validation() {
         ),
         (
             "CREATE MARK m(tools TOOL) BEGIN FROM GROUP ROWS |> SELECT 1; END",
-            "bare `TOOL` is not supported",
+            "write `TOOLS`",
         ),
         (
-            "CREATE MARK m(OUT tools ARRAY<TOOL>) BEGIN FROM GROUP ROWS |> SELECT 1; END",
+            "CREATE MARK m(tools ARRAY<TOOL>) BEGIN FROM GROUP ROWS |> SELECT 1; END",
+            "write `TOOLS`",
+        ),
+        (
+            "CREATE MARK m(OUT tools TOOLS) BEGIN FROM GROUP ROWS |> SELECT 1; END",
             "must be IN",
         ),
         (
-            "CREATE MARK m(INOUT tools ARRAY<TOOL>) BEGIN FROM GROUP ROWS |> SELECT 1; END",
+            "CREATE MARK m(INOUT tools TOOLS) BEGIN FROM GROUP ROWS |> SELECT 1; END",
             "must be IN",
         ),
         (
-            "CREATE MARK m(tools ARRAY<TOOL> DEFAULT [] NOT AGGREGATE) BEGIN FROM GROUP ROWS |> SELECT 1; END",
+            "CREATE MARK m(tools TOOLS DEFAULT [] NOT AGGREGATE) BEGIN FROM GROUP ROWS |> SELECT 1; END",
             "NOT AGGREGATE",
         ),
         (
-            "CREATE MARK m(tools ARRAY<TOOL> DEFAULT [] COLUMN) BEGIN FROM GROUP ROWS |> SELECT 1; END",
+            "CREATE MARK m(tools TOOLS DEFAULT [] COLUMN) BEGIN FROM GROUP ROWS |> SELECT 1; END",
             "COLUMN requires a row parameter",
         ),
         (
-            "CREATE TOOL t(tools ARRAY<TOOL> DEFAULT []) BEGIN FROM GROUP ROWS |> SELECT 1; END",
-            "cannot declare an ARRAY<TOOL> parameter",
+            "CREATE TOOL t(tools TOOLS DEFAULT []) BEGIN FROM GROUP ROWS |> SELECT 1; END",
+            "cannot declare a TOOLS parameter",
+        ),
+        (
+            "CREATE FUNCTION f(tools TOOLS) AS (1);",
+            "belongs to a component or mark",
         ),
         (
             "CREATE FUNCTION f(tools ARRAY<TOOL>) AS (1);",
@@ -508,11 +516,11 @@ fn group_rows_columns_selector_validation() {
 }
 
 #[test]
-fn tool_array_parameter_valid_on_mark_and_component() {
+fn tools_parameter_valid_on_mark_and_component() {
     for text in [
-        "CREATE MARK m(x FLOAT64, tools ARRAY<TOOL> DEFAULT []) BEGIN FROM GROUP ROWS |> SELECT 1; END",
-        "CREATE COMPONENT c(tools ARRAY<TOOL> DEFAULT []) BEGIN FROM one_row |> SELECT 1; END",
-        "CREATE MARK m(x FLOAT64, IN tools array<tool> DEFAULT []) BEGIN FROM GROUP ROWS |> SELECT 1; END",
+        "CREATE MARK m(x FLOAT64, tools TOOLS DEFAULT []) BEGIN FROM GROUP ROWS |> SELECT 1; END",
+        "CREATE COMPONENT c(tools TOOLS DEFAULT []) BEGIN FROM one_row |> SELECT 1; END",
+        "CREATE MARK m(x FLOAT64, IN tools tools DEFAULT []) BEGIN FROM GROUP ROWS |> SELECT 1; END",
     ] {
         let parsed = parse(text);
         assert!(

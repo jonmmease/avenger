@@ -696,21 +696,21 @@ impl Validator {
     /// AGGREGATE`, and a selection target is `INOUT`.
     fn component_parameter(&mut self, parameter: &ast::Parameter, kind: ast::ComponentKind) {
         if let Some(ty) = parameter.param_type() {
-            if ty.is_bare_tool() {
+            if ty.is_legacy_tool_type() {
                 self.error(
                     DiagnosticCode::InvalidStatement,
                     ty.range(),
-                    "bare `TOOL` is not supported as a parameter type",
+                    "bare `TOOL` and `ARRAY<TOOL>` are not supported as parameter types",
                 )
-                .help("write `ARRAY<TOOL>` for a tool list parameter");
+                .help("write `TOOLS` for a tool-forwarding parameter");
                 return;
             }
-            if ty.is_tool_array() {
+            if ty.is_tools() {
                 if kind == ast::ComponentKind::Tool {
                     self.error(
                         DiagnosticCode::InvalidStatement,
                         ty.range(),
-                        "a TOOL cannot declare an ARRAY<TOOL> parameter",
+                        "a TOOL cannot declare a TOOLS parameter",
                     );
                 }
                 if let Some(mode) = parameter.mode() {
@@ -718,7 +718,7 @@ impl Validator {
                         self.error(
                             DiagnosticCode::InvalidStatement,
                             mode.text_range(),
-                            "an ARRAY<TOOL> parameter must be IN",
+                            "a TOOLS parameter must be IN",
                         );
                     }
                 }
@@ -726,7 +726,7 @@ impl Validator {
                     self.error(
                         DiagnosticCode::InvalidStatement,
                         range,
-                        "NOT AGGREGATE does not apply to an ARRAY<TOOL> parameter",
+                        "NOT AGGREGATE does not apply to a TOOLS parameter",
                     );
                 }
                 return;
@@ -931,12 +931,12 @@ impl Validator {
         }
         if let Some(ty) = parameter
             .param_type()
-            .filter(|ty| ty.is_tool_array() || ty.is_bare_tool())
+            .filter(|ty| ty.is_tools() || ty.is_legacy_tool_type())
         {
             self.error(
                 DiagnosticCode::InvalidStatement,
                 ty.range(),
-                "an ARRAY<TOOL> parameter belongs to a component or mark",
+                "a TOOLS parameter belongs to a component or mark",
             );
         }
         let kind = function.function_kind();

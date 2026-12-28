@@ -3082,11 +3082,11 @@ pub(crate) struct Pass<'a> {
     /// Active `MEASURE<T>` parameters bound in the current component, tool, or aggregate
     /// function body.
     measure_params: Vec<measure_params::BoundMeasureParam>,
-    /// Active `ARRAY<TOOL>` parameters bound in the current mark or component body.
+    /// Active `TOOLS` parameters bound in the current mark or component body.
     bound_tools: Vec<(String, component::BoundTools)>,
     /// Active selection-restyle `NOT AGGREGATE` parameters bound in the current mark or component body.
     restyle_params: Vec<(String, component::BoundRestyle)>,
-    /// The `ArrayExpr` range of a `CREATE MARK` / `CREATE COMPONENT` `ARRAY<TOOL>` argument
+    /// The `ArrayExpr` range of a `CREATE MARK` / `CREATE COMPONENT` `TOOLS` argument
     /// currently being bound, so direct element calls know they sit inside `tools => [...]`.
     in_tools_array: Option<TextRange>,
     /// Monotonic counter for `GROUP ROWS` `COLUMNS` parameter origin ids (counts down from

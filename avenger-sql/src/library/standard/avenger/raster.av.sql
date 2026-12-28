@@ -143,7 +143,7 @@ CREATE PUBLIC MARK mark_datashade<
     OPTIONS (description = 'Styling overrides for the zoomed-in `mark_symbol` scatter layer (pass `NEW DatashadeScatter { ... }`; `NULL` fields fall back to stylesheet defaults for `mark[roles~=datashade][role=scatter]`).'),
   detail COLUMNS DEFAULT []
     OPTIONS (description = 'Additional columns carried onto scatter points (for tooltips) when zoomed below `scatter_threshold`.'),
-  tools ARRAY<TOOL> DEFAULT []
+  tools TOOLS DEFAULT []
     OPTIONS (description = 'Plot and scatter-layer tools attached to this mark. Pass `navigate()` for interactive pan/zoom, `tooltip(...)` for hover tooltips when zoomed below `scatter_threshold`, or SQL `CREATE TOOL` overlays.')
 )
 OPTIONS (
