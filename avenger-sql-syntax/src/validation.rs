@@ -774,23 +774,12 @@ impl Validator {
             return;
         }
         if let Some(ast::ParamType::SelectorType(selector)) = parameter.param_type() {
-            if selector.of_kw().is_some() || selector.name_ref().is_some() {
-                self.error(
-                    DiagnosticCode::InvalidStatement,
-                    selector.range(),
-                    "`OF <table_param>` on a column selector belongs to a TABLE FUNCTION",
-                )
-                .help("write `COLUMNS` or `COLUMNS<T>` without `OF`");
-            } else if selector.column_kw().is_some() {
-                self.error(
-                    DiagnosticCode::InvalidStatement,
-                    selector.range(),
-                    "bare `COLUMN` is not supported in a component, tool, or mark",
-                )
-                .help(
-                    "write `name T COLUMN` or `name ANY TYPE COLUMN` for a single column, or `COLUMNS` / `COLUMNS<T>` for a column list",
-                );
-            }
+            self.group_columns_selector(
+                parameter,
+                &selector,
+                "bare `COLUMN` is not supported in a component, tool, or mark",
+                "write `name T COLUMN` or `name ANY TYPE COLUMN` for a single column, or `COLUMNS` / `COLUMNS<T>` for a column list",
+            );
             if let Some(mode) = parameter.mode() {
                 if mode.kind() != IN_KW {
                     self.error(
@@ -799,13 +788,6 @@ impl Validator {
                         "a COLUMNS parameter must be IN",
                     );
                 }
-            }
-            if let Some(range) = tokens_range(parameter.syntax(), &[NOT_KW], AGGREGATE_KW) {
-                self.error(
-                    DiagnosticCode::InvalidStatement,
-                    range,
-                    "NOT AGGREGATE does not apply to a COLUMNS parameter",
-                );
             }
             return;
         }
@@ -859,6 +841,38 @@ impl Validator {
                 "INOUT parameters are only supported for SELECTION; variable INOUT parameters are not supported",
             )
             .help("accept `(value T NOT AGGREGATE, OUT on_change STREAM (value T))` and pass `(v, &v)`");
+        }
+    }
+
+    /// Validate a `COLUMNS` / `COLUMNS<T>` selector over `GROUP ROWS`.
+    fn group_columns_selector(
+        &mut self,
+        parameter: &ast::Parameter,
+        selector: &ast::SelectorType,
+        bare_column_msg: &str,
+        bare_column_help: &str,
+    ) {
+        if selector.of_kw().is_some() || selector.name_ref().is_some() {
+            self.error(
+                DiagnosticCode::InvalidStatement,
+                selector.range(),
+                "`OF <table_param>` on a column selector belongs to a TABLE FUNCTION",
+            )
+            .help("write `COLUMNS` or `COLUMNS<T>` without `OF`");
+        } else if selector.column_kw().is_some() {
+            self.error(
+                DiagnosticCode::InvalidStatement,
+                selector.range(),
+                bare_column_msg,
+            )
+            .help(bare_column_help);
+        }
+        if let Some(range) = tokens_range(parameter.syntax(), &[NOT_KW], AGGREGATE_KW) {
+            self.error(
+                DiagnosticCode::InvalidStatement,
+                range,
+                "NOT AGGREGATE does not apply to a COLUMNS parameter",
+            );
         }
     }
 
@@ -954,30 +968,12 @@ impl Validator {
                     }
                 }
                 FunctionKind::Aggregate => {
-                    if selector.of_kw().is_some() || selector.name_ref().is_some() {
-                        self.error(
-                            DiagnosticCode::InvalidStatement,
-                            selector.range(),
-                            "`OF <table_param>` on a column selector belongs to a TABLE FUNCTION",
-                        )
-                        .help("write `COLUMNS` or `COLUMNS<T>` without `OF`");
-                    } else if selector.column_kw().is_some() {
-                        self.error(
-                            DiagnosticCode::InvalidStatement,
-                            selector.range(),
-                            "bare `COLUMN` is not supported in an AGGREGATE FUNCTION",
-                        )
-                        .help(
-                            "write `name T` or `name ANY TYPE` for a single column, or `COLUMNS` / `COLUMNS<T>` for a column list",
-                        );
-                    }
-                    if let Some(range) = tokens_range(parameter.syntax(), &[NOT_KW], AGGREGATE_KW) {
-                        self.error(
-                            DiagnosticCode::InvalidStatement,
-                            range,
-                            "NOT AGGREGATE does not apply to a COLUMNS parameter",
-                        );
-                    }
+                    self.group_columns_selector(
+                        &parameter,
+                        &selector,
+                        "bare `COLUMN` is not supported in an AGGREGATE FUNCTION",
+                        "write `name T` or `name ANY TYPE` for a single column, or `COLUMNS` / `COLUMNS<T>` for a column list",
+                    );
                 }
                 FunctionKind::Scalar | FunctionKind::Window => {
                     self.error(

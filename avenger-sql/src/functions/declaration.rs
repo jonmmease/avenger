@@ -8,25 +8,24 @@ use std::{
 use datafusion::{
     arrow::datatypes::{DataType, Field, FieldRef},
     common::{
-        internal_err, plan_datafusion_err, plan_err,
+        Column, DFSchema, Result, internal_err, plan_datafusion_err, plan_err,
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
-        Column, DFSchema, Result,
     },
     logical_expr::{
+        Accumulator, AggregateUDF, AggregateUDFImpl, DocSection, Documentation,
+        DocumentationBuilder, Expr, ExprSchemable, Signature, Volatility,
         expr::{AggregateFunction, AggregateFunctionParams, ScalarFunction},
         function::{AccumulatorArgs, AggregateFunctionSimplification},
         simplify::SimplifyContext,
         utils::AggregateOrderSensitivity,
-        Accumulator, AggregateUDF, AggregateUDFImpl, DocSection, Documentation,
-        DocumentationBuilder, Expr, ExprSchemable, Signature, Volatility,
     },
 };
 
 use avenger_chart::functions::{
-    Arg, ArgError, Channel, ChannelArg, Conditional, Kind, Mark, Reason, COORD,
+    Arg, ArgError, COORD, Channel, ChannelArg, Conditional, Kind, Mark, Reason,
 };
-use avenger_chart::{chart_field, CoordKind};
-use avenger_chart_datafusion::functions::{simple_filter, MarkInstance};
+use avenger_chart::{CoordKind, chart_field};
+use avenger_chart_datafusion::functions::{MarkInstance, simple_filter};
 use prost::Message;
 
 /// The documentation section of the mark functions.
@@ -71,7 +70,7 @@ impl MarkDeclaration {
         }
         documentation = documentation.with_argument(
             crate::library::avenger::DETAIL,
-            "Level-of-detail columns (`detail => col` or `detail => [col1, col2]`): split path series, join lifted `GROUP BY` keys, and travel in the layer table for tooltips without affecting `keys`.",
+            crate::library::avenger::DETAIL_DOC,
         );
         documentation = documentation.with_argument(
             COORD,
@@ -189,21 +188,8 @@ fn unbound_mark(spec: &'static Mark, params: &AggregateFunctionParams, schema: &
             return true;
         }
     }
-    // Properties and options are plan-time constants.
-    if args
-        .by_ref()
-        .take(spec.properties.len() + spec.options.len())
-        .any(super::holds_variable)
-    {
-        return true;
-    }
-    // Skip the `detail` carrier argument (column refs do not make a mark unbound).
-    if args.next().is_some_and(|arg| {
-        super::kind::unwrap_detail_columns(arg).is_none() && super::holds_variable(arg)
-    }) {
-        return true;
-    }
-    // Remaining arguments are coord and selections — all plan-time constants.
+    // Remaining arguments are properties, options, `detail` (column refs only), `coord`, and
+    // selections — none of which hold variables in a bound `__detail_columns` carrier.
     args.any(super::holds_variable)
 }
 

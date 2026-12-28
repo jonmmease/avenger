@@ -326,128 +326,83 @@ impl Pass<'_> {
                 read.columns = caller_columns.clone();
             }
         }
-        // The id of the mark (explicit or generated), qualified in an instance. Deduplicate by
-        // `(mark, instance)` so two instances of a component with an anonymous mark each record
-        // their own write.
-        let id = (named(list, "id")
-            .and_then(|expr| string(&expr))
-            .or_else(|| generated.map(str::to_string)))
-        .map(|id| self.instance_qualified(&id));
-        let known = (self.selection_writes.iter())
-            .any(|write| write.mark == range && write.instance == self.instance);
-        if self.defining || known {
-            return;
-        }
-        let selects = self
-            .select_calls(list)
-            .into_iter()
-            .map(|call| (call, None))
-            .chain(
-                forwarded_selects
-                    .iter()
-                    .map(|fs| (fs.call.clone(), fs.selection.clone())),
-            );
-        for (select, pre_resolved) in selects {
-            let first = (select.arg_list()).and_then(|list| list.arguments().next());
-            let Some((selection, _)) = first.and_then(|arg| match arg {
-                ast::Argument::Arg(arg) => single_name(&arg.expr()?),
-                _ => None,
-            }) else {
-                continue;
-            };
-            let column = |channel: &str| {
-                (columns.iter())
-                    .find(|(name, _)| name == channel)
-                    .map(|(_, column)| column.clone())
-            };
-            let positions = || {
-                Some(
-                    POSITIONS
-                        .iter()
-                        .filter_map(|channel| column(channel))
-                        .collect(),
-                )
-            };
-            let kind = named(select.arg_list().as_ref(), "type");
-            let kind = kind.as_ref().and_then(|kind| match kind {
-                ast::Expr::CallExpr(call) => Some((call_name(call)?, call.arg_list())),
-                _ => None,
-            });
-            let fields = match kind {
-                None => positions(),
-                Some((name, list)) if name == "interval" => {
-                    match named(list.as_ref(), "channels").and_then(|channels| strings(&channels)) {
-                        Some(channels) => channels.iter().map(|channel| column(channel)).collect(),
-                        None => positions(),
-                    }
-                }
-                // A click and a lasso select through their channels. Without them, a click and
-                // a keyed lasso select by the keys of their mark, and another lasso by both
-                // positions.
-                Some((name, options)) if name == "point" || name == "lasso" => {
-                    let channels =
-                        named(options.as_ref(), "channels").and_then(|items| strings(&items));
-                    let keyed = name == "point"
-                        || named(options.as_ref(), "keyed").is_some_and(|keyed| {
-                            keyed
-                                .syntax()
-                                .text()
-                                .to_string()
-                                .eq_ignore_ascii_case("true")
-                        });
-                    match channels {
-                        Some(channels) => channels.iter().map(|channel| column(channel)).collect(),
-                        None if keyed => {
-                            let keys = named(list, "keys").and_then(|keys| strings(&keys));
-                            if keys.is_none() {
-                                self.error(
-                                    select.syntax().text_range(),
-                                    format!(
-                                        "{name}() selects instances by the `keys` of its mark, \
-                                         which names none: name the `channels` that it selects \
-                                         through, or give the mark its `keys`, as \
-                                         `keys => ['id']`"
-                                    ),
-                                );
+        self.record_tool_selections(
+            list,
+            forwarded_selects,
+            generated,
+            range,
+            scope,
+            |pass, select| {
+                let column = |channel: &str| {
+                    (columns.iter())
+                        .find(|(name, _)| name == channel)
+                        .map(|(_, column)| column.clone())
+                };
+                let positions = || {
+                    Some(
+                        POSITIONS
+                            .iter()
+                            .filter_map(|channel| column(channel))
+                            .collect(),
+                    )
+                };
+                let kind = named(select.arg_list().as_ref(), "type");
+                let kind = kind.as_ref().and_then(|kind| match kind {
+                    ast::Expr::CallExpr(call) => Some((call_name(call)?, call.arg_list())),
+                    _ => None,
+                });
+                match kind {
+                    None => positions(),
+                    Some((name, list)) if name == "interval" => {
+                        match named(list.as_ref(), "channels")
+                            .and_then(|channels| strings(&channels))
+                        {
+                            Some(channels) => {
+                                channels.iter().map(|channel| column(channel)).collect()
                             }
-                            keys
+                            None => positions(),
                         }
-                        None => positions(),
                     }
+                    // A click and a lasso select through their channels. Without them, a click and
+                    // a keyed lasso select by the keys of their mark, and another lasso by both
+                    // positions.
+                    Some((name, options)) if name == "point" || name == "lasso" => {
+                        let channels =
+                            named(options.as_ref(), "channels").and_then(|items| strings(&items));
+                        let keyed = name == "point"
+                            || named(options.as_ref(), "keyed").is_some_and(|keyed| {
+                                keyed
+                                    .syntax()
+                                    .text()
+                                    .to_string()
+                                    .eq_ignore_ascii_case("true")
+                            });
+                        match channels {
+                            Some(channels) => {
+                                channels.iter().map(|channel| column(channel)).collect()
+                            }
+                            None if keyed => {
+                                let keys = named(list, "keys").and_then(|keys| strings(&keys));
+                                if keys.is_none() {
+                                    pass.error(
+                                        select.syntax().text_range(),
+                                        format!(
+                                            "{name}() selects instances by the `keys` of its mark, \
+                                             which names none: name the `channels` that it selects \
+                                             through, or give the mark its `keys`, as \
+                                             `keys => ['id']`"
+                                        ),
+                                    );
+                                }
+                                keys
+                            }
+                            None => positions(),
+                        }
+                    }
+                    Some(_) => None,
                 }
-                Some(_) => None,
-            };
-            // Inside a component body, only selections bound through the instance's targets are in
-            // scope; do not fall back to outer script selections. Forwarded `select(...)` calls
-            // already resolved their selection in the caller's scope.
-            let bound = match pre_resolved {
-                Some(sel) => sel,
-                None => match self.instance {
-                    Some(instance) => {
-                        let Some(bound) = self.instance_variable(instance, &selection) else {
-                            continue;
-                        };
-                        bound
-                    }
-                    None => selection.to_string(),
-                },
-            };
-            let selection = (self.selections.iter())
-                .find(|declared| declared.name.eq_ignore_ascii_case(&bound))
-                .map_or(bound, |declared| declared.name.clone());
-            if let Some(owner) = &id {
-                self.record_panel(&selection, owner, scope);
-            }
-            self.selection_writes.push(Write {
-                selection,
-                fields,
-                id: id.clone(),
-                statement: self.statement,
-                mark: range,
-                instance: self.instance,
-                writer: Writer::Tool,
-            });
-        }
+            },
+        );
     }
 
     /// Records the plot-level `select(...)` tools attached to a `layer(...)` call.
@@ -458,6 +413,28 @@ impl Pass<'_> {
         generated: Option<&str>,
         range: TextRange,
         scope: super::expr::Scope,
+    ) {
+        self.record_tool_selections(
+            list,
+            forwarded_selects,
+            generated,
+            range,
+            scope,
+            |_, _| None,
+        );
+    }
+
+    /// Records `select(...)` tool writes (direct and forwarded) for a mark or `layer(...)` call.
+    /// Deduplicates by `(mark, instance)` so two instances of a component with an anonymous mark
+    /// each record their own write.
+    fn record_tool_selections(
+        &mut self,
+        list: Option<&ast::ArgList>,
+        forwarded_selects: &[super::component::ForwardedSelect],
+        generated: Option<&str>,
+        range: TextRange,
+        scope: super::expr::Scope,
+        mut fields_for: impl FnMut(&mut Self, &ast::CallExpr) -> Option<Vec<String>>,
     ) {
         let known = (self.selection_writes.iter())
             .any(|write| write.mark == range && write.instance == self.instance);
@@ -485,6 +462,10 @@ impl Pass<'_> {
             }) else {
                 continue;
             };
+            let fields = fields_for(self, &select);
+            // Inside a component body, only selections bound through the instance's targets are in
+            // scope; do not fall back to outer script selections. Forwarded `select(...)` calls
+            // already resolved their selection in the caller's scope.
             let bound = match pre_resolved {
                 Some(sel) => sel,
                 None => match self.instance {
@@ -505,7 +486,7 @@ impl Pass<'_> {
             }
             self.selection_writes.push(Write {
                 selection,
-                fields: None,
+                fields,
                 id: id.clone(),
                 statement: self.statement,
                 mark: range,

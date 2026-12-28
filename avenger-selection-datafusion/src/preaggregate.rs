@@ -433,25 +433,14 @@ fn still(plan: &LogicalPlan, focus: &Focus) -> bool {
     still
 }
 
-/// The options of the `selected` call of the site `filter`.
-fn site_options(filter: &Filter, focus: &Focus) -> Result<Options> {
-    let args = moving_call(&filter.predicate, focus).expect("a site has a call");
-    Options::parse(&fold_options(args, filter.input.schema())?)
-}
-
 /// Whether the call of the site `site` skips the moving owner's clauses: it excludes its own
 /// owner, the moving owner, which is not faceted, or it lists the owner in `without`.
 fn unaffected(site: &LogicalPlan, focus: &Focus) -> Result<bool> {
     let LogicalPlan::Filter(filter) = site else {
         return Ok(false);
     };
-    let options = site_options(filter, focus)?.selected;
-    let own = options.exclude_own.contains(&focus.owner) && !options.faceted;
-    let skipped = options
-        .without
-        .iter()
-        .any(|excluded| avenger_selection::owner_matches(excluded, &focus.owner));
-    Ok(own || skipped)
+    let args = moving_call(&filter.predicate, focus).expect("a site has a call");
+    Ok(selected_call_status(args, filter.input.schema(), focus)? == CallStatus::Unaffected)
 }
 
 /// The aggregate-state family of an aggregate function's name.
@@ -596,17 +585,13 @@ fn plan_reads_moving_owner(plan: &LogicalPlan, focus: &Focus) -> Result<bool> {
     Ok(reads)
 }
 
-/// Whether `expr` references any column whose schema index satisfies `is_flagged`.
-fn expr_uses_flagged_col(
-    expr: &Expr,
-    schema: &DFSchema,
-    is_flagged: impl Fn(usize) -> bool,
-) -> bool {
+/// Whether `expr` references any column carrying a lifted projection origin.
+fn expr_uses_lifted_col(expr: &Expr, schema: &DFSchema, origins: &[Option<usize>]) -> bool {
     let mut found = false;
     let _ = expr.apply(|node| {
         if let Expr::Column(col) = node {
             if let Some(idx) = schema.maybe_index_of_column(col) {
-                if is_flagged(idx) {
+                if origins.get(idx).copied().flatten().is_some() {
                     found = true;
                     return Ok(TreeNodeRecursion::Stop);
                 }
@@ -663,6 +648,7 @@ struct CarryColumn {
     start_step: usize,
     source_col: Column,
     hygienic_name: String,
+    projected: bool,
 }
 
 /// The site under `aggregate` and its strategy, or `None` when neither an upstream filter nor an
@@ -761,9 +747,7 @@ fn analyze(aggregate: &Aggregate, focus: &Focus) -> Result<Option<(Vec<LogicalPl
     for (step_idx, step) in chain.iter().enumerate() {
         match step {
             LogicalPlan::Filter(filter) => {
-                if expr_uses_flagged_col(&filter.predicate, filter.input.schema(), |idx| {
-                    origins.get(idx).copied().flatten().is_some()
-                }) {
+                if expr_uses_lifted_col(&filter.predicate, filter.input.schema(), &origins) {
                     if has_lifted_upstream || has_lifted_proj_filter {
                         return direct_at(upstream_site, DirectReason::UnsupportedOperator);
                     }
@@ -774,9 +758,7 @@ fn analyze(aggregate: &Aggregate, focus: &Focus) -> Result<Option<(Vec<LogicalPl
                         if reads_focus(&part, focus) {
                             return direct_at(upstream_site, DirectReason::UnsupportedOperator);
                         }
-                        if expr_uses_flagged_col(&part, filter.input.schema(), |idx| {
-                            origins.get(idx).copied().flatten().is_some()
-                        }) {
+                        if expr_uses_lifted_col(&part, filter.input.schema(), &origins) {
                             proj_focus_count += 1;
                             let Some(lp_idx) =
                                 bare_origin_of(&part, filter.input.schema(), &origins)
@@ -823,9 +805,7 @@ fn analyze(aggregate: &Aggregate, focus: &Focus) -> Result<Option<(Vec<LogicalPl
                         continue;
                     }
                     if reads_focus(inner, focus) {
-                        if expr_uses_flagged_col(inner, in_schema, |idx| {
-                            origins.get(idx).copied().flatten().is_some()
-                        }) {
+                        if expr_uses_lifted_col(inner, in_schema, &origins) {
                             return direct_at(upstream_site, DirectReason::UnsupportedAggregate);
                         }
                         match classify_focus_predicate(
@@ -857,9 +837,7 @@ fn analyze(aggregate: &Aggregate, focus: &Focus) -> Result<Option<(Vec<LogicalPl
                         }
                         continue;
                     }
-                    if expr_uses_flagged_col(inner, in_schema, |idx| {
-                        origins.get(idx).copied().flatten().is_some()
-                    }) {
+                    if expr_uses_lifted_col(inner, in_schema, &origins) {
                         return direct_at(upstream_site, DirectReason::UnsupportedAggregate);
                     }
                     if !immutable(inner, focus) {
@@ -879,15 +857,14 @@ fn analyze(aggregate: &Aggregate, focus: &Focus) -> Result<Option<(Vec<LogicalPl
     // in its own expressions, bail early before checking aggregate families/groups.
     let agg_reads_focus = aggregate.group_expr.iter().any(|e| reads_focus(e, focus))
         || aggregate.aggr_expr.iter().any(|e| reads_focus(e, focus));
-    let agg_uses_proj_focus = aggregate.group_expr.iter().any(|e| {
-        expr_uses_flagged_col(e, aggregate.input.schema(), |idx| {
-            origins.get(idx).copied().flatten().is_some()
-        })
-    }) || aggregate.aggr_expr.iter().any(|e| {
-        expr_uses_flagged_col(e, aggregate.input.schema(), |idx| {
-            origins.get(idx).copied().flatten().is_some()
-        })
-    });
+    let agg_uses_proj_focus = aggregate
+        .group_expr
+        .iter()
+        .any(|e| expr_uses_lifted_col(e, aggregate.input.schema(), &origins))
+        || aggregate
+            .aggr_expr
+            .iter()
+            .any(|e| expr_uses_lifted_col(e, aggregate.input.schema(), &origins));
     if !has_lifted_upstream && !has_lifted_proj_filter && !agg_reads_focus && !agg_uses_proj_focus {
         if has_unaffected_other || !unaffected_filter_sites.is_empty() {
             return Ok(Some((all_sites(&None), Strategy::Unaffected)));
@@ -901,9 +878,7 @@ fn analyze(aggregate: &Aggregate, focus: &Focus) -> Result<Option<(Vec<LogicalPl
         matches!(expr, Expr::GroupingSet(_))
             || reads_focus(expr, focus)
             || !immutable(expr, focus)
-            || expr_uses_flagged_col(expr, input_schema, |idx| {
-                origins.get(idx).copied().flatten().is_some()
-            })
+            || expr_uses_lifted_col(expr, input_schema, &origins)
     }) {
         return direct_at(upstream_site, DirectReason::UnsupportedAggregate);
     }
@@ -938,9 +913,7 @@ fn analyze(aggregate: &Aggregate, focus: &Focus) -> Result<Option<(Vec<LogicalPl
             || null_treatment.is_some()
             || reads_focus(arg, focus)
             || !immutable(arg, focus)
-            || expr_uses_flagged_col(arg, input_schema, |idx| {
-                origins.get(idx).copied().flatten().is_some()
-            })
+            || expr_uses_lifted_col(arg, input_schema, &origins)
         {
             return direct_at(upstream_site, DirectReason::UnsupportedAggregate);
         }
@@ -955,9 +928,7 @@ fn analyze(aggregate: &Aggregate, focus: &Focus) -> Result<Option<(Vec<LogicalPl
             let mut kept_conjuncts = Vec::with_capacity(conjuncts.len());
             for part in conjuncts {
                 let direct_read = reads_focus(&part, focus);
-                let proj_read = expr_uses_flagged_col(&part, input_schema, |idx| {
-                    origins.get(idx).copied().flatten().is_some()
-                });
+                let proj_read = expr_uses_lifted_col(&part, input_schema, &origins);
                 if direct_read && proj_read {
                     return direct_at(upstream_site, DirectReason::UnsupportedAggregate);
                 }
@@ -1118,6 +1089,7 @@ fn analyze(aggregate: &Aggregate, focus: &Focus) -> Result<Option<(Vec<LogicalPl
             start_step: key_step,
             source_col: Column::new(qualifier.cloned(), field.name()),
             hygienic_name: hygienic_name.clone(),
+            projected: false,
         });
         key_sources.push((None, Some(hygienic_name)));
     }
@@ -1138,32 +1110,30 @@ fn analyze(aggregate: &Aggregate, focus: &Focus) -> Result<Option<(Vec<LogicalPl
     };
 
     for (step_idx, step) in chain.iter().enumerate() {
-        // Carry columns starting at this step are projected from `cells_input.schema()`.
-        let step_carries: Vec<Expr> = carries
-            .iter()
-            .filter(|c| step_idx >= c.start_step)
-            .map(|c| {
-                let expr = if step_idx == c.start_step {
-                    let (q, f) = cells_input
-                        .schema()
-                        .qualified_field_with_unqualified_name(&c.source_col.name)?;
-                    Expr::Column(Column::new(q.cloned(), f.name()))
-                } else {
-                    let (q, f) = cells_input
-                        .schema()
-                        .qualified_field_with_unqualified_name(&c.hygienic_name)?;
-                    Expr::Column(Column::new(q.cloned(), f.name()))
-                };
-                Ok(expr.alias(&c.hygienic_name))
-            })
-            .collect::<Result<Vec<_>>>()?;
-
         cells_input = match step {
             LogicalPlan::Filter(filter) => LogicalPlan::Filter(Filter::try_new(
                 filter.predicate.clone(),
                 Arc::new(cells_input),
             )?),
             LogicalPlan::Projection(projection) => {
+                // Only inject carried columns at `Projection` nodes; non-projection steps
+                // (`Filter`, `SubqueryAlias`, `SharedNode`) pass input columns through untouched.
+                let step_carries: Vec<Expr> = carries
+                    .iter_mut()
+                    .filter(|c| step_idx >= c.start_step)
+                    .map(|c| {
+                        let lookup = if c.projected {
+                            c.hygienic_name.as_str()
+                        } else {
+                            c.source_col.name.as_str()
+                        };
+                        let (q, f) = cells_input
+                            .schema()
+                            .qualified_field_with_unqualified_name(lookup)?;
+                        c.projected = true;
+                        Ok(Expr::Column(Column::new(q.cloned(), f.name())).alias(&c.hygienic_name))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
                 let mut exprs: Vec<Expr> = projection.expr.clone();
                 for lp in lifted_projs.iter().filter(|lp| lp.step_idx == step_idx) {
                     let target = &mut exprs[lp.expr_idx];

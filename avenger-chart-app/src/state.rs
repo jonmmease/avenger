@@ -774,20 +774,18 @@ impl ChartAppState {
                     (&layer.identity, layer.marks.clone(), &layer.coords)
                 }
             };
-            let titles = (declaration.titles.iter())
-                .flat_map(|(position, column, title)| {
-                    let marks = plot.layers.get(*position).map(|layer| &layer.marks);
-                    (marks.into_iter().flatten())
-                        .map(|mark| (mark.clone(), column.clone(), title.clone()))
-                })
-                .collect();
-            let aliases = (declaration.aliases.iter())
-                .flat_map(|(position, column, external)| {
-                    let marks = plot.layers.get(*position).map(|layer| &layer.marks);
-                    (marks.into_iter().flatten())
-                        .map(|mark| (mark.clone(), column.clone(), external.clone()))
-                })
-                .collect();
+            let expand = |entries: &[(usize, String, String)]| {
+                entries
+                    .iter()
+                    .flat_map(|(position, column, value)| {
+                        let marks = plot.layers.get(*position).map(|layer| &layer.marks);
+                        (marks.into_iter().flatten())
+                            .map(|mark| (mark.clone(), column.clone(), value.clone()))
+                    })
+                    .collect()
+            };
+            let titles = expand(&declaration.titles);
+            let aliases = expand(&declaration.aliases);
             Some(Declared {
                 index: declaration.plot,
                 plot,

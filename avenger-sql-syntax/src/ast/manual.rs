@@ -447,29 +447,25 @@ impl ParamType {
         let ParamType::Type(Type::ArrayType(arr)) = self else {
             return false;
         };
-        let Some(Type::NamedType(named)) = arr.ty() else {
-            return false;
-        };
-        named.type_args().is_none()
-            && named.type_params().is_none()
-            && named
-                .name_ref()
-                .and_then(|n| n.text())
-                .is_some_and(|t| t.eq_ignore_ascii_case("TOOL"))
+        arr.ty().is_some_and(|ty| is_tool_named(&ty))
     }
 
     /// Whether the type is bare `TOOL` (case-insensitive, with no type args or params).
     pub fn is_bare_tool(&self) -> bool {
-        let ParamType::Type(Type::NamedType(named)) = self else {
-            return false;
-        };
-        named.type_args().is_none()
-            && named.type_params().is_none()
-            && named
-                .name_ref()
-                .and_then(|n| n.text())
-                .is_some_and(|t| t.eq_ignore_ascii_case("TOOL"))
+        matches!(self, ParamType::Type(ty) if is_tool_named(ty))
     }
+}
+
+fn is_tool_named(ty: &Type) -> bool {
+    let Type::NamedType(named) = ty else {
+        return false;
+    };
+    named.type_args().is_none()
+        && named.type_params().is_none()
+        && named
+            .name_ref()
+            .and_then(|n| n.text())
+            .is_some_and(|t| t.eq_ignore_ascii_case("TOOL"))
 }
 
 impl Parameter {

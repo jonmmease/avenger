@@ -490,18 +490,7 @@ fn reference(create: &ast::CreateFunctionStmt, family: Family, name: &str) -> Op
         let values = (parameter_options.as_ref())
             .map(crate::data::options_values)
             .unwrap_or_default();
-        let ty = match parameter.param_type()? {
-            ast::ParamType::Type(ty) => type_text(ty.syntax()),
-            ast::ParamType::MeasureType(measure) => match measure.ty() {
-                Some(ty) => format!("MEASURE<{}>", type_text(ty.syntax())),
-                None => "MEASURE<ANY>".to_string(),
-            },
-            ast::ParamType::SelectorType(s) if s.columns_kw().is_some() => match s.ty() {
-                Some(ty) => format!("COLUMNS<{}>", type_text(ty.syntax())),
-                None => "COLUMNS".to_string(),
-            },
-            _ => "ANY".to_string(),
-        };
+        let ty = param_type_text(&parameter.param_type()?);
         let accept = match values.is_empty() {
             true => ty,
             false => format!("ONEOF({})", values.join(", ")),
@@ -611,18 +600,7 @@ fn component_reference(create: &ast::CreateComponentStmt, name: &str) -> Option<
             .unwrap_or_default();
         let param_type = parameter.param_type()?;
         let is_any = matches!(param_type, ast::ParamType::AnyType(_));
-        let ty = match param_type {
-            ast::ParamType::Type(ty) => type_text(ty.syntax()),
-            ast::ParamType::MeasureType(measure) => match measure.ty() {
-                Some(ty) => format!("MEASURE<{}>", type_text(ty.syntax())),
-                None => "MEASURE<ANY>".to_string(),
-            },
-            ast::ParamType::SelectorType(s) if s.columns_kw().is_some() => match s.ty() {
-                Some(ty) => format!("COLUMNS<{}>", type_text(ty.syntax())),
-                None => "COLUMNS".to_string(),
-            },
-            _ => "ANY".to_string(),
-        };
+        let ty = param_type_text(&param_type);
         let accept = match values.is_empty() {
             true => ty,
             false => format!("ONEOF({})", values.join(", ")),
@@ -680,6 +658,21 @@ fn component_reference(create: &ast::CreateComponentStmt, name: &str) -> Option<
         function = function.example(&query, &result);
     }
     Some(function)
+}
+
+fn param_type_text(param_type: &ast::ParamType) -> String {
+    match param_type {
+        ast::ParamType::Type(ty) => type_text(ty.syntax()),
+        ast::ParamType::MeasureType(measure) => match measure.ty() {
+            Some(ty) => format!("MEASURE<{}>", type_text(ty.syntax())),
+            None => "MEASURE<ANY>".to_string(),
+        },
+        ast::ParamType::SelectorType(s) if s.columns_kw().is_some() => match s.ty() {
+            Some(ty) => format!("COLUMNS<{}>", type_text(ty.syntax())),
+            None => "COLUMNS".to_string(),
+        },
+        _ => "ANY".to_string(),
+    }
 }
 
 /// The text of a type as a form writes it: on one line, without the backquotes of its names.
