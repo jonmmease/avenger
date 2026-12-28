@@ -9,7 +9,7 @@ use std::sync::Arc;
 use arrow::array::{ArrayRef, Float64Array, Int64Array, ListArray, RecordBatch, StringArray};
 use arrow::buffer::OffsetBuffer;
 use arrow::datatypes::{DataType, Field, Schema};
-use avenger_chart::{charts_from_arrow, layer::LayerRef, proto, Chart, Decode};
+use avenger_chart::{Chart, Decode, charts_from_arrow, layer::LayerRef, proto};
 use avenger_sql::catalog::MemoryCatalog;
 use datafusion::datasource::MemTable;
 use datafusion::prelude::SessionContext;
@@ -140,7 +140,7 @@ async fn lifted_mark_groups_by_detail_and_supports_order_by_and_series_window() 
     ])
     .unwrap();
     let chart = run_chart(
-        batch,
+        batch.clone(),
         "FROM t |> AGGREGATE mark_bar(x => carrier, y => AVG(delay), detail => [origin] ORDER BY origin) AS chart;",
     )
     .await;
@@ -151,20 +151,8 @@ async fn lifted_mark_groups_by_detail_and_supports_order_by_and_series_window() 
     assert!(cols.contains(&"origin".to_string()));
 
     // `OVER series` partition includes `detail` columns.
-    let batch2 = RecordBatch::try_from_iter([
-        (
-            "carrier",
-            Arc::new(StringArray::from(vec!["AA", "AA", "AA"])) as ArrayRef,
-        ),
-        (
-            "origin",
-            Arc::new(StringArray::from(vec!["JFK", "JFK", "LAX"])),
-        ),
-        ("delay", Arc::new(Float64Array::from(vec![10.0, 20.0, 5.0]))),
-    ])
-    .unwrap();
     let chart = run_chart(
-        batch2,
+        batch.slice(0, 3),
         "FROM t |> AGGREGATE mark_bar(x => carrier, y => SUM(AVG(delay)) OVER series, detail => [origin]) AS chart;",
     )
     .await;

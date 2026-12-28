@@ -30,18 +30,18 @@
 use std::sync::Arc;
 
 use avenger_chart::{
-    functions::{
-        channel_function, channel_functions, compositions, constructor as chart_constructor,
-        constructors as constructors_of_chart, marks, Accept as ChartAccept, ChannelFunction,
-        Class, Composition, Kind, Param as ChartParam, Shape, COORD,
-    },
     CoordKind,
+    functions::{
+        Accept as ChartAccept, COORD, ChannelFunction, Class, Composition, Kind,
+        Param as ChartParam, Shape, channel_function, channel_functions, compositions,
+        constructor as chart_constructor, constructors as constructors_of_chart, marks,
+    },
 };
 use avenger_datafusion_transforms::{
+    OptionError, Reads,
     bin::{self, BinOptions},
     table_function::constant,
     timeunit::{self, TimeUnitOptions, Unit, UnitCalendar, WeekStart},
-    OptionError, Reads,
 };
 use datafusion::{
     arrow::{
@@ -53,12 +53,13 @@ use datafusion::{
 };
 
 use super::{
+    Builds, DefaultWindow, Family, Function, Need, Planned, Takes,
     form::{Accept, Arity, FormArg, Signature, Ty},
-    null, Builds, DefaultWindow, Family, Function, Need, Planned, Takes,
+    null,
 };
 use crate::functions::{
     combine::CombineFunction,
-    composition::{aggregate_name, CompositionDeclaration},
+    composition::{CompositionDeclaration, aggregate_name},
     constructor::ConstructorFunction,
     declaration::MarkDeclaration,
     kind::{ChannelUdf, KindFunction},
@@ -68,8 +69,7 @@ use crate::functions::{
 const CHART_DOC: &str = "A column of charts, one for each row of the group.";
 
 /// The doc of the key of a facet.
-const KEY_DOC: &str =
-    "The key of each chart, whose values the facet lays out and labels, and whose \
+const KEY_DOC: &str = "The key of each chart, whose values the facet lays out and labels, and whose \
      column names the facet.";
 
 /// The note of a layer or a concat on the order of its charts.
@@ -82,13 +82,11 @@ const COORD_DOC: &str =
 
 /// The names and doc of the `detail`, `tools`, and `controls` parameters on marks and `layer`.
 pub(crate) const DETAIL: &str = "detail";
-const DETAIL_DOC: &str =
-    "Level-of-detail columns (`detail => col` or `detail => [col1, col2]`): split path series, \
+pub(crate) const DETAIL_DOC: &str = "Level-of-detail columns (`detail => col` or `detail => [col1, col2]`): split path series, \
      join lifted `GROUP BY` keys, and travel in the layer table for tooltips without affecting `keys`.";
 pub(crate) const TOOLS: &str = "tools";
 pub(crate) const CONTROLS: &str = "controls";
-const CONTROLS_DOC: &str =
-    "An array of widgets, components, `layout(...)` or `text_box(...)` calls. Wrap a control in `item(..., position => 'absolute', top => 8, right => 8)` to float it over the host. Use `layout(mark_symbol(...), ...)` for a separate plot. Widgets and components accept `orient`.";
+const CONTROLS_DOC: &str = "An array of widgets, components, `layout(...)` or `text_box(...)` calls. Wrap a control in `item(..., position => 'absolute', top => 8, right => 8)` to float it over the host. Use `layout(mark_symbol(...), ...)` for a separate plot. Widgets and components accept `orient`.";
 
 /// Wraps `base` and `overlays` in a scalar `layer` call with all plot options left unset so
 /// `base`'s own plot options apply.
@@ -1819,21 +1817,20 @@ fn bin_window(o: &Options) -> Result<TransformWindow, super::CallError> {
 
 /// The window of a call of `timeunit`.
 fn timeunit_window(o: &Options) -> Result<TransformWindow, super::CallError> {
-    let week_start = match o.integer("week_start")? {
-        Some(n) => match WeekStart::from_number(n) {
-            Some(day) => Some(day),
-            None => {
-                return Err(o.call.error_at(
+    let week_start =
+        match o.integer("week_start")? {
+            Some(n) => match WeekStart::from_number(n) {
+                Some(day) => Some(day),
+                None => return Err(o.call.error_at(
                     o.index("week_start"),
                     format!(
                         "The week_start of timeunit is a day from 1 for Sunday to 7 for Saturday, \
                          not {n}"
                     ),
-                ))
-            }
-        },
-        None => None,
-    };
+                )),
+            },
+            None => None,
+        };
     let (unit, min_unit) = (o.unit("unit")?, o.unit("min_unit")?);
     let mut options = TimeUnitOptions {
         unit: unit.map(|(unit, _)| unit),
