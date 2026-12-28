@@ -376,6 +376,7 @@ pub(crate) fn tooltips() -> Tooltips<ChartAppState> {
                 .flat_map(|declared| {
                     let marks = declared.marks.clone();
                     let titles = declared.titles.clone();
+                    let aliases = declared.aliases.clone();
                     let excluded: Vec<String> = declared
                         .tools
                         .iter()
@@ -398,6 +399,7 @@ pub(crate) fn tooltips() -> Tooltips<ChartAppState> {
                             {
                                 let mut target = target(tooltip).with_marks(marks.clone());
                                 target = target.with_titles(titles.clone());
+                                target = target.with_column_aliases(aliases.clone());
                                 if let Some(content) = &tooltip.content {
                                     if let Some(tag) = state.custom_tooltip_tag(content) {
                                         target = target.with_tag(tag);

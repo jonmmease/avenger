@@ -14,7 +14,7 @@ use avenger_scenegraph::marks::mark::SceneMark;
 use avenger_scenegraph::scene_graph::SceneGraph;
 use avenger_typst_label::LabelEngine;
 
-use super::content::{fields_of, value, TooltipContent};
+use super::content::{fields_of, resolve_column, value, TooltipContent, TooltipField};
 use super::draw::{
     at_pointer, highlight, instance_color, lay_out_card, place_card, Placement, TooltipCard,
     TooltipStyle,
@@ -387,12 +387,20 @@ fn content(
     engine: &LabelEngine,
 ) -> Result<TooltipContent, AvengerTooltipError> {
     let title = match &target.title {
-        Some(field) => Some(value(datum, field, target.values.as_ref(), engine)?),
+        Some(field) => {
+            let resolved = TooltipField {
+                column: resolve_column(&target.aliases, mark, &field.column).to_string(),
+                ..field.clone()
+            };
+            Some(value(datum, &resolved, target.values.as_ref(), engine)?)
+        }
         None => None,
     };
     let rows = fields_of(
         target.fields.as_deref(),
         &target.titles,
+        &target.aliases,
+        &target.external_names,
         &target.excluded_columns,
         mark,
         datum,

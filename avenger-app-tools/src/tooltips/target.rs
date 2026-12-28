@@ -40,6 +40,10 @@ pub struct InstanceTarget {
     /// The titles of the columns of a tooltip without fields, by the name of the mark and the
     /// column.
     pub(crate) titles: HashMap<(String, String), String>,
+    /// Maps `(mark_name, external_caller_name)` -> `table_column_name`.
+    pub(crate) aliases: HashMap<(String, String), String>,
+    /// Maps `(mark_name, table_column_name)` -> `external_caller_name`.
+    pub(crate) external_names: HashMap<(String, String), String>,
     pub(crate) values: Option<FieldValues>,
     pub(crate) swatch: bool,
     pub(crate) tag: Option<usize>,
@@ -68,6 +72,8 @@ impl InstanceTarget {
             title: None,
             fields: None,
             titles: HashMap::new(),
+            aliases: HashMap::new(),
+            external_names: HashMap::new(),
             values: None,
             swatch: true,
             tag: None,
@@ -130,6 +136,20 @@ impl InstanceTarget {
         self.titles = (titles.into_iter())
             .map(|(mark, column, title)| ((mark, column), title))
             .collect();
+        self
+    }
+
+    /// Maps table columns of a mark to their caller/external field names: each entry is
+    /// `(mark_name, table_column_name, external_name)`.
+    pub fn with_column_aliases(
+        mut self,
+        aliases: impl IntoIterator<Item = (String, String, String)>,
+    ) -> Self {
+        for (mark, table_col, external) in aliases {
+            self.external_names
+                .insert((mark.clone(), table_col.clone()), external.clone());
+            self.aliases.entry((mark, external)).or_insert(table_col);
+        }
         self
     }
 

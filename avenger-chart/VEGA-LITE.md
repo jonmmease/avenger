@@ -95,7 +95,7 @@ A `format` pattern in a chart of avenger-sql, on labels, a text mark, or a toolt
 | `x2`, `y2`, `theta2`, `radius2` | The same channels | `x2 => end_column` | They follow the scale of the first position and take no options |
 | `color`, `fill`, `stroke`, `opacity`, `fillOpacity`, `strokeOpacity`, `strokeWidth`, `strokeDash`, `size`, `shape`, `angle` | The same channels in snake case, with `strokeDash` as CSS's `stroke_dasharray` | `stroke_width => 2`, `stroke_dasharray => '4 2'` | `shape` also takes SVG path data |
 | `text`, `url` | `text`, `image` | `text => species` | An image is a URL or a struct of RGBA pixels |
-| `detail` | `detail` | `detail => island` | One encoding |
+| `detail` | `Layer.detail` (`repeated DetailField`) | `detail => [island, species]` | Layer-level list across all marks: splits path series, groups lifted aggregates (including `OVER series`), and carries extra tooltip columns without duplicating encoded Arrow columns |
 | `order` | The `ORDER BY` of the mark call, and the `order` channel | `mark_line(x => day, y => price, order => step ORDER BY symbol)` | `ORDER BY` gives the draw order of the rows, and `order` only the order of the rows along the path of a line or an area |
 | `tooltip` | A tooltip tool | `tools => [tooltip(fields => [field(column => 'species')])]` | No fields show every column, as `content: 'data'` does |
 | `longitude`, `latitude`, `longitude2`, `latitude2` | The same channels | `longitude => lon` | Without scales |

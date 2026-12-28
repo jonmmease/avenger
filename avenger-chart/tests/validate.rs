@@ -2004,3 +2004,63 @@ fn an_empty_grid_template_is_distinct_from_an_omitted_template() {
         assert!(err.to_string().contains("grid_template"), "{err}");
     }
 }
+
+#[test]
+fn tooltip_validates_caller_aliases_and_format_types() {
+    // Table has numeric `a` (aliased as `dep_time` via selection_field) and string `c`
+    // (aliased as `tail` via DetailField.field).
+    let make_parts = |title_col: &str, field_col: &str, format: &str| {
+        let mut parts = base();
+        parts.0.number_format_syntax = "d3".to_string();
+        parts.1 = vec![RecordBatch::try_from_iter([
+            (
+                "a",
+                Arc::new(Float64Array::from(vec![1.0, 2.0, 3.0])) as ArrayRef,
+            ),
+            ("b", Arc::new(Float64Array::from(vec![4.0, 5.0, 6.0]))),
+            ("c", Arc::new(StringArray::from(vec!["n1", "n2", "n3"]))),
+        ])
+        .unwrap()];
+        x_encoding(&mut parts.0).selection_field = "dep_time".to_string();
+        let layer = layer_mut(&mut parts.0);
+        layer.detail = vec![proto::DetailField {
+            column: "c".to_string(),
+            field: "tail".to_string(),
+            title: Some("Tail".to_string()),
+        }];
+        layer.tools = vec![proto::LayerTool {
+            kind: Some(proto::layer_tool::Kind::Tooltip(proto::Tooltip {
+                title: Some(proto::TooltipTitle {
+                    column: title_col.to_string(),
+                    ..Default::default()
+                }),
+                fields: vec![proto::TooltipField {
+                    column: field_col.to_string(),
+                    format: format.to_string(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })),
+        }];
+        parts
+    };
+
+    // Valid aliases and numeric format against aliased Float64 column `a`.
+    read(make_parts("tail", "dep_time", "%.1f")).unwrap();
+
+    // Alias `dep_time` resolves to Float64 `a`, so omitting `number_format_syntax` fails.
+    let mut no_syntax = make_parts("tail", "dep_time", "%.1f");
+    no_syntax.0.number_format_syntax.clear();
+    invalid(
+        no_syntax,
+        "root.plot.cartesian.layers[0].tools[0].tooltip.fields[0].format",
+        "number_format_syntax",
+    );
+
+    // Unknown column still rejected.
+    invalid(
+        make_parts("missing", "dep_time", ""),
+        "root.plot.cartesian.layers[0].tools[0].tooltip.title.column",
+        "no table of the plot",
+    );
+}

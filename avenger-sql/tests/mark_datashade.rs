@@ -1122,3 +1122,244 @@ FROM pts |> AGGREGATE mark_datashade(
         "expected one swatch symbol mark per legend entry"
     );
 }
+
+#[tokio::test]
+async fn mark_datashade_detail_forwards_to_scatter_and_prunes_from_raster() {
+    let catalog = catalog_with("pts", points_batch());
+    let sql_cat = "
+IMPORT MODULE avenger.raster.mark_datashade;
+CREATE TABLE titled_pts (
+  x FLOAT64,
+  y FLOAT64,
+  grp STRING,
+  label STRING OPTIONS (title = 'Point Label')
+) AS (FROM pts |> SELECT x, y, grp, label);
+FROM titled_pts |> AGGREGATE mark_datashade(
+    x => x,
+    y => y,
+    color => grp,
+    detail => [label, grp],
+    scatter_threshold => 2
+) AS chart
+";
+    let chart_cat = run_with_viewport(
+        &catalog,
+        sql_cat,
+        (400.0, 300.0),
+        1.0,
+        ("9.0", "12.0"),
+        ("2.0", "4.0"),
+    )
+    .await;
+    let resolved = chart_cat.resolve();
+    let pts_layer = resolved
+        .tree
+        .layers
+        .iter()
+        .find(|l| !l.layer.detail().is_empty())
+        .expect("scatter layer with detail");
+    let detail_fields: Vec<_> = pts_layer
+        .layer
+        .detail()
+        .iter()
+        .map(|d| (d.column.as_str(), d.field.as_str(), d.title.as_deref()))
+        .collect();
+    assert!(
+        detail_fields.iter().any(|(col, field, title)| {
+            (*col == "label" || *field == "label") && *title == Some("Point Label")
+        }),
+        "expected label DetailField with title, got {detail_fields:?}"
+    );
+    assert!(
+        detail_fields
+            .iter()
+            .any(|(col, field, _)| *col == "grp" || *field == "grp"),
+        "expected grp DetailField, got {detail_fields:?}"
+    );
+
+    // Continuous scatter mode also forwards detail and preserves ScaleView across transitions.
+    let sql_cont = "
+IMPORT MODULE avenger.raster.mark_datashade;
+FROM pts |> AGGREGATE mark_datashade(
+    x => x,
+    y => y,
+    detail => [label],
+    scatter_threshold => 2
+) AS chart
+";
+    let cont_scatter = run_with_viewport(
+        &catalog,
+        sql_cont,
+        (400.0, 300.0),
+        1.0,
+        ("0.5", "2.5"),
+        ("0.5", "2.5"),
+    )
+    .await;
+    let cont_resolved = cont_scatter.resolve();
+    assert!(
+        cont_resolved.tree.layers.iter().any(|l| {
+            l.layer
+                .detail()
+                .iter()
+                .any(|d| d.column == "label" || d.field == "label")
+        }),
+        "expected label detail on continuous scatter layer"
+    );
+    let mut evaluator =
+        ChartEvaluator::new(cont_scatter, cascade(), engine(), Registry::new()).unwrap();
+    let scatter_eval = evaluator
+        .evaluate(&HostInputs::sized(400.0, 300.0))
+        .unwrap();
+    assert!(find_images(&scatter_eval.scene).is_empty());
+    let x_view = evaluator.scale_view_mut(0, Channel::X).unwrap();
+    *x_view = x_view.clone().with_domain_interval((0.0, 120.0));
+    let y_view = evaluator.scale_view_mut(0, Channel::Y).unwrap();
+    *y_view = y_view.clone().with_domain_interval((0.0, 5.0));
+    let _ = evaluator
+        .evaluate(&HostInputs::sized(400.0, 300.0))
+        .unwrap();
+
+    let cont_raster = run_with_viewport(
+        &catalog,
+        sql_cont,
+        (400.0, 300.0),
+        1.0,
+        ("0.0", "120.0"),
+        ("0.0", "5.0"),
+    )
+    .await;
+    let prepared_raster =
+        avenger_chart_eval::PreparedChart::new(cont_raster, &engine(), &Registry::new()).unwrap();
+    evaluator
+        .install(prepared_raster, &avenger_chart_eval::UpdateOptions::new())
+        .unwrap();
+    let raster_eval = evaluator
+        .evaluate(&HostInputs::sized(400.0, 300.0))
+        .unwrap();
+    assert_eq!(find_images(&raster_eval.scene).len(), 1);
+    let views_after = evaluator.scale_views();
+    for (ch, want) in [(Channel::X, (0.0, 120.0)), (Channel::Y, (0.0, 5.0))] {
+        let (_, arr) = views_after
+            .iter()
+            .find(|(id, _)| {
+                matches!(
+                    id,
+                    avenger_chart_eval::ScaleIdentity::Plot { channel, .. } if *channel == ch
+                )
+            })
+            .unwrap_or_else(|| panic!("missing ScaleView for {ch:?}: {views_after:?}"));
+        let vals = arr.as_primitive::<Float64Type>().values();
+        assert!(
+            (vals[0] - want.0).abs() < 1e-9 && (vals[1] - want.1).abs() < 1e-9,
+            "expected {ch:?} domain {want:?}, got {vals:?}"
+        );
+    }
+
+    // Raster-only mode (`scatter_threshold => 0`): resolve every `IfNode` and verify DataFusion
+    // projection pushdown drops `label` from `full_x`, `full_y`, both `probe_count` branches, and
+    // the raster view branch.
+    let raster_only_sql = "
+IMPORT MODULE avenger.raster.mark_datashade;
+FROM pts |> AGGREGATE mark_datashade(
+    x => x,
+    y => y,
+    detail => [label],
+    scatter_threshold => 0
+) AS chart
+";
+    let analysis = analysis_in(&catalog, raster_only_sql);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let ctx = session();
+    let resolve_ifs =
+        |mut plan: datafusion::logical_expr::LogicalPlan,
+         pick: &dyn Fn(&avenger_datafusion_if::IfNode) -> usize| {
+            loop {
+                let nodes = avenger_datafusion_if::outermost(&plan).unwrap();
+                if nodes.is_empty() {
+                    return plan;
+                }
+                let chosen: std::collections::HashMap<String, usize> = nodes
+                    .into_iter()
+                    .map(|n| (n.name.clone(), pick(&n)))
+                    .collect();
+                plan = avenger_datafusion_if::choose(plan, &chosen).unwrap();
+            }
+        };
+    let mut checked = 0;
+    for stmt in &analysis.statements {
+        match &stmt.plan {
+            StatementPlan::Variable { name, plan, .. }
+                if name.ends_with(".full_x") || name.ends_with(".full_y") =>
+            {
+                let opt = ctx.state().optimize(plan).unwrap();
+                let text = format!("{opt}");
+                assert!(
+                    !text.contains("label"),
+                    "{name} must not scan unused detail column `label`: {text}"
+                );
+                checked += 1;
+            }
+            StatementPlan::Variable { name, plan, .. } if name.ends_with(".probe_count") => {
+                for branch in [0usize, 1usize] {
+                    let chosen = resolve_ifs(plan.clone(), &|n| branch.min(n.branches.len() - 1));
+                    let opt = ctx.state().optimize(&chosen).unwrap();
+                    let text = format!("{opt}");
+                    assert!(
+                        !text.contains("label"),
+                        "{name} branch {branch} must not scan unused detail column `label`: {text}"
+                    );
+                }
+                checked += 1;
+            }
+            StatementPlan::Query(plan) => {
+                let chosen = resolve_ifs(plan.clone(), &|n| n.branches.len() - 1);
+                let opt = ctx.state().optimize(&chosen).unwrap();
+                let text = format!("{opt}");
+                assert!(
+                    !text.contains("label"),
+                    "raster view branch must not scan unused detail column `label`: {text}"
+                );
+                checked += 1;
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        checked >= 4,
+        "expected full_x, full_y, probe_count, and raster query to be checked, got {checked}"
+    );
+
+    // Explicit tooltip fields using caller aliases (`xi` -> `x`, `label` -> `label`) validate
+    // through Chart::from_parts when attached to mark_datashade in scatter mode.
+    let tooltip_sql = "
+IMPORT MODULE avenger.raster.mark_datashade;
+IMPORT MODULE avenger.tools.tooltip;
+FROM pts |> AGGREGATE layer(
+    mark_datashade(
+        x => xi,
+        y => yi,
+        detail => [label],
+        scatter_threshold => 10
+    ),
+    tools => [tooltip(title => 'label', fields => [field(column => 'xi'), field(column => 'label')])]
+) AS chart
+";
+    let tooltip_chart = run_with_viewport(
+        &catalog,
+        tooltip_sql,
+        (400.0, 300.0),
+        1.0,
+        ("0.5", "2.5"),
+        ("0.5", "2.5"),
+    )
+    .await;
+    assert!(
+        !tooltip_chart.resolve().tree.plots.is_empty(),
+        "expected valid chart with aliased tooltip fields"
+    );
+}
