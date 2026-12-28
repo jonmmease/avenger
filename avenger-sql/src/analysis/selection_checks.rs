@@ -247,10 +247,12 @@ impl Pass<'_> {
 
     /// Records the select tools of the mark call at `range`, whose arguments are `list` and
     /// whose channels are `written`, and gives its restyles the columns of its items.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn mark_selections(
         &mut self,
         list: Option<&ast::ArgList>,
         forwarded_selects: &[super::component::ForwardedSelect],
+        forwarded_restyles: &[(TextRange, Option<usize>)],
         written: &[Written],
         generated: Option<&str>,
         range: TextRange,
@@ -278,22 +280,50 @@ impl Pass<'_> {
                 (channel.channel.clone(), column)
             })
             .collect();
-        for read in &mut self.selection_reads {
-            if read.restyle
-                && read.columns.is_none()
-                && range.contains_range(read.range)
-                && read.instance == self.instance
-            {
-                read.columns = Some(
-                    columns
+        let resolved_columns: Vec<(String, Option<DataType>)> = columns
+            .iter()
+            .zip(written)
+            .map(|((_, column), channel)| {
+                let ty = schema.and_then(|s| channel.value.get_type(s).ok());
+                (column.clone(), ty)
+            })
+            .collect();
+        let caller_columns: Option<Vec<(String, Option<DataType>)>> =
+            if !forwarded_restyles.is_empty() {
+                let fields = self
+                    .instance
+                    .and_then(|inst| self.bindings[inst].as_ref())
+                    .map(|b| b.fields.as_slice())
+                    .unwrap_or(&[]);
+                Some(
+                    resolved_columns
                         .iter()
-                        .zip(written)
-                        .map(|((_, column), channel)| {
-                            let ty = schema.and_then(|s| channel.value.get_type(s).ok());
-                            (column.clone(), ty)
+                        .map(|(col, ty)| {
+                            let mapped = fields
+                                .iter()
+                                .find(|f| f.param.eq_ignore_ascii_case(col))
+                                .and_then(|f| f.source.as_ref().map(|(src, _)| src.clone()))
+                                .unwrap_or_else(|| col.clone());
+                            (mapped, ty.clone())
                         })
                         .collect(),
-                );
+                )
+            } else {
+                None
+            };
+        for read in &mut self.selection_reads {
+            if !read.restyle || read.columns.is_some() {
+                continue;
+            }
+            if range.contains_range(read.range) && read.instance == self.instance {
+                read.columns = Some(resolved_columns.clone());
+            } else if forwarded_restyles
+                .iter()
+                .any(|&(caller_range, caller_inst)| {
+                    caller_range.contains_range(read.range) && read.instance == caller_inst
+                })
+            {
+                read.columns = caller_columns.clone();
             }
         }
         // The id of the mark (explicit or generated), qualified in an instance. Deduplicate by

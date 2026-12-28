@@ -261,6 +261,9 @@ pub(crate) struct Scope<'r> {
     /// `MAX_BY`, and `ANY_VALUE(... HAVING MIN/MAX ...)` lower directly to ordered `first_value`
     /// aggregates evaluated per grid cell.
     pub raster_cell: bool,
+    /// Whether selection reads are allowed in a rowless scope solely so `instance_params` can
+    /// validate and forward them as mark channel restyles (`CASE` / `IF` over selections).
+    pub restyle_allowed: bool,
 }
 
 impl<'r> Scope<'r> {
@@ -276,6 +279,7 @@ impl<'r> Scope<'r> {
             having_inputs: None,
             marked: false,
             raster_cell: false,
+            restyle_allowed: false,
         }
     }
 
@@ -293,7 +297,13 @@ impl<'r> Scope<'r> {
             having_inputs: None,
             marked: false,
             raster_cell: false,
+            restyle_allowed: false,
         }
+    }
+
+    pub(crate) fn restyle_allowed(mut self) -> Self {
+        self.restyle_allowed = true;
+        self
     }
 
     pub(crate) fn aggregates(self) -> Self {
@@ -665,6 +675,19 @@ impl Pass<'_> {
                                 p.syntax().text_range(),
                                 format!(
                                     "Tool parameter `{name}` can only be forwarded to `tools => ...` of a mark, `layer`, or component"
+                                ),
+                            );
+                            return None;
+                        }
+                        if self
+                            .restyle_params
+                            .iter()
+                            .any(|(n, _)| n.eq_ignore_ascii_case(name))
+                        {
+                            self.error(
+                                p.syntax().text_range(),
+                                format!(
+                                    "Selection-restyle parameter `{name}` can only be forwarded directly to a mark channel (for example `opacity => {name}` or `opacity => COALESCE({name}, fallback)`)"
                                 ),
                             );
                             return None;
@@ -3663,6 +3686,71 @@ impl Pass<'_> {
         Some(self.tagged_struct(Self::constructed_struct(args, declared), scope))
     }
 
+    /// Resolves a forwarded selection-restyle `NOT AGGREGATE` parameter used directly on a mark
+    /// channel (`opacity => opacity`) or wrapped in `COALESCE(opacity, fallback)`.
+    fn resolve_restyle_channel_arg(
+        &self,
+        value: &ast::Expr,
+    ) -> Option<(Expr, TextRange, Option<usize>)> {
+        let mut inner = unparen(value.clone())?;
+        // Unwrap an optional outer single-argument `value(...)` marker (e.g.
+        // `opacity => value(COALESCE(opacity, 0.75))` on scatter `mark_symbol`).
+        if let ast::Expr::CallExpr(call) = &inner {
+            if let Some(names) = call.path().and_then(|p| p.names()) {
+                if names.len() == 1 && names[0].eq_ignore_ascii_case("value") {
+                    if let Some(list) = call.arg_list() {
+                        let mut args = list.arguments();
+                        if let (Some(ast::Argument::Arg(first)), None) = (args.next(), args.next())
+                        {
+                            if let Some(arg_expr) = first.expr() {
+                                inner = unparen(arg_expr)?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let lookup = |expr: &ast::Expr| -> Option<(Expr, TextRange, Option<usize>)> {
+            let ast::Expr::PathExpr(path) = unparen(expr.clone())? else {
+                return None;
+            };
+            let names = path.path()?.names()?;
+            let [name] = names.as_slice() else {
+                return None;
+            };
+            let (_, bound) = self
+                .restyle_params
+                .iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case(name))?;
+            Some((
+                bound.expr.clone(),
+                bound.caller_range,
+                bound.caller_instance,
+            ))
+        };
+        if let Some(hit) = lookup(&inner) {
+            return Some(hit);
+        }
+        if let ast::Expr::CallExpr(call) = inner {
+            let names = call.path()?.names()?;
+            if names.len() == 1 && names[0].eq_ignore_ascii_case("COALESCE") {
+                let mut args = call.arg_list()?.arguments();
+                let first = match args.next()? {
+                    ast::Argument::Arg(a) => a.expr()?,
+                    _ => return None,
+                };
+                let Some(ast::Argument::Arg(_)) = args.next() else {
+                    return None;
+                };
+                if args.next().is_some() {
+                    return None;
+                }
+                return lookup(&first);
+            }
+        }
+        None
+    }
+
     /// Resolves `detail => col` or `detail => [col1, col2]` on a built-in mark call into an
     /// internal `__detail_columns(...)` carrier holding real `Expr::Column` references plus
     /// `(external_field, optional_title)` metadata.
@@ -4502,6 +4590,7 @@ impl Pass<'_> {
         let mut pending_tooltips: Vec<(ast::CallExpr, TextRange)> = Vec::new();
         let mut pending_tools_arg: Option<(Option<String>, TextRange, TextRange, Vec<Expr>)> = None;
         let mut forwarded_selects: Vec<super::component::ForwardedSelect> = Vec::new();
+        let mut forwarded_restyles: Vec<(TextRange, Option<usize>)> = Vec::new();
         let mut tooltip_extras: Vec<String> = Vec::new();
         let single_call_name = |expr: &ast::Expr| -> Option<String> {
             let ast::Expr::CallExpr(call) = expr else {
@@ -5106,6 +5195,17 @@ impl Pass<'_> {
                         .unwrap_or_default()
                 }
             };
+            if mark {
+                if let Some((expr, caller_range, caller_instance)) =
+                    self.resolve_restyle_channel_arg(&value)
+                {
+                    forwarded_restyles.push((caller_range, caller_instance));
+                    args.push((named, Arg::Value(expr)));
+                    ranges.push(arg_range);
+                    strings.push(None);
+                    continue;
+                }
+            }
             let planned = self.expr(&value, arg_scope);
             // A mark's channel takes the title and the options of the record of its value, then
             // restyles by selections through a CASE or an IF of them.
@@ -5211,6 +5311,7 @@ impl Pass<'_> {
             self.mark_selections(
                 list.as_ref(),
                 &forwarded_selects,
+                &forwarded_restyles,
                 &written,
                 generated.as_deref(),
                 range,

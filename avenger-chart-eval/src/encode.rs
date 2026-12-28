@@ -909,7 +909,10 @@ pub(crate) fn masks(
     };
     let mut masks = BTreeMap::new();
     for (channel, encoding) in mark.encodings() {
-        if encoding.conditional.is_empty() {
+        if encoding.conditional.is_empty()
+            || (mark.mark_type() == avenger_chart::layer::MarkType::Raster
+                && channel == Channel::Opacity)
+        {
             continue;
         }
         let mut channel_masks = Vec::with_capacity(encoding.conditional.len());
@@ -943,7 +946,7 @@ pub(crate) fn masks(
 /// The column `name` of the drawn rows: a column of the layer or its partition, the keys of a
 /// column of lumps that a condition through the lumps tests, or the starts or the ends of a
 /// column of spans that a condition through the spans tests.
-fn drawn(rows: &LayerRows, name: &str) -> Option<ArrayRef> {
+pub(crate) fn drawn(rows: &LayerRows, name: &str) -> Option<ArrayRef> {
     rows.column(name)
         .or_else(|| crate::convert::selection::lump_keys(name, &rows.table))
         .or_else(|| crate::convert::selection::span_edges(name, &rows.table))

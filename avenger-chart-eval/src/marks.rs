@@ -75,7 +75,23 @@ pub(crate) fn marks(rows: &LayerRows, mark: &cartesian_layer::Mark) -> Result<Ve
         Mark::Rule(_) => rules(rows),
         Mark::Text(text) => texts(rows, TextFormat::of(text)),
         Mark::Image(_) => images(rows),
-        Mark::Raster(raster) => crate::raster::rasters_cached(rows, raster, &mut None),
+        Mark::Raster(raster) => {
+            let empty_states = std::collections::BTreeMap::new();
+            let empty_sources = crate::convert::selection::Sources::default();
+            let mut warnings = Vec::new();
+            crate::raster::rasters_cached(
+                rows,
+                raster,
+                &mut None,
+                crate::raster::RasterSelections {
+                    states: &empty_states,
+                    owners: &[],
+                    sources: &empty_sources,
+                    path: &rows.name,
+                    warnings: &mut warnings,
+                },
+            )
+        }
         Mark::Path(_) => paths(rows),
     }
 }

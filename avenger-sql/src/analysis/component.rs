@@ -1002,6 +1002,8 @@ pub(crate) struct Bindings {
     pub(super) group_columns: super::script::table::Columns,
     /// Bound `ARRAY<TOOL>` forwarding parameters of this instance.
     pub(super) bound_tools: Vec<(String, BoundTools)>,
+    /// Bound selection-restyle `NOT AGGREGATE` parameters of this instance.
+    pub(super) restyle_params: Vec<(String, BoundRestyle)>,
     /// Row arguments before coercion. A forwarded argument keeps the original
     /// column through its record. Ordinary row parameters carry no source field.
     pub fields: Vec<RowField>,
@@ -1012,6 +1014,15 @@ pub(super) struct RowField {
     pub param: String,
     record: usize,
     pub source: Option<(String, DataType)>,
+}
+
+/// A `NOT AGGREGATE` parameter whose argument is a selection-based `CASE` / `IF` restyle,
+/// forwarded into a mark channel inside the component body without triggering SQL re-queries.
+#[derive(Clone, Debug)]
+pub(super) struct BoundRestyle {
+    pub expr: datafusion::logical_expr::Expr,
+    pub caller_range: TextRange,
+    pub caller_instance: Option<usize>,
 }
 
 /// The name of the instance's own variable or table for the name `local` of its body.
@@ -2073,6 +2084,7 @@ impl super::Pass<'_> {
         let param_bounds = std::mem::take(&mut self.param_bounds);
         let measure_params = std::mem::take(&mut self.measure_params);
         let bound_tools = std::mem::take(&mut self.bound_tools);
+        let restyle_params = std::mem::take(&mut self.restyle_params);
         let origins = std::mem::take(&mut self.static_args);
         let result = self.inlined(&format!("In {}: ", component.name), at, |pass| {
             for stmt in split_view(&component.body).0 {
@@ -2087,6 +2099,7 @@ impl super::Pass<'_> {
         self.params = params;
         self.param_bounds = param_bounds;
         self.measure_params = measure_params;
+        self.restyle_params = restyle_params;
         self.bound_tools = bound_tools;
         self.static_args = origins;
         if component.module.is_some() {
@@ -2967,7 +2980,7 @@ impl super::Pass<'_> {
         let early = if component.generics.is_empty() {
             None
         } else {
-            let Some(mut params) = self.instance_params(&component, &args) else {
+            let Some((mut params, restyle_params)) = self.instance_params(&component, &args) else {
                 if self.diagnostics.len() == errors {
                     if let Some((param, _)) = component.params.iter().zip(&args).find(|(p, a)| {
                         p.mode == Mode::In && p.stream.is_none() && a.is_none() && !p.has_default()
@@ -3001,7 +3014,7 @@ impl super::Pass<'_> {
                 return Vec::new();
             }
             self.instances[instance].definition = Some(component.clone());
-            Some(params)
+            Some((params, restyle_params))
         };
 
         let mut names = Vec::new();
@@ -3581,7 +3594,9 @@ impl super::Pass<'_> {
             });
             names.push((param.name.clone(), variable.name.clone()));
         }
-        let Some(mut params) = early.or_else(|| self.instance_params(&component, &args)) else {
+        let Some((mut params, restyle_params)) =
+            early.or_else(|| self.instance_params(&component, &args))
+        else {
             return plans;
         };
         // Drain any synthetic `STREAM_CHANGES` plans produced while resolving `IN` stream arguments.
@@ -3670,6 +3685,7 @@ impl super::Pass<'_> {
             measure_params: early_aggs,
             group_columns: super::script::table::Columns::default(),
             bound_tools: Vec::new(),
+            restyle_params,
         });
         plans
     }
@@ -3755,10 +3771,14 @@ impl super::Pass<'_> {
         &mut self,
         component: &Component,
         args: &[Option<Argument>],
-    ) -> Option<Vec<(String, datafusion::logical_expr::Expr)>> {
+    ) -> Option<(
+        Vec<(String, datafusion::logical_expr::Expr)>,
+        Vec<(String, BoundRestyle)>,
+    )> {
         use datafusion::common::tree_node::TreeNode;
         let empty = datafusion::common::DFSchema::empty();
         let mut params = Vec::new();
+        let mut restyle_params = Vec::new();
         let mut ok = true;
         for (param, arg) in component.params.iter().zip(args) {
             if param.mode != Mode::In
@@ -3771,7 +3791,8 @@ impl super::Pass<'_> {
             let value = match arg {
                 Some((value, _)) => {
                     let at = value.syntax().text_range();
-                    let scope = super::expr::Scope::constant(&empty, "a NOT AGGREGATE argument");
+                    let scope = super::expr::Scope::constant(&empty, "a NOT AGGREGATE argument")
+                        .restyle_allowed();
                     let reads_before = self.statement_new_events.len();
                     let Some(planned) = self.expr(value, scope) else {
                         ok = false;
@@ -3817,6 +3838,29 @@ impl super::Pass<'_> {
                         ok = false;
                         continue;
                     }
+                    if super::selection::reads_selection(&planned) {
+                        match self.restyle(planned, at) {
+                            Some(restyled) => {
+                                restyle_params.push((
+                                    param.name.clone(),
+                                    BoundRestyle {
+                                        expr: restyled,
+                                        caller_range: at,
+                                        caller_instance: self.instance,
+                                    },
+                                ));
+                            }
+                            None => ok = false,
+                        }
+                        continue;
+                    }
+                    let planned = match (crate::functions::kind::marker(&planned), &planned) {
+                        (
+                            Some(avenger_chart::functions::Kind::Direct),
+                            datafusion::logical_expr::Expr::ScalarFunction(call),
+                        ) if call.args.len() == 1 => call.args[0].clone(),
+                        _ => planned,
+                    };
                     // An argument of ANY TYPE keeps its own type.
                     if let Some(bound) = &param.open_bound {
                         let Some(input) = self.call_input(&planned, Some(value), scope) else {
@@ -3891,7 +3935,7 @@ impl super::Pass<'_> {
             };
             params.push((param.name.clone(), value));
         }
-        ok.then_some(params)
+        ok.then_some((params, restyle_params))
     }
 
     /// Look up a bound `IN` stream parameter in the current component instance.
@@ -4612,10 +4656,14 @@ impl super::Pass<'_> {
             .as_ref()
             .map(|b| b.bound_tools.clone())
             .unwrap_or_default();
+        let restyle_params = self.bindings[instance]
+            .as_ref()
+            .map(|b| b.restyle_params.clone())
+            .unwrap_or_default();
         let origins = self.bindings[instance]
             .as_ref()
             .map(|b| b.args.clone())
-            .map(|args| self.component_origins(definition, &args))
+            .map(|args| self.component_origins(instance, definition, &args))
             .unwrap_or_default();
         let saved_instance = self.instance.replace(instance);
         let saved_origins = std::mem::replace(&mut self.static_args, origins);
@@ -4624,6 +4672,7 @@ impl super::Pass<'_> {
         let saved_aggs = std::mem::replace(&mut self.measure_params, bound_aggs);
         let saved_cols = std::mem::replace(&mut self.table_columns, bound_group_cols);
         let saved_tools = std::mem::replace(&mut self.bound_tools, bound_tools);
+        let saved_restyles = std::mem::replace(&mut self.restyle_params, restyle_params);
         let saved_outers = std::mem::take(&mut self.outers);
         let saved_with = std::mem::take(&mut self.with_names);
         let saved_groups = std::mem::take(&mut self.group_rows);
@@ -4638,6 +4687,7 @@ impl super::Pass<'_> {
         self.group_rows = saved_groups;
         self.with_names = saved_with;
         self.outers = saved_outers;
+        self.restyle_params = saved_restyles;
         self.bound_tools = saved_tools;
         self.table_columns = saved_cols;
         self.measure_params = saved_aggs;
@@ -5110,7 +5160,11 @@ impl super::Pass<'_> {
         let rows =
             self.begin_body_rows(definition.reads_rows, columns, hidden_columns, scope, None)?;
         let (prefix, at) = (format!("In {}: ", definition.name), range);
-        let origins = self.component_origins(definition, args);
+        let origins = self.component_origins(instance, definition, args);
+        let restyle_params = self.bindings[instance]
+            .as_ref()
+            .map(|b| b.restyle_params.clone())
+            .unwrap_or_default();
         let saved_instance = self.instance.replace(instance);
         let saved_origins = std::mem::replace(&mut self.static_args, origins);
         let saved_params = std::mem::replace(&mut self.params, bound);
@@ -5118,6 +5172,7 @@ impl super::Pass<'_> {
         let saved_aggs = std::mem::replace(&mut self.measure_params, bound_aggs);
         let saved_cols = std::mem::replace(&mut self.table_columns, bound_group_cols);
         let saved_tools = std::mem::replace(&mut self.bound_tools, bound_tools);
+        let saved_restyles = std::mem::replace(&mut self.restyle_params, restyle_params);
         records.extend(agg_records);
         let saved_records = std::mem::replace(&mut self.param_records, records);
         let saved_outers = std::mem::take(&mut self.outers);
@@ -5159,6 +5214,7 @@ impl super::Pass<'_> {
         self.with_names = saved_with;
         self.outers = saved_outers;
         self.param_records = saved_records;
+        self.restyle_params = saved_restyles;
         self.bound_tools = saved_tools;
         self.table_columns = saved_cols;
         self.measure_params = saved_aggs;
@@ -5173,15 +5229,26 @@ impl super::Pass<'_> {
     /// Computes `Pipe IF` static origins for `NOT AGGREGATE` `IN` parameters of a component.
     fn component_origins(
         &mut self,
+        instance: usize,
         definition: &Component,
         args: &[Option<Argument>],
     ) -> Vec<(String, super::pipe_if::Origin)> {
+        let bound_restyles: Vec<String> = self.bindings[instance]
+            .as_ref()
+            .map(|b| b.restyle_params.iter().map(|(n, _)| n.clone()).collect())
+            .unwrap_or_default();
         definition
             .params
             .iter()
             .zip(args)
             .filter(|(p, _)| {
-                !p.is_row_like() && !p.tools && p.mode == Mode::In && p.stream.is_none()
+                !p.is_row_like()
+                    && !p.tools
+                    && p.mode == Mode::In
+                    && p.stream.is_none()
+                    && !bound_restyles
+                        .iter()
+                        .any(|n| n.eq_ignore_ascii_case(&p.name))
             })
             .map(|(p, arg)| {
                 let origin = match arg {

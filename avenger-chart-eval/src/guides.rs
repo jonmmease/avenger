@@ -808,7 +808,7 @@ fn swatch(channel: Channel, scale: &ConfiguredScale, values: &ArrayRef) -> Resul
         Channel::Color => Swatch::Color(colors()?),
         Channel::Fill => Swatch::Fill(colors()?),
         Channel::Stroke => Swatch::Stroke(colors()?),
-        Channel::Opacity | Channel::FillOpacity | Channel::StrokeOpacity => {
+        Channel::Opacity | Channel::FillOpacity | Channel::StrokeOpacity | Channel::Weight => {
             Swatch::Opacity(numbers()?)
         }
         Channel::Size => Swatch::Size(numbers()?),

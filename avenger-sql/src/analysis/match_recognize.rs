@@ -2188,6 +2188,7 @@ fn constant_scope<'s>(empty: &'s DFSchema, clause: &'static str) -> Scope<'s> {
         having_inputs: None,
         marked: false,
         raster_cell: false,
+        restyle_allowed: false,
     }
 }
 

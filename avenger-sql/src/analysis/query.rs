@@ -1390,6 +1390,7 @@ impl Pass<'_> {
                         having_inputs: None,
                         marked: false,
                         raster_cell: false,
+                        restyle_allowed: false,
                     };
                     self.place(on.syntax().text_range(), PlaceKind::Filter, &scope, None);
                     on.expr()

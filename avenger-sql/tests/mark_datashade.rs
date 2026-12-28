@@ -323,7 +323,7 @@ FROM pts |> AGGREGATE mark_datashade(
     // Categorical Oklab blending + weighted categorical.
     for extra in [
         "color => color(grp, scale => scale(range => 'category10'), legend => title('Group'))",
-        "color => grp, opacity => SUM(weight)",
+        "color => grp, weight => SUM(weight)",
     ] {
         let sql = format!(
             "IMPORT MODULE avenger.raster.mark_datashade;
@@ -334,14 +334,14 @@ FROM pts |> AGGREGATE mark_datashade(
         assert_eq!(find_images(&eval_chart(chart).scene).len(), 1, "{extra}");
     }
 
-    // Value-by-alpha: fill => AVG(temp), opacity => COUNT(*).
+    // Value-by-alpha: fill => AVG(temp), weight => COUNT(*).
     let sql = "
 IMPORT MODULE avenger.raster.mark_datashade;
 FROM pts |> AGGREGATE mark_datashade(
     x => x,
     y => y,
     fill => AVG(temp),
-    opacity => COUNT(*)
+    weight => COUNT(*)
 ) AS chart;
 ";
     let analysis = analysis_in(&catalog, sql);
@@ -1938,5 +1938,270 @@ FROM pts |> AGGREGATE mark_datashade(
             .iter()
             .all(|t| !matches!(t.kind, Some(tool::Kind::Select(_)))),
         "point() select must not attach at plot level in raster mode"
+    );
+}
+
+#[tokio::test]
+async fn mark_datashade_selection_opacity_restyle_zero_sql() {
+    use std::collections::BTreeMap;
+
+    use avenger_chart::{proto::Encoding, MarkType};
+    use avenger_selection::{Clause, Condition, Resolution, SelectionState};
+    use avenger_sql::analysis::Overrides;
+
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("xi", DataType::Float64, true),
+            Field::new("yi", DataType::Float64, true),
+            Field::new("grp", DataType::Utf8, true),
+            Field::new("label", DataType::Utf8, true),
+        ])),
+        vec![
+            Arc::new(Float64Array::from(vec![0.0, 0.0, 1.0, 2.0, 2.0, 3.0])),
+            Arc::new(Float64Array::from(vec![0.0, 0.0, 1.0, 2.0, 2.0, 3.0])),
+            Arc::new(StringArray::from(vec!["a", "a", "a", "b", "b", "b"])),
+            Arc::new(StringArray::from(vec!["l0", "l0", "l1", "l2", "l2", "l3"])),
+        ],
+    )
+    .unwrap();
+    let catalog = catalog_with("pts", batch);
+
+    let first_pixel_alpha = |img: &SceneImageMark| -> Vec<u8> {
+        let SceneImageSource::Inline(rgba) = img.image.as_vec(img.len as usize, None)[0].clone()
+        else {
+            panic!("expected inline raster image");
+        };
+        rgba.data.chunks_exact(4).map(|px| px[3]).collect()
+    };
+
+    // 1. Continuous density with renamed axes `xi`/`yi` and selection CASE opacity restyle:
+    //    zero diagnostics, zero SQL selection reads, RasterMark.opacity.conditional populated,
+    //    in-memory ChartEvaluator::set_selections dims pixels outside box.
+    for (threshold, expect_raster) in [(0, true), (100, false)] {
+        let sql = format!(
+            "DECLARE brush SELECTION;
+IMPORT MODULE avenger.raster.mark_datashade;
+IMPORT MODULE avenger.tools.*;
+FROM pts |> AGGREGATE mark_datashade(
+    x => xi,
+    y => yi,
+    opacity => CASE WHEN brush THEN value(1.0) ELSE value(0.2) END,
+    scatter_threshold => {threshold},
+    tools => [select(&brush, type => interval())]
+) AS chart;"
+        );
+        let analysis = analysis_in(&catalog, &sql);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "threshold {threshold}: {:?}",
+            analysis.diagnostics
+        );
+        let query = analysis
+            .planned_query(&Default::default(), &session(), &Overrides::new())
+            .await
+            .unwrap();
+        assert!(
+            query.reads().is_empty() || !format!("{:?}", query.reads()).contains("brush"),
+            "threshold {threshold}: expected no SQL selection reads for restyle, got {:?}",
+            query.reads()
+        );
+        let batches = query
+            .dataframe(&session())
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        let chart = first_chart(&batches[0], "chart");
+        let resolved = chart.resolve();
+        let want_type = if expect_raster {
+            MarkType::Raster
+        } else {
+            MarkType::Symbol
+        };
+        let opacity_enc: &Encoding = resolved
+            .tree
+            .layers
+            .iter()
+            .find_map(|l| {
+                let m = l.layer.mark()?;
+                (m.mark_type() == want_type)
+                    .then(|| m.encoding(Channel::Opacity))
+                    .flatten()
+            })
+            .unwrap_or_else(|| panic!("{want_type:?} opacity encoding"));
+        assert_eq!(
+            opacity_enc.conditional.len(),
+            1,
+            "threshold {threshold}: expected 1 conditional opacity arm, got {opacity_enc:?}"
+        );
+        if expect_raster {
+            let mut eval =
+                ChartEvaluator::new(chart, cascade(), engine(), Registry::new()).unwrap();
+            let host = HostInputs::sized(400.0, 300.0);
+            let before = eval.evaluate(&host).unwrap();
+            let max_before = first_pixel_alpha(find_images(&before.scene)[0])
+                .into_iter()
+                .max()
+                .unwrap_or(0);
+            assert!(max_before > 200, "expected opaque pixel before brush");
+
+            let brush = SelectionState::new(
+                Resolution::Global,
+                vec![Clause::new("plot")
+                    .condition(Condition::Range {
+                        column: "xi".into(),
+                        channel: Some("x".into()),
+                        ends: Arc::new(Float64Array::from(vec![0.0, 1.5])),
+                        exclude_start: false,
+                        exclude_end: false,
+                        cells: None,
+                    })
+                    .condition(Condition::Range {
+                        column: "yi".into(),
+                        channel: Some("y".into()),
+                        ends: Arc::new(Float64Array::from(vec![0.0, 1.5])),
+                        exclude_start: false,
+                        exclude_end: false,
+                        cells: None,
+                    })],
+            );
+            eval.set_selections(BTreeMap::from([("brush".into(), brush)]));
+            let after = eval.evaluate(&host).unwrap();
+            let alphas = first_pixel_alpha(find_images(&after.scene)[0]);
+            let opaque_count = alphas.iter().filter(|&&a| a > 200).count();
+            let dimmed_count = alphas.iter().filter(|&&a| a > 0 && a <= 80).count();
+            assert!(
+                opaque_count > 0 && dimmed_count > 0,
+                "expected both opaque inside-box and dimmed outside-box pixels: opaque={opaque_count}, dimmed={dimmed_count}"
+            );
+        }
+    }
+
+    // 2. Categorical mode with category selection opacity restyle (zero SQL re-query).
+    let cat_sql = "
+DECLARE cat_sel SELECTION;
+IMPORT MODULE avenger.raster.mark_datashade;
+IMPORT MODULE avenger.tools.*;
+FROM (
+    FROM pts |> AGGREGATE mark_datashade(
+        x => xi,
+        y => yi,
+        color => grp,
+        opacity => CASE WHEN cat_sel THEN value(1.0) ELSE value(0.2) END,
+        scatter_threshold => 0
+    ) AS top
+) CROSS JOIN (
+    FROM pts |> AGGREGATE mark_bar(
+        x => grp,
+        y => COUNT(*),
+        tools => [select(&cat_sel, type => point(channels => ['x']))]
+    ) AS bars
+) |> SELECT vconcat(top, bars) AS chart;
+";
+    let cat_analysis = analysis_in(&catalog, cat_sql);
+    assert!(
+        cat_analysis.diagnostics.is_empty(),
+        "categorical restyle diagnostics: {:?}",
+        cat_analysis.diagnostics
+    );
+    let cat_batches = cat_analysis.run(&session()).await.unwrap();
+    let cat_chart = first_chart(&cat_batches[0], "chart");
+    let mut cat_eval =
+        ChartEvaluator::new(cat_chart, cascade(), engine(), Registry::new()).unwrap();
+    cat_eval.set_selections(BTreeMap::from([(
+        "cat_sel".into(),
+        SelectionState::new(
+            Resolution::Global,
+            vec![Clause::new("bars").condition(Condition::values(
+                "grp",
+                None,
+                Arc::new(StringArray::from(vec!["a"])),
+            ))],
+        ),
+    )]));
+    let cat_out = cat_eval.evaluate(&HostInputs::sized(400.0, 300.0)).unwrap();
+    let cat_alphas = first_pixel_alpha(find_images(&cat_out.scene)[0]);
+    let nonzero: Vec<u8> = cat_alphas.iter().copied().filter(|&a| a > 0).collect();
+    assert!(
+        cat_alphas.iter().any(|&a| a > 200) && cat_alphas.iter().any(|&a| a > 0 && a <= 80),
+        "expected both selected opaque and dimmed category pixels, nonzero={nonzero:?}, warnings={:?}",
+        cat_out.warnings
+    );
+
+    // 3. Static opacity => value(0.22) and opacity => 0.22 both multiply raster alpha.
+    for expr in ["value(0.22)", "0.22"] {
+        let sql = format!(
+            "IMPORT MODULE avenger.raster.mark_datashade;
+             FROM pts |> AGGREGATE mark_datashade(
+                 x => xi, y => yi, opacity => {expr}, scatter_threshold => 0
+             ) AS chart;"
+        );
+        let batches = run_in(&session(), &catalog, &sql).await.unwrap();
+        let out = eval_chart(first_chart(&batches[0], "chart"));
+        let max_a = first_pixel_alpha(find_images(&out.scene)[0])
+            .into_iter()
+            .max()
+            .unwrap_or(0);
+        assert!(
+            (50..=62).contains(&max_a),
+            "opacity => {expr}: expected max alpha ~56 (0.22 * 255), got {max_a}"
+        );
+    }
+
+    // 4. Unplotted-column selection error is rejected by selection_checks.
+    let bad_col_sql = "
+DECLARE bad_sel SELECTION;
+IMPORT MODULE avenger.raster.mark_datashade;
+IMPORT MODULE avenger.tools.*;
+FROM (
+    FROM pts |> AGGREGATE mark_datashade(
+        x => xi,
+        y => yi,
+        opacity => CASE WHEN bad_sel THEN value(1.0) ELSE value(0.2) END,
+        scatter_threshold => 0
+    ) AS top
+) CROSS JOIN (
+    FROM pts |> AGGREGATE mark_bar(
+        x => label,
+        y => COUNT(*),
+        tools => [select(&bad_sel, type => point(channels => ['x']))]
+    ) AS bars
+) |> SELECT vconcat(top, bars) AS chart;
+";
+    let bad_col = analysis_in(&catalog, bad_col_sql);
+    assert!(
+        bad_col
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("label")),
+        "expected error mentioning unplotted column `label`, got {:?}",
+        bad_col.diagnostics
+    );
+
+    // 5. Non-forwarding misuse of a restyle param inside a component body is rejected.
+    let misuse_sql = "
+DECLARE brush SELECTION;
+CREATE COMPONENT bad_wrap(
+    x FLOAT64,
+    y FLOAT64,
+    opacity FLOAT64 DEFAULT NULL NOT AGGREGATE,
+)
+BEGIN
+    DECLARE z FLOAT64;
+    SET z = opacity + 1.0;
+    FROM GROUP ROWS
+    |> AGGREGATE mark_symbol(x => x, y => y) AS chart;
+END;
+FROM pts |> AGGREGATE bad_wrap(xi, yi, opacity => CASE WHEN brush THEN value(1.0) ELSE value(0.2) END) AS chart;
+";
+    let misuse = analysis_in(&catalog, misuse_sql);
+    assert!(
+        misuse
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("Selection-restyle parameter")),
+        "expected restyle parameter misuse diagnostic, got {:?}",
+        misuse.diagnostics
     );
 }

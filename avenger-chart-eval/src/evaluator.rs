@@ -1146,6 +1146,13 @@ impl ChartEvaluator {
                                     &rows,
                                     raster,
                                     &mut self.raster_cache[index],
+                                    crate::raster::RasterSelections {
+                                        states: &self.state.selections,
+                                        owners: &owners(plot_ref, layer),
+                                        sources: &sources,
+                                        path: &layer.path,
+                                        warnings: &mut warnings,
+                                    },
                                 )?
                             }
                             _ => marks::marks(&rows, mark)?,
@@ -1630,9 +1637,10 @@ impl ChartEvaluator {
 
     /// Replaces the states of the evaluator's selections. The conditional values of encodings take
     /// them at the next evaluation, and the scales whose domains read a selection fit again.
+    /// Base shaded rasters stay cached across selection changes; `raster.rs` applies spatial and
+    /// row-level `opacity` restyles in memory.
     pub fn set_selections(&mut self, states: BTreeMap<String, SelectionState>) {
         self.state.selections = states;
-        self.raster_cache.clear();
         let resolved = self.chart.resolve();
         if (resolved.scales.iter()).any(|group| state::selection_domain(&group.spec)) {
             self.prepared = None;
@@ -2730,7 +2738,7 @@ fn raster_member_values(
                 }
             }
         }
-        Channel::Opacity => {
+        Channel::Weight => {
             if let Some(name) = raster::field_name(encoding) {
                 if let Some(col) = table.column_by_name(name) {
                     if let Some(list_col) = raster::values_list(col) {

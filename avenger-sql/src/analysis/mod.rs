@@ -3084,6 +3084,8 @@ pub(crate) struct Pass<'a> {
     measure_params: Vec<measure_params::BoundMeasureParam>,
     /// Active `ARRAY<TOOL>` parameters bound in the current mark or component body.
     bound_tools: Vec<(String, component::BoundTools)>,
+    /// Active selection-restyle `NOT AGGREGATE` parameters bound in the current mark or component body.
+    restyle_params: Vec<(String, component::BoundRestyle)>,
     /// The `ArrayExpr` range of a `CREATE MARK` / `CREATE COMPONENT` `ARRAY<TOOL>` argument
     /// currently being bound, so direct element calls know they sit inside `tools => [...]`.
     in_tools_array: Option<TextRange>,
@@ -3294,6 +3296,7 @@ impl<'a> Pass<'a> {
             params: Vec::new(),
             measure_params: Vec::new(),
             bound_tools: Vec::new(),
+            restyle_params: Vec::new(),
             in_tools_array: None,
             group_column_scope_seq: 0,
             param_bounds: Vec::new(),
@@ -3468,14 +3471,19 @@ impl Pass<'_> {
                         let btools = (pass.bindings[parent].as_ref())
                             .map(|bindings| bindings.bound_tools.clone())
                             .unwrap_or_default();
+                        let restyles = (pass.bindings[parent].as_ref())
+                            .map(|bindings| bindings.restyle_params.clone())
+                            .unwrap_or_default();
                         let saved = std::mem::replace(&mut pass.params, params);
                         let saved_bounds = std::mem::replace(&mut pass.param_bounds, bounds);
                         let saved_aggs = std::mem::replace(&mut pass.measure_params, aggs);
                         let saved_cols = std::mem::replace(&mut pass.table_columns, group_cols);
                         let saved_tools = std::mem::replace(&mut pass.bound_tools, btools);
+                        let saved_restyles = std::mem::replace(&mut pass.restyle_params, restyles);
                         let planned = pass.in_component_scope(parent, |pass| {
                             pass.inlined(&prefix, at, |pass| pass.instance_head(*instance))
                         });
+                        pass.restyle_params = saved_restyles;
                         pass.bound_tools = saved_tools;
                         pass.table_columns = saved_cols;
                         pass.measure_params = saved_aggs;
@@ -3530,15 +3538,20 @@ impl Pass<'_> {
                 let btools = (pass.bindings[*instance].as_ref())
                     .map(|bindings| bindings.bound_tools.clone())
                     .unwrap_or_default();
+                let restyles = (pass.bindings[*instance].as_ref())
+                    .map(|bindings| bindings.restyle_params.clone())
+                    .unwrap_or_default();
                 let saved = std::mem::replace(&mut pass.params, params);
                 let saved_bounds = std::mem::replace(&mut pass.param_bounds, bounds);
                 let saved_aggs = std::mem::replace(&mut pass.measure_params, aggs);
                 let saved_cols = std::mem::replace(&mut pass.table_columns, group_cols);
                 let saved_tools = std::mem::replace(&mut pass.bound_tools, btools);
+                let saved_restyles = std::mem::replace(&mut pass.restyle_params, restyles);
 
                 let planned = pass.in_state_scope(*instance, |pass| {
                     pass.inlined(&prefix, at, |pass| pass.script_statement(stmt, data))
                 });
+                pass.restyle_params = saved_restyles;
                 pass.bound_tools = saved_tools;
                 pass.table_columns = saved_cols;
                 pass.measure_params = saved_aggs;

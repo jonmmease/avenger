@@ -201,14 +201,14 @@ fn raster_defaults(mark: &mut dyn MarkMessage, table: Option<&RecordBatch>, tran
                     ..Default::default()
                 });
             }
-        } else if mark.encoding(Channel::Opacity).is_none() {
-            // If `fill`/`color` is scalar (or constant value), default `opacity` to the raster
+        } else if mark.encoding(Channel::Weight).is_none() {
+            // If `fill`/`color` is scalar (or constant value), default `weight` to the raster
             // column for categorical / single-color density shading.
             let color_is_grid = raster::color_channel(mark)
                 .and_then(|ch| mark.encoding(ch))
                 .is_some_and(|enc| raster::encoding_is_grid(enc, table));
             if !color_is_grid {
-                if let Some(slot @ None) = mark.encoding_slot(Channel::Opacity) {
+                if let Some(slot @ None) = mark.encoding_slot(Channel::Weight) {
                     *slot = Some(proto::Encoding {
                         kind: Some(encoding::Kind::ScaledField(source_name.clone())),
                         ..Default::default()
@@ -303,6 +303,7 @@ fn scale_type(data_type: &DataType, channel: Channel, mark_type: MarkType) -> Op
         channel,
         Channel::Size
             | Channel::Opacity
+            | Channel::Weight
             | Channel::FillOpacity
             | Channel::StrokeOpacity
             | Channel::StrokeWidth

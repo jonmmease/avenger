@@ -455,7 +455,7 @@ fn categorical_oklab_blending_circle_legend_and_suppressed_opacity_legend() {
                 Encoding::scaled_field("cat")
                     .scale(Scale::builder().values(vec!["#ff0000", "#0000ff"])),
             )
-            .opacity(Encoding::scaled_field("r").legend(Legend::builder().title("Density"))),
+            .weight(Encoding::scaled_field("r").legend(Legend::builder().title("Density"))),
     );
     let eval_op = eval_chart(
         &Chart::builder(Plot::cartesian([layer_with_op_legend]))
@@ -492,13 +492,13 @@ fn single_color_density_and_value_by_alpha_and_dimension_mismatch() {
     )
     .unwrap();
 
-    // Single-color density: constant steelblue fill, opacity from `n`.
+    // Single-color density: constant steelblue fill, weight from `n`.
     let density = CartesianLayer::raster(
         batch.clone(),
         RasterMark::builder()
             .raster("n")
             .fill(Encoding::direct_value("#4682b4"))
-            .opacity(Encoding::scaled_field("n")),
+            .weight(Encoding::scaled_field("n")),
     );
     let eval_d = eval_chart(&Chart::builder(Plot::cartesian([density])).build().unwrap());
     let imgs_d = find_images(&eval_d.scene);
@@ -515,7 +515,7 @@ fn single_color_density_and_value_by_alpha_and_dimension_mismatch() {
                 Encoding::scaled_field("temp")
                     .scale(Scale::builder().values(vec!["#0000ff", "#ff0000"])),
             )
-            .opacity(Encoding::scaled_field("n")),
+            .weight(Encoding::scaled_field("n")),
     );
     let eval_vba = eval_chart(&Chart::builder(Plot::cartesian([vba])).build().unwrap());
     let imgs_vba = find_images(&eval_vba.scene);
@@ -551,7 +551,7 @@ fn single_color_density_and_value_by_alpha_and_dimension_mismatch() {
         vec![r24, r42],
     )
     .unwrap();
-    let bad_layer = CartesianLayer::raster(bad, RasterMark::builder().fill("a").opacity("b"));
+    let bad_layer = CartesianLayer::raster(bad, RasterMark::builder().fill("a").weight("b"));
     let chart = Chart::builder(Plot::cartesian([bad_layer]))
         .build()
         .unwrap();
@@ -790,4 +790,213 @@ fn pan_zoom_reuses_cached_raster_arc_and_updates_bounds() {
         cat_rect1, cat_rect2,
         "categorical pan/zoom must update raster screen rect"
     );
+}
+
+fn image_arc_and_rect(
+    eval: &avenger_chart_eval::EvaluatedChart,
+) -> (Arc<avenger_image::RgbaImage>, [f32; 4]) {
+    let imgs = find_images(&eval.scene);
+    assert_eq!(imgs.len(), 1);
+    let SceneImageSource::Inline(rgba) = imgs[0].image.as_vec(1, None)[0].clone() else {
+        panic!("expected inline RGBA image");
+    };
+    let rect = [
+        imgs[0].x.as_vec(1, None)[0],
+        imgs[0].y.as_vec(1, None)[0],
+        imgs[0].width.as_vec(1, None)[0],
+        imgs[0].height.as_vec(1, None)[0],
+    ];
+    (rgba, rect)
+}
+
+#[test]
+fn raster_selection_opacity_box_lasso_category_and_static_multiplier() {
+    use avenger_selection::{Clause, Condition, Resolution, SelectionState};
+    use std::collections::BTreeMap;
+
+    let host = HostInputs::sized(400.0, 300.0);
+
+    // 1. Continuous 4x2 raster with x in [0, 4], y in [0, 2], zero cell at (0, 0).
+    let r = raster_2d(
+        vec![Some(4)],
+        vec![Some(2)],
+        list_f64(&[&[0.0, 4.0]]),
+        list_f64(&[&[0.0, 2.0]]),
+        list_f64(&[&[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]]),
+        "linear",
+    );
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![Field::new(
+            "r",
+            r.data_type().clone(),
+            true,
+        )])),
+        vec![r],
+    )
+    .unwrap();
+    let op_cond = Encoding::direct_value(0.2).conditional([ConditionalValue::direct_value(
+        Predicate::selected("brush"),
+        1.0,
+    )]);
+    let layer = CartesianLayer::raster(
+        batch,
+        RasterMark::builder()
+            .raster("r")
+            .x(Encoding::scaled_field("r").selection_field("x"))
+            .y(Encoding::scaled_field("r").selection_field("y"))
+            .zero_transparent(true)
+            .opacity(op_cond),
+    );
+    let chart = Chart::builder(Plot::cartesian([layer]).id("plot"))
+        .selections([Selection::new("brush", SelectionResolution::Global)])
+        .build()
+        .unwrap();
+    let mut eval = ChartEvaluator::new(chart, cascade(), engine(), Registry::new()).unwrap();
+
+    // Empty selection: all non-zero pixels stay at alpha 255 (reuses base image Arc).
+    let initial = eval.evaluate(&host).unwrap();
+    let (img0, _) = image_arc_and_rect(&initial);
+    assert_eq!(inline_pixel(find_images(&initial.scene)[0], 0, 0, 0)[3], 0);
+    assert_eq!(
+        inline_pixel(find_images(&initial.scene)[0], 0, 1, 0)[3],
+        255
+    );
+
+    // Box covering x in [1.0, 3.0], y in [1.0, 2.0] (top row, cols 1..3).
+    let brush = SelectionState::new(
+        Resolution::Global,
+        vec![Clause::new("plot")
+            .condition(Condition::Range {
+                column: "x".into(),
+                channel: Some("x".into()),
+                ends: Arc::new(Float64Array::from(vec![1.0, 3.0])),
+                exclude_start: false,
+                exclude_end: false,
+                cells: None,
+            })
+            .condition(Condition::Range {
+                column: "y".into(),
+                channel: Some("y".into()),
+                ends: Arc::new(Float64Array::from(vec![1.0, 2.0])),
+                exclude_start: false,
+                exclude_end: false,
+                cells: None,
+            })],
+    );
+    eval.set_selections(BTreeMap::from([("brush".into(), brush)]));
+    let boxed = eval.evaluate(&host).unwrap();
+    let bimg = find_images(&boxed.scene)[0];
+    assert_eq!(
+        inline_pixel(bimg, 0, 0, 0)[3],
+        0,
+        "empty cell stays transparent"
+    );
+    assert_eq!(
+        inline_pixel(bimg, 0, 1, 0)[3],
+        255,
+        "inside box stays opaque"
+    );
+    assert_eq!(
+        inline_pixel(bimg, 0, 3, 0)[3],
+        51,
+        "outside box dims to 20%"
+    );
+    assert_eq!(inline_pixel(bimg, 0, 1, 1)[3], 51, "bottom row dims to 20%");
+
+    // Clearing selection restores the exact cached base Arc<RgbaImage> pointer.
+    eval.set_selections(BTreeMap::new());
+    let cleared = eval.evaluate(&host).unwrap();
+    let (img2, _) = image_arc_and_rect(&cleared);
+    assert!(Arc::ptr_eq(&img0, &img2));
+
+    // 2. Lasso polygon covering left half (x in [0, 2], y in [0, 2]).
+    let lasso = SelectionState::new(
+        Resolution::Global,
+        vec![Clause::new("plot").condition(Condition::Polygon {
+            x_column: "x".into(),
+            y_column: "y".into(),
+            polygons: vec![(
+                Arc::new(Float64Array::from(vec![0.0, 2.0, 2.0, 0.0])),
+                Arc::new(Float64Array::from(vec![0.0, 0.0, 2.0, 2.0])),
+            )],
+            cells: None,
+        })],
+    );
+    eval.set_selections(BTreeMap::from([("brush".into(), lasso)]));
+    let lassoed = eval.evaluate(&host).unwrap();
+    let limg = find_images(&lassoed.scene)[0];
+    assert_eq!(inline_pixel(limg, 0, 1, 0)[3], 255);
+    assert_eq!(inline_pixel(limg, 0, 3, 0)[3], 51);
+
+    // 3. Categorical raster: static multiplicative opacity + row-level category selection.
+    // Use three cells with distinct totals (10, 10, 1) so the weight scale is non-degenerate and
+    // maps weight 10 to alpha 1.0 (255).
+    let cr = raster_2d(
+        vec![Some(3), Some(3)],
+        vec![Some(1), Some(1)],
+        list_f64(&[&[0.0, 3.0], &[0.0, 3.0]]),
+        list_f64(&[&[0.0, 1.0], &[0.0, 1.0]]),
+        list_f64(&[&[0.0, 10.0, 1.0], &[10.0, 0.0, 0.0]]),
+        "linear",
+    );
+    let cat_batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("r", cr.data_type().clone(), true),
+            Field::new("cat", DataType::Utf8, true),
+        ])),
+        vec![cr, Arc::new(StringArray::from(vec!["a", "b"]))],
+    )
+    .unwrap();
+    let static_layer = CartesianLayer::raster(
+        cat_batch.clone(),
+        RasterMark::builder()
+            .raster("r")
+            .fill(
+                Encoding::scaled_field("cat")
+                    .scale(Scale::builder().values(vec!["#ff0000", "#0000ff"])),
+            )
+            .opacity(Encoding::direct_value(0.25)),
+    );
+    let static_eval = eval_chart(
+        &Chart::builder(Plot::cartesian([static_layer]))
+            .build()
+            .unwrap(),
+    );
+    let simg = find_images(&static_eval.scene)[0];
+    assert_eq!(inline_pixel(simg, 0, 0, 0)[3], 64, "25% of 255 = 64");
+
+    let cat_sel_layer =
+        CartesianLayer::raster(
+            cat_batch,
+            RasterMark::builder()
+                .raster("r")
+                .fill(
+                    Encoding::scaled_field("cat")
+                        .scale(Scale::builder().values(vec!["#ff0000", "#0000ff"])),
+                )
+                .opacity(Encoding::direct_value(0.2).conditional([
+                    ConditionalValue::direct_value(Predicate::selected("cat_sel"), 1.0),
+                ])),
+        );
+    let cat_chart = Chart::builder(Plot::cartesian([cat_sel_layer]).id("cat_plot"))
+        .selections([Selection::new("cat_sel", SelectionResolution::Global)])
+        .build()
+        .unwrap();
+    let mut cat_eval =
+        ChartEvaluator::new(cat_chart, cascade(), engine(), Registry::new()).unwrap();
+    cat_eval.set_selections(BTreeMap::from([(
+        "cat_sel".into(),
+        SelectionState::new(
+            Resolution::Global,
+            vec![Clause::new("bars").condition(Condition::values(
+                "cat",
+                None,
+                Arc::new(StringArray::from(vec!["a"])),
+            ))],
+        ),
+    )]));
+    let cat_out = cat_eval.evaluate(&host).unwrap();
+    let cimg = find_images(&cat_out.scene)[0];
+    assert_eq!(inline_pixel(cimg, 0, 1, 0)[3], 255, "selected category 'a'");
+    assert_eq!(inline_pixel(cimg, 0, 0, 0)[3], 51, "dimmed category 'b'");
 }

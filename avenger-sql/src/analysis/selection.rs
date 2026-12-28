@@ -182,7 +182,7 @@ impl Pass<'_> {
         excluded: Vec<(String, TextRange)>,
         partition_ids: Vec<(String, TextRange)>,
     ) -> Option<Expr> {
-        if !has_rows(&scope) {
+        if !has_rows(&scope) && !scope.restyle_allowed {
             self.error(range, not_a_value(&selection.name, scope.clause));
             return None;
         }
