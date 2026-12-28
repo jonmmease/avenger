@@ -1000,3 +1000,74 @@ fn raster_selection_opacity_box_lasso_category_and_static_multiplier() {
     assert_eq!(inline_pixel(cimg, 0, 1, 0)[3], 255, "selected category 'a'");
     assert_eq!(inline_pixel(cimg, 0, 0, 0)[3], 51, "dimmed category 'b'");
 }
+
+#[test]
+fn raster_cache_survives_install_when_sibling_changes() {
+    use avenger_chart_eval::{PreparedChart, UpdateOptions};
+
+    let r = raster_2d(
+        vec![Some(4)],
+        vec![Some(2)],
+        list_f64(&[&[0.0, 4.0]]),
+        list_f64(&[&[0.0, 2.0]]),
+        list_f64(&[&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]]),
+        "linear",
+    );
+    let r_batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![Field::new(
+            "r",
+            r.data_type().clone(),
+            true,
+        )])),
+        vec![r],
+    )
+    .unwrap();
+    let make_chart = |counts: Vec<f64>| {
+        let bars_batch = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![
+                Field::new("cat", DataType::Utf8, true),
+                Field::new("n", DataType::Float64, true),
+            ])),
+            vec![
+                Arc::new(StringArray::from(vec!["a", "b"])),
+                Arc::new(Float64Array::from(counts)),
+            ],
+        )
+        .unwrap();
+        let top = Plot::cartesian([CartesianLayer::raster(
+            r_batch.clone(),
+            RasterMark::builder().raster("r"),
+        )]);
+        let bottom = Plot::cartesian([CartesianLayer::bar(
+            bars_batch,
+            BarMark::builder().x("cat").y("n"),
+        )]);
+        Chart::builder(
+            Concat::new(Direction::Column)
+                .children([NodeBuilder::from(top), NodeBuilder::from(bottom)]),
+        )
+            .build()
+            .unwrap()
+    };
+
+    let host = HostInputs::sized(400.0, 300.0);
+    let mut eval = ChartEvaluator::new(
+        make_chart(vec![10.0, 20.0]),
+        cascade(),
+        engine(),
+        Registry::new(),
+    )
+    .unwrap();
+    let before = eval.evaluate(&host).unwrap();
+    let (img0, _) = image_arc_and_rect(&before);
+
+    let updated =
+        PreparedChart::new(make_chart(vec![30.0, 5.0]), &engine(), &Registry::new()).unwrap();
+    eval.install(updated, &UpdateOptions::new()).unwrap();
+    let after = eval.evaluate(&host).unwrap();
+    let (img1, _) = image_arc_and_rect(&after);
+    assert!(
+        Arc::ptr_eq(&img0, &img1),
+        "unchanged raster layer must reuse cached Arc<RgbaImage> across install()"
+    );
+}

@@ -1,24 +1,28 @@
 //! Shading and caching of `RasterMark` pixel buffers into inline RGBA `SceneImageMark`s.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{hash_map::DefaultHasher, BTreeMap, HashMap},
+    hash::{Hash, Hasher},
+    sync::Arc,
+};
 
 use arrow::{
     array::{
-        Array, ArrayRef, Float32Array, Float64Array, Int32Array, Int64Array, RecordBatch,
-        UInt32Array, UInt64Array,
+        Array, ArrayData, ArrayRef, Float32Array, Float64Array, Int32Array, Int64Array,
+        RecordBatch, UInt32Array, UInt64Array,
     },
     compute::{cast, take_record_batch},
     datatypes::DataType,
 };
 use avenger_chart::{
     layer::MarkMessage,
-    proto::{self, conditional_value, Channel},
+    proto::{self, conditional_value, encoding, Channel},
     raster, Chart, ChartError,
 };
 use avenger_color::{mix::OklabMixer, ColorOrGradient};
 use avenger_common::{
     types::{ImageAlign, ImageBaseline},
-    value::ScalarOrArray,
+    value::{ScalarOrArray, ScalarOrArrayValue},
 };
 use avenger_image::RgbaImage;
 use avenger_scales::{
@@ -28,7 +32,6 @@ use avenger_scales::{
 use avenger_scenegraph::marks::image::{SceneImageMark, SceneImageSource};
 use avenger_selection::{Condition, Predicate, Resolution, SelectionState};
 use avenger_style::Property;
-use std::collections::BTreeMap;
 
 use crate::{
     convert::selection::{predicate as build_predicate, Sources},
@@ -68,6 +71,259 @@ pub(crate) struct CachedRaster {
     pub(crate) row: u32,
     pub(crate) image: Arc<RgbaImage>,
     pub(crate) cat_group: Option<CachedCatGroup>,
+    pub(crate) cat_reweight_cache: Option<(Vec<u32>, Arc<RgbaImage>)>,
+}
+
+/// Content-keyed cached rasters for one layer so sibling chart updates across `install()` keep
+/// the shaded `Arc<RgbaImage>` (and GPU texture) intact without re-shading.
+pub(crate) struct CachedRasterLayer {
+    pub(crate) fast_key: (u64, Vec<(usize, usize)>),
+    pub(crate) content_key: u64,
+    pub(crate) rasters: Vec<CachedRaster>,
+}
+
+/// Fast zero-dependency word-wise non-cryptographic hasher for raster buffer fingerprinting.
+struct FastHasher(u64);
+
+impl FastHasher {
+    const MUL: u64 = 0x517cc1b727220a95;
+
+    fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    #[inline]
+    fn write_u64(&mut self, word: u64) {
+        self.0 = (self.0 ^ word).wrapping_mul(Self::MUL);
+    }
+
+    #[inline]
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        self.write_u64(bytes.len() as u64);
+        let chunks = bytes.chunks_exact(8);
+        let rem = chunks.remainder();
+        for c in chunks {
+            self.write_u64(u64::from_ne_bytes(c.try_into().unwrap()));
+        }
+        if !rem.is_empty() {
+            let mut tail = [0u8; 8];
+            tail[..rem.len()].copy_from_slice(rem);
+            self.write_u64(u64::from_ne_bytes(tail));
+        }
+    }
+
+    fn finish(self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 33;
+        x = x.wrapping_mul(0xff51afd7ed558ccd);
+        x ^= x >> 33;
+        x = x.wrapping_mul(0xc4ceb9fe1a85ec53);
+        x ^= x >> 33;
+        x
+    }
+}
+
+fn collect_array_ptrs(data: &ArrayData, ptrs: &mut Vec<(usize, usize)>) {
+    ptrs.push((data.offset(), data.len()));
+    if let Some(nulls) = data.nulls() {
+        let slice = nulls.buffer().as_slice();
+        ptrs.push((slice.as_ptr() as usize, slice.len()));
+    } else {
+        ptrs.push((0, 0));
+    }
+    for buf in data.buffers() {
+        let slice = buf.as_slice();
+        ptrs.push((slice.as_ptr() as usize, slice.len()));
+    }
+    for child in data.child_data() {
+        collect_array_ptrs(child, ptrs);
+    }
+}
+
+fn hash_array_data_fast(data: &ArrayData, hasher: &mut FastHasher) {
+    hasher.write_u64(data.len() as u64);
+    hasher.write_u64(data.offset() as u64);
+    if let Some(nulls) = data.nulls() {
+        hasher.write_u64(1);
+        hasher.write_u64(nulls.offset() as u64);
+        hasher.write_u64(nulls.len() as u64);
+        hasher.write_bytes(nulls.buffer().as_slice());
+    } else {
+        hasher.write_u64(0);
+    }
+    hasher.write_u64(data.buffers().len() as u64);
+    for buf in data.buffers() {
+        hasher.write_bytes(buf.as_slice());
+    }
+    hasher.write_u64(data.child_data().len() as u64);
+    for child in data.child_data() {
+        hash_array_data_fast(child, hasher);
+    }
+}
+
+fn hash_array_data(data: &ArrayData, hasher: &mut impl Hasher) {
+    format!("{:?}", data.data_type()).hash(hasher);
+    data.len().hash(hasher);
+    data.offset().hash(hasher);
+    if let Some(nulls) = data.nulls() {
+        1u8.hash(hasher);
+        nulls.offset().hash(hasher);
+        nulls.len().hash(hasher);
+        nulls.buffer().as_slice().hash(hasher);
+    } else {
+        0u8.hash(hasher);
+    }
+    data.buffers().len().hash(hasher);
+    for buf in data.buffers() {
+        buf.as_slice().hash(hasher);
+    }
+    data.child_data().len().hash(hasher);
+    for child in data.child_data() {
+        hash_array_data(child, hasher);
+    }
+}
+
+const SHADING_CHANNELS: [Channel; 10] = [
+    Channel::Raster,
+    Channel::Fill,
+    Channel::Color,
+    Channel::Weight,
+    Channel::X,
+    Channel::X2,
+    Channel::Y,
+    Channel::Y2,
+    Channel::Width,
+    Channel::Height,
+];
+
+/// Lightweight metadata hash + buffer pointer/length list (zero data-byte reads on cache hit).
+fn shading_fast_key(rows: &LayerRows, spec: &proto::RasterMark) -> (u64, Vec<(usize, usize)>) {
+    let mut hasher = DefaultHasher::new();
+    let mut ptrs = Vec::with_capacity(32);
+    spec.transpose.hash(&mut hasher);
+    spec.zero_transparent.hash(&mut hasher);
+    rows.len().hash(&mut hasher);
+    if let Some(col) = rows.style.color(Property::Fill) {
+        1u8.hash(&mut hasher);
+        for c in col {
+            c.to_bits().hash(&mut hasher);
+        }
+    } else {
+        0u8.hash(&mut hasher);
+    }
+    for ch in SHADING_CHANNELS {
+        (ch as i32).hash(&mut hasher);
+        if let Some(enc) = rows.encoding(ch) {
+            1u8.hash(&mut hasher);
+            match enc.kind.as_ref() {
+                Some(encoding::Kind::DirectField(name)) => {
+                    1u8.hash(&mut hasher);
+                    name.hash(&mut hasher);
+                }
+                Some(encoding::Kind::ScaledField(name)) => {
+                    2u8.hash(&mut hasher);
+                    name.hash(&mut hasher);
+                }
+                Some(encoding::Kind::DirectValue(v)) => {
+                    3u8.hash(&mut hasher);
+                    hash_array_data(&rows.chart.value(v).to_data(), &mut hasher);
+                }
+                Some(encoding::Kind::ScaledValue(v)) => {
+                    4u8.hash(&mut hasher);
+                    hash_array_data(&rows.chart.value(v).to_data(), &mut hasher);
+                }
+                None => 0u8.hash(&mut hasher),
+            }
+            if let Some(name) = raster::field_name(enc) {
+                if let Some(col) = rows.column(name) {
+                    1u8.hash(&mut hasher);
+                    format!("{:?}", col.data_type()).hash(&mut hasher);
+                    collect_array_ptrs(&col.to_data(), &mut ptrs);
+                } else {
+                    0u8.hash(&mut hasher);
+                }
+            }
+        } else {
+            0u8.hash(&mut hasher);
+        }
+        if matches!(ch, Channel::Fill | Channel::Color | Channel::Weight) {
+            if let Some(scale) = rows.scale_for(ch) {
+                1u8.hash(&mut hasher);
+                scale.scale_impl.scale_type().hash(&mut hasher);
+                hash_array_data(&scale.config.domain.to_data(), &mut hasher);
+                hash_array_data(&scale.config.range.to_data(), &mut hasher);
+                let mut opts: Vec<_> = scale.config.options.iter().collect();
+                opts.sort_by_key(|(k, _)| *k);
+                opts.len().hash(&mut hasher);
+                for (k, v) in opts {
+                    k.hash(&mut hasher);
+                    format!("{v:?}").hash(&mut hasher);
+                }
+            } else {
+                0u8.hash(&mut hasher);
+            }
+        }
+    }
+    (hasher.finish(), ptrs)
+}
+
+/// Word-wise content hash over the shading column buffers, invoked only on a `fast_key` miss.
+fn shading_content_key(meta_key: u64, rows: &LayerRows) -> u64 {
+    let mut hasher = FastHasher::new(meta_key);
+    for ch in SHADING_CHANNELS {
+        hasher.write_u64(ch as i32 as u64);
+        if let Some(name) = rows.encoding(ch).and_then(raster::field_name) {
+            if let Some(col) = rows.column(name) {
+                hasher.write_u64(1);
+                hash_array_data_fast(&col.to_data(), &mut hasher);
+                continue;
+            }
+        }
+        hasher.write_u64(0);
+    }
+    hasher.finish()
+}
+
+fn predicate_is_purely_spatial(
+    pred: &Predicate,
+    states: &BTreeMap<String, SelectionState>,
+    x_field: Option<&str>,
+    y_field: Option<&str>,
+) -> bool {
+    match pred {
+        Predicate::And(items) | Predicate::Or(items) => items
+            .iter()
+            .all(|item| predicate_is_purely_spatial(item, states, x_field, y_field)),
+        Predicate::Not(inner) => predicate_is_purely_spatial(inner, states, x_field, y_field),
+        Predicate::Selected(sel) => {
+            let Some(state) = states.get(&sel.selection) else {
+                return true;
+            };
+            let skip = |owner: &str| {
+                sel.options.exclude_own.iter().any(|o| o == owner)
+                    || sel.options.without.iter().any(|w| w == owner)
+            };
+            state
+                .clauses
+                .iter()
+                .filter(|c| !skip(&c.owner))
+                .flat_map(|c| c.conditions.iter())
+                .all(|cond| match cond {
+                    Condition::Range { column, .. } => {
+                        x_field.is_some_and(|f| f == column) || y_field.is_some_and(|f| f == column)
+                    }
+                    Condition::Polygon {
+                        x_column, y_column, ..
+                    } => {
+                        let (Some(xf), Some(yf)) = (x_field, y_field) else {
+                            return false;
+                        };
+                        (x_column == xf && y_column == yf) || (x_column == yf && y_column == xf)
+                    }
+                    _ => false,
+                })
+        }
+    }
 }
 
 /// Calls `f(index, value)` for each non-null numeric cell in `arr`, avoiding `cast` allocations
@@ -235,7 +491,8 @@ pub(crate) fn raster_bound_bits(
 pub(crate) fn rasters_cached(
     rows: &LayerRows,
     spec: &proto::RasterMark,
-    cache: &mut Option<Vec<CachedRaster>>,
+    cache: &mut Option<CachedRasterLayer>,
+    carry: &mut HashMap<u64, Vec<CachedRaster>>,
     selections: RasterSelections<'_>,
 ) -> Result<Vec<Drawn>> {
     let len = rows.len();
@@ -248,10 +505,23 @@ pub(crate) fn rasters_cached(
     let y = rows.position(Channel::Y)?;
     let y2 = rows.position(Channel::Y2)?;
 
-    if cache.is_none() {
-        *cache = Some(shade_rasters(rows, spec)?);
+    let fast_key = shading_fast_key(rows, spec);
+    if !cache.as_ref().is_some_and(|c| c.fast_key == fast_key) {
+        let content_key = shading_content_key(fast_key.0, rows);
+        let rasters = match carry.remove(&content_key) {
+            Some(rasters) => rasters,
+            None => shade_rasters(rows, spec)?,
+        };
+        *cache = Some(CachedRasterLayer {
+            fast_key,
+            content_key,
+            rasters,
+        });
     }
-    let cached = cache.as_deref().unwrap_or(&[]);
+    let cached = cache
+        .as_mut()
+        .map(|c| c.rasters.as_mut_slice())
+        .unwrap_or(&mut []);
 
     let opacity_enc = rows.encoding(Channel::Opacity);
     let opacity_scale = rows.scale_for(Channel::Opacity);
@@ -1032,7 +1302,7 @@ fn composite_categorical_with_row_opacities(
 
 #[allow(clippy::too_many_arguments)]
 fn apply_raster_opacity(
-    entry: &CachedRaster,
+    entry: &mut CachedRaster,
     opacity_enc: Option<&proto::Encoding>,
     fallback: f32,
     arm_values: &[ScalarOrArray<f32>],
@@ -1073,55 +1343,81 @@ fn apply_raster_opacity(
         })
         .collect();
 
-    // If this is a multi-row categorical raster and any active condition is row-level (depends on
-    // a category/table column rather than purely spatial axes), composite per row.
-    if let Some(group) = entry.cat_group.as_ref().filter(|g| g.row_indices.len() > 1) {
-        let mut row_ops: Vec<f32> = Vec::with_capacity(group.row_indices.len());
-        let mut arm_masks_per_row: Vec<Vec<(SpatialMask, f32)>> =
-            Vec::with_capacity(group.row_indices.len());
-        let mut row_varies = false;
-        let mut has_spatial = false;
-        for &r_idx in &group.row_indices {
-            let mut op = fallback;
-            let mut masks = Vec::with_capacity(preds.len());
-            for (i, pred) in preds.iter().enumerate() {
-                let m = eval_predicate_for_row(
-                    pred, r_idx, rect, img_w, img_h, x_field, y_field, x_scale, y_scale, rows,
-                    states, owners, path, warnings,
-                );
-                let val = at(&arm_values[i], r_idx).clamp(0.0, 1.0);
-                if matches!(m, SpatialMask::Rect { .. } | SpatialMask::Bitmap(_)) {
-                    has_spatial = true;
-                }
-                if matches!(m, SpatialMask::All) {
-                    op = val;
+    // Only enter per-category evaluation when a predicate or arm value can vary by row. Purely
+    // spatial box/lasso selections evaluate identically for every category and skip this loop.
+    let all_scalar_arms = arm_values
+        .iter()
+        .all(|v| matches!(v.value(), ScalarOrArrayValue::Scalar(_)));
+    let purely_spatial = all_scalar_arms
+        && preds
+            .iter()
+            .all(|p| predicate_is_purely_spatial(p, states, x_field, y_field));
+    if !purely_spatial {
+        if let Some(group) = entry.cat_group.as_ref().filter(|g| g.row_indices.len() > 1) {
+            let mut row_ops: Vec<f32> = Vec::with_capacity(group.row_indices.len());
+            let mut arm_masks_per_row: Vec<Vec<(SpatialMask, f32)>> =
+                Vec::with_capacity(group.row_indices.len());
+            let mut row_varies = false;
+            let mut has_spatial = false;
+            for &r_idx in &group.row_indices {
+                let mut op = fallback;
+                let mut masks = Vec::with_capacity(preds.len());
+                for (i, pred) in preds.iter().enumerate() {
+                    let m = eval_predicate_for_row(
+                        pred, r_idx, rect, img_w, img_h, x_field, y_field, x_scale, y_scale, rows,
+                        states, owners, path, warnings,
+                    );
+                    let val = at(&arm_values[i], r_idx).clamp(0.0, 1.0);
+                    if matches!(m, SpatialMask::Rect { .. } | SpatialMask::Bitmap(_)) {
+                        has_spatial = true;
+                    }
+                    if matches!(m, SpatialMask::All) {
+                        op = val;
+                        masks.push((m, val));
+                        break;
+                    }
                     masks.push((m, val));
-                    break;
                 }
-                masks.push((m, val));
+                if r_idx != group.row_indices[0]
+                    && ((op - row_ops[0]).abs() > 1e-6 || masks != arm_masks_per_row[0])
+                {
+                    row_varies = true;
+                }
+                row_ops.push(op);
+                arm_masks_per_row.push(masks);
             }
-            if r_idx != group.row_indices[0]
-                && ((op - row_ops[0]).abs() > 1e-6 || masks != arm_masks_per_row[0])
-            {
-                row_varies = true;
+            if row_varies {
+                if !has_spatial {
+                    let row_bits: Vec<u32> = row_ops.iter().map(|v| v.to_bits()).collect();
+                    if let Some((_, cached_img)) = entry
+                        .cat_reweight_cache
+                        .as_ref()
+                        .filter(|(k, _)| *k == row_bits)
+                    {
+                        return Ok(Some(Arc::clone(cached_img)));
+                    }
+                    let composited = composite_categorical_with_row_opacities(
+                        group,
+                        &row_ops,
+                        fallback,
+                        &[],
+                        img_w,
+                        img_h,
+                    );
+                    if let Some(img) = &composited {
+                        entry.cat_reweight_cache = Some((row_bits, Arc::clone(img)));
+                    }
+                    return Ok(composited);
+                }
+                return Ok(composite_categorical_with_row_opacities(
+                    group,
+                    &row_ops,
+                    fallback,
+                    arm_masks_per_row.as_slice(),
+                    img_w,
+                    img_h,
+                ));
             }
-            row_ops.push(op);
-            arm_masks_per_row.push(masks);
-        }
-        if row_varies {
-            let spatial_masks = if has_spatial {
-                arm_masks_per_row.as_slice()
-            } else {
-                &[]
-            };
-            return Ok(composite_categorical_with_row_opacities(
-                group,
-                &row_ops,
-                fallback,
-                spatial_masks,
-                img_w,
-                img_h,
-            ));
         }
     }
 
@@ -1446,6 +1742,7 @@ fn shade_categorical(
                 data,
             }),
             cat_group,
+            cat_reweight_cache: None,
         });
     }
     Ok(cached)
@@ -1761,6 +2058,7 @@ fn shade_continuous(
                 data,
             }),
             cat_group: None,
+            cat_reweight_cache: None,
         });
     }
     Ok(cached)

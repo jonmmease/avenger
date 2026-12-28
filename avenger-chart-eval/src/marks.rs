@@ -79,10 +79,12 @@ pub(crate) fn marks(rows: &LayerRows, mark: &cartesian_layer::Mark) -> Result<Ve
             let empty_states = std::collections::BTreeMap::new();
             let empty_sources = crate::convert::selection::Sources::default();
             let mut warnings = Vec::new();
+            let mut empty_carry = std::collections::HashMap::new();
             crate::raster::rasters_cached(
                 rows,
                 raster,
                 &mut None,
+                &mut empty_carry,
                 crate::raster::RasterSelections {
                     states: &empty_states,
                     owners: &[],

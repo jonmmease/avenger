@@ -335,8 +335,9 @@ pub struct ChartEvaluator {
     /// The image resolver of the host, which loads the tiles of geo plots.
     #[cfg(feature = "geo")]
     resolver: Option<Arc<dyn avenger_image::ImageResolver>>,
-    /// Cached shaded `RgbaImage`s per layer, invalidated when data/scales/styles/selections change.
-    raster_cache: Vec<Option<Vec<crate::raster::CachedRaster>>>,
+    /// Content-keyed cached shaded `RgbaImage`s per layer, carried across `install()`.
+    raster_cache: Vec<Option<crate::raster::CachedRasterLayer>>,
+    carry_raster_cache: std::collections::HashMap<u64, Vec<crate::raster::CachedRaster>>,
 }
 
 /// A chart prepared to install in a [`ChartEvaluator`]: its resolved models, its style tree, the
@@ -564,6 +565,7 @@ impl ChartEvaluator {
             #[cfg(feature = "geo")]
             resolver: None,
             raster_cache: Vec::new(),
+            carry_raster_cache: std::collections::HashMap::new(),
         })
     }
 
@@ -794,7 +796,10 @@ impl ChartEvaluator {
             }
             self.prepared = Some(prepared);
             self.fitted.clear();
-            self.raster_cache.clear();
+            for entry in self.raster_cache.drain(..).flatten() {
+                self.carry_raster_cache
+                    .insert(entry.content_key, entry.rasters);
+            }
             // The guides of a chart that prepared again are other guides under the same content
             // keys, as after new clauses of a selection that a domain reads, so the layout asks
             // every answer again.
@@ -1146,6 +1151,7 @@ impl ChartEvaluator {
                                     &rows,
                                     raster,
                                     &mut self.raster_cache[index],
+                                    &mut self.carry_raster_cache,
                                     crate::raster::RasterSelections {
                                         states: &self.state.selections,
                                         owners: &owners(plot_ref, layer),
@@ -1432,6 +1438,7 @@ impl ChartEvaluator {
         self.measured = Some(measured);
         self.sizes = sizes;
         self.fitted = positions;
+        self.carry_raster_cache.clear();
         if let Some(css) = &mut interaction {
             css.finish(&plots, &data, &marks);
         }
@@ -1568,7 +1575,10 @@ impl ChartEvaluator {
         self.measured = None;
         self.sizes.clear();
         self.fitted.clear();
-        self.raster_cache.clear();
+        for entry in self.raster_cache.drain(..).flatten() {
+            self.carry_raster_cache
+                .insert(entry.content_key, entry.rasters);
+        }
         Ok(())
     }
 
