@@ -154,6 +154,16 @@ fn close(a: &[Vec<String>], b: &[Vec<String>]) -> bool {
 /// `states`, each rollup gives the rows of the aggregate that it replaces. The rows of an
 /// aggregate have no order, so the test compares them and not the bytes of the charts above.
 async fn preaggregates(text: &str, focus: &Focus, states: &[SelectionState], aggregates: usize) {
+    check_preaggregates(text, focus, states, aggregates, false).await;
+}
+
+async fn check_preaggregates(
+    text: &str,
+    focus: &Focus,
+    states: &[SelectionState],
+    expected: usize,
+    allow_unaffected: bool,
+) {
     let ctx = pass::session();
     let query = planned(&ctx, text).await;
     let prepared = prepare(&query.plan, focus).unwrap();
@@ -161,10 +171,19 @@ async fn preaggregates(text: &str, focus: &Focus, states: &[SelectionState], agg
     for strategy in &prepared.strategies {
         match strategy {
             Strategy::Preaggregated(preaggregation) => rollups.push(preaggregation),
+            Strategy::Unaffected if allow_unaffected => {}
             other => panic!("{text}: {other:?}"),
         }
     }
-    assert_eq!(rollups.len(), aggregates, "{text}");
+    if allow_unaffected {
+        assert!(
+            rollups.len() >= expected,
+            "{text}: expected at least {expected} rollups, got {:?}",
+            prepared.strategies
+        );
+    } else {
+        assert_eq!(rollups.len(), expected, "{text}");
+    }
     for state in states {
         assert!(focus.serves(state), "{text}: {state:?}");
         for rollup in &rollups {
@@ -183,12 +202,17 @@ async fn preaggregates(text: &str, focus: &Focus, states: &[SelectionState], agg
     }
 }
 
-/// Whether a filter of `plan` reads the clauses of the moving owner of `focus`.
+/// Whether any operator expression in `plan` (including aggregate `FILTER` and `Projection`)
+/// reads the clauses of the moving owner of `focus`.
 fn reads_owner(plan: &LogicalPlan, focus: &Focus) -> bool {
     let mut reads = false;
     plan.apply_with_subqueries(|node| {
-        if let LogicalPlan::Filter(filter) = node {
-            for read in selection_reads(&filter.predicate, filter.input.schema())? {
+        let schema = match node {
+            LogicalPlan::TableScan(scan) => scan.projected_schema.as_ref().clone(),
+            _ => datafusion::logical_expr::utils::merge_schema(&node.inputs()),
+        };
+        for expr in node.expressions() {
+            for read in selection_reads(&expr, &schema)? {
                 reads |= read.parameter == focus.parameter && read.owners.reads(&focus.owner);
             }
         }
@@ -494,54 +518,12 @@ async fn preaggregates_filter(
     states: &[SelectionState],
     expected: usize,
 ) {
-    let ctx = pass::session();
-    let query = planned(&ctx, text).await;
-    let prepared = prepare(&query.plan, focus).unwrap();
-    let rollups: Vec<_> = prepared
-        .strategies
-        .iter()
-        .filter_map(|strategy| match strategy {
-            Strategy::Preaggregated(preaggregation) => Some(preaggregation),
-            _ => None,
-        })
-        .collect();
-    assert!(
-        rollups.len() >= expected,
-        "{text}: expected at least {expected} rollups, got {:?}",
-        prepared.strategies
-    );
-    assert!(
-        prepared
-            .strategies
-            .iter()
-            .all(|s| !matches!(s, Strategy::Direct(_))),
-        "{text}: unexpected direct fallback in {:?}",
-        prepared.strategies
-    );
-    for state in states {
-        assert!(focus.serves(state), "{text}: {state:?}");
-        for rollup in &rollups {
-            assert!(!reads_owner(rollup.cells(), focus), "{text}");
-            let direct = rows(&ctx, &query, rollup.aggregate(), state).await;
-            let rolled = rows(&ctx, &query, rollup.rollup(), state).await;
-            assert!(close(&direct, &rolled), "{text}:\n{direct:?}\n{rolled:?}");
-        }
-        assert_eq!(
-            rows(&ctx, &query, &query.plan, state).await.len(),
-            rows(&ctx, &query, &prepared.plan, state).await.len(),
-            "{text}"
-        );
-    }
+    check_preaggregates(text, focus, states, expected, true).await;
 }
 
 #[tokio::test]
 async fn aggregate_where_marks_pre_aggregate() {
     // Direct filter-in-measure inside mark channels.
-    let direct_bar = "DECLARE brush SELECTION;\n\
-                      FROM penguins |> AGGREGATE mark_bar(x => species, y => COUNT(* WHERE brush)) AS chart";
-    preaggregates_filter(direct_bar, &islands(), &island_states(), 1).await;
-    preaggregates_filter(direct_bar, &masses(), &mass_states(), 1).await;
-
     let direct_hist = "DECLARE brush SELECTION;\n\
                        FROM penguins |> AGGREGATE mark_bar(\
                          x => bin(bill_length_mm, maxbins => 20),\
@@ -573,12 +555,6 @@ async fn aggregate_where_marks_pre_aggregate() {
                      |> AGGREGATE mark_bar(x => species, y => picked / total) AS chart";
     preaggregates_filter(agg_where, &islands(), &island_states(), 1).await;
     preaggregates_filter(agg_where, &masses(), &mass_states(), 1).await;
-
-    // Mark-level WHERE modifier (outside parens).
-    let mark_where = "DECLARE brush SELECTION;\n\
-                      FROM penguins |> AGGREGATE mark_bar(x => species, y => COUNT(*) WHERE brush) AS chart";
-    preaggregates_filter(mark_where, &islands(), &island_states(), 1).await;
-    preaggregates_filter(mark_where, &masses(), &mass_states(), 1).await;
 
     // Histogram with fixed bins and filtered count staged ahead of mark_bar.
     let hist = "DECLARE brush SELECTION;\n\

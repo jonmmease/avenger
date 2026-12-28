@@ -1074,6 +1074,12 @@ async fn projection_aliased_filter_and_carried_focus_keys_match() {
                            FROM (SELECT carrier AS x, selected($s) AS flag FROM flights) \
                            GROUP BY x";
     contract(dropped_aliased, delay_focus(), delay_states()).await;
+
+    // Focus column carried across an intermediate Filter and SubqueryAlias before a dropping Projection.
+    let filter_before_drop = "SELECT carrier, count(*) AS n \
+                              FROM (SELECT carrier FROM (SELECT * FROM flights WHERE selected($s)) AS f WHERE carrier <> 'WN') \
+                              GROUP BY carrier";
+    contract(filter_before_drop, delay_focus(), delay_states()).await;
 }
 
 #[tokio::test]
