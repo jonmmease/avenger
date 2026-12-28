@@ -16,27 +16,27 @@
 
 use std::sync::Arc;
 
-use avenger_datafusion_aggregate_state::{merge, state, Family};
-use avenger_datafusion_shared::{as_shared, transform_down_shared};
+use avenger_datafusion_aggregate_state::{Family, merge, state};
+use avenger_datafusion_shared::as_shared;
 use avenger_selection::SelectionState;
 use datafusion::{
     common::{
-        plan_err,
+        Column, DFSchema, Result, plan_err,
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
-        Column, Result,
     },
     logical_expr::{
+        Aggregate, Expr, ExprFunctionExt, ExprSchemable, Filter, LogicalPlan, LogicalPlanBuilder,
+        Projection, ScalarUDF, SubqueryAlias, Volatility,
         expr::{AggregateFunction, AggregateFunctionParams, ScalarFunction},
         lit,
-        utils::split_conjunction_owned,
-        Aggregate, Expr, ExprFunctionExt, ExprSchemable, Filter, LogicalPlan, LogicalPlanBuilder,
-        Projection, ScalarUDF, Volatility,
+        utils::{conjunction, split_conjunction_owned},
     },
 };
 
 use crate::{
     functions::{InKeys, KeyKind, PixelCell, SelectedFunction},
-    lower::{fold_options, is_selected, Options},
+    lower::{Options, fold_options, is_selected, selected_function},
+    selection_reads,
 };
 
 /// The selection that is about to move: its parameter in the query, the owner whose clause
@@ -66,7 +66,8 @@ pub enum DirectReason {
     UnsupportedAggregate,
     /// The call selects no row for an empty selection, `empty => 'none'`.
     EmptySelectsNone,
-    /// A focused column is not a column of the aggregate's input, or a projection changes it.
+    /// A focused column is not a column of the selection site's input, or is modified before an
+    /// affected expression reads it.
     MissingKey,
     /// The filtered rows belong to the faceted owner of the moving selection, which skips only
     /// its own panel's clauses.
@@ -163,13 +164,17 @@ impl Focus {
 }
 
 /// The rollup over `cells`, the cells subplan of `aggregate` with `groups` of its groups first, the
-/// focused keys, and a state of each of `families`: the rows whose keys the moving clauses of the
-/// selection `parameter` cover, merged by the groups, with the aggregate's schema.
+/// focused keys, and a state of each of `families`: when `filter_rollup` is true, keeps only cells
+/// matching the moving clauses of `parameter` before merging; otherwise keeps every group and
+/// filters only the `merge` calls whose `lifted` entry is true.
+#[allow(clippy::too_many_arguments)]
 fn rollup(
     aggregate: &Aggregate,
     cells: LogicalPlan,
     groups: usize,
     families: &[Family],
+    lifted: &[bool],
+    filter_rollup: bool,
     parameter: Expr,
     focus: &Focus,
 ) -> Result<LogicalPlan> {
@@ -199,15 +204,24 @@ fn rollup(
         datafusion::functions::core::expr_fn::named_struct(fields),
     ]);
     let group_exprs: Vec<Expr> = (0..groups).map(column).collect();
-    let merges: Vec<Expr> = (families.iter().enumerate())
+    let merges: Vec<Expr> = families
+        .iter()
+        .enumerate()
         .map(|(index, family)| {
-            merge(*family, column(groups + keys + index)).alias(format!("__merge_{index}"))
+            let mut merged = merge(*family, column(groups + keys + index));
+            if !filter_rollup && lifted[index] {
+                merged = merged.filter(in_keys.clone()).build()?;
+            }
+            Ok(merged.alias(format!("__merge_{index}")))
         })
-        .collect();
-    let merged = LogicalPlanBuilder::from(cells)
-        .filter(in_keys)?
-        .aggregate(group_exprs, merges)?
-        .build()?;
+        .collect::<Result<Vec<_>>>()?;
+    let builder = LogicalPlanBuilder::from(cells);
+    let builder = if filter_rollup {
+        builder.filter(in_keys)?
+    } else {
+        builder
+    };
+    let merged = builder.aggregate(group_exprs, merges)?.build()?;
     let outputs = (0..groups + families.len())
         .map(|index| Expr::Column(Column::from(merged.schema().qualified_field(index))));
     let mut exprs = Vec::new();
@@ -252,8 +266,8 @@ pub fn prepare(plan: &LogicalPlan, focus: &Focus) -> Result<Prepared> {
     let mut reached = Vec::new();
     plan.apply_with_subqueries(|node| {
         if let LogicalPlan::Aggregate(aggregate) = node {
-            if let Some((filter, strategy)) = analyze(aggregate, focus)? {
-                reached.push(filter);
+            if let Some((sites, strategy)) = analyze(aggregate, focus)? {
+                reached.extend(sites);
                 strategies.push(strategy);
             }
         }
@@ -446,102 +460,458 @@ fn family(name: &str, aliases: &[String]) -> Option<Family> {
         .find(|family| name == family.name() || aliases.iter().any(|a| a == family.name()))
 }
 
-/// The site under `aggregate` and its strategy, or `None` when the aggregate reads no site through
-/// operators of one row.
-fn analyze(aggregate: &Aggregate, focus: &Focus) -> Result<Option<(LogicalPlan, Strategy)>> {
-    // Walk down from the aggregate through operators of one row to the site.
-    let mut between: Vec<&LogicalPlan> = Vec::new();
-    let mut input = aggregate.input.as_ref();
-    let filter = loop {
-        match input {
-            LogicalPlan::Filter(filter) if moving_call(&filter.predicate, focus).is_some() => {
-                break filter;
-            }
-            LogicalPlan::Filter(Filter { input: next, .. })
-            | LogicalPlan::Projection(Projection { input: next, .. })
-            | LogicalPlan::SubqueryAlias(datafusion::logical_expr::SubqueryAlias {
-                input: next,
-                ..
-            }) => {
-                between.push(input);
-                input = next.as_ref();
-            }
-            // A shared node gives the rows of its input, so the aggregate reads the site through
-            // it.
-            other => match as_shared(other) {
-                Some(node) => input = &node.input,
-                None => return Ok(None),
-            },
+/// Classification of a single `selected($focus, ...)` call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CallStatus {
+    Liftable,
+    Unaffected,
+    Disqualified(DirectReason),
+}
+
+/// Classification of a predicate or projection expression against `focus`.
+#[derive(Clone, Debug)]
+enum PredicateClass {
+    /// No conjunct reads `$focus`, and every conjunct is immutable.
+    None,
+    /// Every `$focus` read skips `focus.owner`, and every conjunct is immutable.
+    Unaffected,
+    /// Exactly one conjunct reads `$focus`, and it is a bare liftable `selected($focus, ...)` call.
+    Liftable { parameter: Expr },
+    /// Cannot be pre-aggregated.
+    Disqualified(DirectReason),
+}
+
+fn is_bare_moving_call<'a>(expr: &'a Expr, focus: &Focus) -> Option<&'a [Expr]> {
+    match expr {
+        Expr::ScalarFunction(ScalarFunction { func, args })
+            if is_selected(func)
+                && matches!(args.first(), Some(Expr::Placeholder(p)) if p.id == focus.parameter) =>
+        {
+            Some(args.as_slice())
         }
-    };
-    let site = LogicalPlan::Filter(filter.clone());
-    let direct = |reason| Ok(Some((site.clone(), Strategy::Direct(reason))));
-    let options = site_options(filter, focus)?.selected;
+        _ => None,
+    }
+}
+
+fn selected_call_status(args: &[Expr], schema: &DFSchema, focus: &Focus) -> Result<CallStatus> {
+    let options = Options::parse(&fold_options(args, schema)?)?.selected;
     if options.exclude_own.contains(&focus.owner) {
-        return Ok(Some((
-            site.clone(),
-            if options.faceted {
-                Strategy::Direct(DirectReason::FacetedOwner)
-            } else {
-                Strategy::Unaffected
-            },
-        )));
+        return Ok(if options.faceted {
+            CallStatus::Disqualified(DirectReason::FacetedOwner)
+        } else {
+            CallStatus::Unaffected
+        });
     }
     if options
         .without
         .iter()
         .any(|excluded| avenger_selection::owner_matches(excluded, &focus.owner))
     {
-        return Ok(Some((site, Strategy::Unaffected)));
+        return Ok(CallStatus::Unaffected);
     }
     if options.empty_selects_none {
-        return direct(DirectReason::EmptySelectsNone);
+        return Ok(CallStatus::Disqualified(DirectReason::EmptySelectsNone));
     }
+    Ok(CallStatus::Liftable)
+}
 
-    // Only the site's call reads the moving selection, and the operators between are immutable.
-    // The call is a condition of its own: the rollup keeps the cells that the moving clauses
-    // cover, which a `NOT` or an `OR` over the call does not mean.
-    let others = split_conjunction_owned(filter.predicate.clone());
-    let is_call = |part: &Expr| {
-        matches!(part, Expr::ScalarFunction(ScalarFunction { func, .. }) if is_selected(func))
-            && moving_call(part, focus).is_some()
+fn classify_focus_predicate(
+    predicate: &Expr,
+    schema: &DFSchema,
+    focus: &Focus,
+    bad_reason: DirectReason,
+) -> Result<PredicateClass> {
+    let conjuncts = split_conjunction_owned(predicate.clone());
+    let mut focus_count = 0usize;
+    let mut liftable_param: Option<Expr> = None;
+    let mut unaffected_count = 0usize;
+    for part in conjuncts {
+        if !reads_focus(&part, focus) {
+            if !immutable(&part, focus) {
+                return Ok(PredicateClass::Disqualified(bad_reason));
+            }
+            continue;
+        }
+        focus_count += 1;
+        let Some(args) = is_bare_moving_call(&part, focus) else {
+            return Ok(PredicateClass::Disqualified(bad_reason));
+        };
+        match selected_call_status(args, schema, focus)? {
+            CallStatus::Liftable => liftable_param = Some(args[0].clone()),
+            CallStatus::Unaffected => unaffected_count += 1,
+            CallStatus::Disqualified(reason) => return Ok(PredicateClass::Disqualified(reason)),
+        }
+    }
+    match (focus_count, liftable_param) {
+        (0, _) => Ok(PredicateClass::None),
+        (1, Some(parameter)) => Ok(PredicateClass::Liftable { parameter }),
+        (n, None) if n == unaffected_count => Ok(PredicateClass::Unaffected),
+        _ => Ok(PredicateClass::Disqualified(bad_reason)),
+    }
+}
+
+/// Rewrites every liftable `selected($focus, ...)` call in `expr` to skip `focus.owner`.
+fn rewrite_moving_selected(expr: Expr, focus: &Focus) -> Result<Expr> {
+    let mut fixed_selection = SelectedFunction::new();
+    fixed_selection.moving = Some(focus.owner.clone());
+    let fixed_selection = Arc::new(ScalarUDF::from(fixed_selection));
+    Ok(expr
+        .transform(|node| match &node {
+            Expr::ScalarFunction(ScalarFunction { func, args })
+                if is_selected(func)
+                    && matches!(args.first(), Some(Expr::Placeholder(p)) if p.id == focus.parameter) =>
+            {
+                if selected_function(func).is_some_and(|s| s.moving.as_deref() == Some(&focus.owner))
+                {
+                    return Ok(Transformed::no(node));
+                }
+                Ok(Transformed::yes(Expr::ScalarFunction(ScalarFunction {
+                    func: fixed_selection.clone(),
+                    args: args.clone(),
+                })))
+            }
+            _ => Ok(Transformed::no(node)),
+        })?
+        .data)
+}
+
+/// Whether any operator expression in `plan` (including subqueries) still reads `focus.owner`.
+fn plan_reads_moving_owner(plan: &LogicalPlan, focus: &Focus) -> Result<bool> {
+    let mut reads = false;
+    plan.apply_with_subqueries(|node| {
+        let schema = match node {
+            LogicalPlan::TableScan(scan) => scan.projected_schema.as_ref().clone(),
+            _ => datafusion::logical_expr::utils::merge_schema(&node.inputs()),
+        };
+        for expr in node.expressions() {
+            for read in selection_reads(&expr, &schema)? {
+                if read.parameter == focus.parameter && read.owners.reads(&focus.owner) {
+                    reads = true;
+                    return Ok(TreeNodeRecursion::Stop);
+                }
+            }
+        }
+        Ok(TreeNodeRecursion::Continue)
+    })?;
+    Ok(reads)
+}
+
+/// Whether `expr` references any column whose schema index satisfies `is_flagged`.
+fn expr_uses_flagged_col(
+    expr: &Expr,
+    schema: &DFSchema,
+    is_flagged: impl Fn(usize) -> bool,
+) -> bool {
+    let mut found = false;
+    let _ = expr.apply(|node| {
+        if let Expr::Column(col) = node {
+            if let Some(idx) = schema.maybe_index_of_column(col) {
+                if is_flagged(idx) {
+                    found = true;
+                    return Ok(TreeNodeRecursion::Stop);
+                }
+            }
+        }
+        Ok(TreeNodeRecursion::Continue)
+    });
+    found
+}
+
+/// If `expr` is a bare column reference belonging to `origin`, return its lifted projection index.
+fn bare_origin_of(expr: &Expr, schema: &DFSchema, origins: &[Option<usize>]) -> Option<usize> {
+    match expr {
+        Expr::Column(col) => {
+            let idx = schema.maybe_index_of_column(col)?;
+            origins.get(idx).copied().flatten()
+        }
+        _ => None,
+    }
+}
+
+/// Pick a hygienic column name for a carried focus dimension that does not collide with `schemas`.
+fn carried_col_name(dim_idx: usize, schemas: &[&DFSchema]) -> String {
+    let base = format!("__focus_col_{dim_idx}");
+    let taken = |name: &str| {
+        schemas
+            .iter()
+            .any(|s| s.iter().any(|(_, field)| field.name() == name))
     };
-    if others
-        .iter()
-        .filter(|part| reads_focus(part, focus))
-        .count()
-        != 1
-        || others
-            .iter()
-            .any(|part| reads_focus(part, focus) && !is_call(part))
-    {
-        return direct(DirectReason::UnsupportedOperator);
+    if !taken(&base) {
+        return base;
     }
-    if others.iter().any(|part| !immutable(part, focus)) {
-        return direct(DirectReason::UnsupportedOperator);
+    let mut suffix = 0usize;
+    loop {
+        let candidate = format!("{base}_{suffix}");
+        if !taken(&candidate) {
+            return candidate;
+        }
+        suffix += 1;
     }
-    for operator in &between {
-        if operator
-            .expressions()
-            .iter()
-            .any(|expr| !immutable(expr, focus) || reads_focus(expr, focus))
-        {
-            return direct(DirectReason::UnsupportedOperator);
+}
+
+/// A lifted expression inside an intermediate `Projection` (`chain[step_idx]`).
+#[derive(Clone, Debug)]
+struct LiftedProj {
+    step_idx: usize,
+    expr_idx: usize,
+    used: bool,
+}
+
+/// A carried focus column injected at `start_step` (inclusive) and threaded up to `aggregate.input`.
+#[derive(Clone, Debug)]
+struct CarryColumn {
+    start_step: usize,
+    source_col: Column,
+    hygienic_name: String,
+}
+
+/// The site under `aggregate` and its strategy, or `None` when neither an upstream filter nor an
+/// aggregate filter reads the focused selection.
+fn analyze(aggregate: &Aggregate, focus: &Focus) -> Result<Option<(Vec<LogicalPlan>, Strategy)>> {
+    // Collect the single-row chain above `base` (stored top-to-bottom from `aggregate.input`, then
+    // reversed to bottom-to-top before analysis).
+    let mut chain: Vec<LogicalPlan> = Vec::new();
+    let mut upstream_filter: Option<Filter> = None;
+    let mut unaffected_filter_sites: Vec<LogicalPlan> = Vec::new();
+    let mut cur = aggregate.input.as_ref();
+    loop {
+        match cur {
+            LogicalPlan::Filter(filter) if moving_call(&filter.predicate, focus).is_some() => {
+                match classify_focus_predicate(
+                    &filter.predicate,
+                    filter.input.schema(),
+                    focus,
+                    DirectReason::UnsupportedOperator,
+                )? {
+                    PredicateClass::Unaffected => {
+                        unaffected_filter_sites.push(cur.clone());
+                        chain.push(cur.clone());
+                        cur = filter.input.as_ref();
+                    }
+                    _ => {
+                        upstream_filter = Some(filter.clone());
+                        break;
+                    }
+                }
+            }
+            LogicalPlan::Filter(Filter { input: next, .. })
+            | LogicalPlan::Projection(Projection { input: next, .. })
+            | LogicalPlan::SubqueryAlias(SubqueryAlias { input: next, .. }) => {
+                chain.push(cur.clone());
+                cur = next.as_ref();
+            }
+            other => match as_shared(other) {
+                Some(node) => {
+                    chain.push(other.clone());
+                    cur = &node.input;
+                }
+                None => break,
+            },
+        }
+    }
+    chain.reverse(); // Now bottom-to-top: chain[0] is lowest, chain.last() is aggregate.input.
+
+    let upstream_site = upstream_filter
+        .as_ref()
+        .map(|f| LogicalPlan::Filter(f.clone()));
+    let all_sites = |upstream: &Option<LogicalPlan>| {
+        let mut sites = unaffected_filter_sites.clone();
+        if let Some(site) = upstream {
+            sites.push(site.clone());
+        }
+        sites
+    };
+    let direct_at =
+        |site: Option<LogicalPlan>, reason| Ok(Some((all_sites(&site), Strategy::Direct(reason))));
+
+    // Classify upstream filter, if one stopped the walk.
+    let mut parameter: Option<Expr> = None;
+    let has_lifted_upstream = if let Some(filter) = &upstream_filter {
+        match classify_focus_predicate(
+            &filter.predicate,
+            filter.input.schema(),
+            focus,
+            DirectReason::UnsupportedOperator,
+        )? {
+            PredicateClass::Liftable { parameter: param } => {
+                parameter = Some(param);
+                true
+            }
+            PredicateClass::Disqualified(reason) => return direct_at(upstream_site, reason),
+            PredicateClass::Unaffected | PredicateClass::None => false,
+        }
+    } else {
+        false
+    };
+
+    // Walk `chain` bottom-to-top to trace `Projection`-aliased `$focus` filter columns and check
+    // immutability of intermediate expressions.
+    let base_schema = match &upstream_filter {
+        Some(f) => f.input.schema(),
+        None => chain
+            .first()
+            .and_then(|step| step.inputs().into_iter().next())
+            .map_or_else(|| aggregate.input.schema(), |p| p.schema()),
+    };
+    let mut origins: Vec<Option<usize>> = vec![None; base_schema.fields().len()];
+    let mut lifted_projs: Vec<LiftedProj> = Vec::new();
+    let mut has_lifted_proj_filter = false;
+    let mut has_unaffected_other = false;
+
+    for (step_idx, step) in chain.iter().enumerate() {
+        match step {
+            LogicalPlan::Filter(filter) => {
+                if expr_uses_flagged_col(&filter.predicate, filter.input.schema(), |idx| {
+                    origins.get(idx).copied().flatten().is_some()
+                }) {
+                    if has_lifted_upstream || has_lifted_proj_filter {
+                        return direct_at(upstream_site, DirectReason::UnsupportedOperator);
+                    }
+                    let conjuncts = split_conjunction_owned(filter.predicate.clone());
+                    let mut proj_focus_count = 0usize;
+                    let mut lifted_idx = None;
+                    for part in conjuncts {
+                        if reads_focus(&part, focus) {
+                            return direct_at(upstream_site, DirectReason::UnsupportedOperator);
+                        }
+                        if expr_uses_flagged_col(&part, filter.input.schema(), |idx| {
+                            origins.get(idx).copied().flatten().is_some()
+                        }) {
+                            proj_focus_count += 1;
+                            let Some(lp_idx) =
+                                bare_origin_of(&part, filter.input.schema(), &origins)
+                            else {
+                                return direct_at(upstream_site, DirectReason::UnsupportedOperator);
+                            };
+                            lifted_idx = Some(lp_idx);
+                            continue;
+                        }
+                        if !immutable(&part, focus) {
+                            return direct_at(upstream_site, DirectReason::UnsupportedOperator);
+                        }
+                    }
+                    if proj_focus_count == 1 {
+                        if let Some(lp_idx) = lifted_idx {
+                            lifted_projs[lp_idx].used = true;
+                            has_lifted_proj_filter = true;
+                            continue;
+                        }
+                    }
+                    return direct_at(upstream_site, DirectReason::UnsupportedOperator);
+                }
+                if reads_focus(&filter.predicate, focus) {
+                    // Only reached for `Unaffected` filter sites recorded during the walk.
+                    continue;
+                }
+                if !immutable(&filter.predicate, focus) {
+                    return direct_at(upstream_site, DirectReason::UnsupportedOperator);
+                }
+            }
+            LogicalPlan::Projection(projection) => {
+                let in_schema = projection.input.schema();
+                let mut next_origins = Vec::with_capacity(projection.expr.len());
+                for (expr_idx, expr) in projection.expr.iter().enumerate() {
+                    let inner = match expr {
+                        Expr::Alias(alias) => alias.expr.as_ref(),
+                        other => other,
+                    };
+                    if let Expr::Column(col) = inner {
+                        let carried = in_schema
+                            .maybe_index_of_column(col)
+                            .and_then(|idx| origins.get(idx).copied().flatten());
+                        next_origins.push(carried);
+                        continue;
+                    }
+                    if reads_focus(inner, focus) {
+                        if expr_uses_flagged_col(inner, in_schema, |idx| {
+                            origins.get(idx).copied().flatten().is_some()
+                        }) {
+                            return direct_at(upstream_site, DirectReason::UnsupportedAggregate);
+                        }
+                        match classify_focus_predicate(
+                            inner,
+                            in_schema,
+                            focus,
+                            DirectReason::UnsupportedAggregate,
+                        )? {
+                            PredicateClass::Liftable { parameter: param } => {
+                                if parameter.is_none() {
+                                    parameter = Some(param.clone());
+                                }
+                                let lp_idx = lifted_projs.len();
+                                lifted_projs.push(LiftedProj {
+                                    step_idx,
+                                    expr_idx,
+                                    used: false,
+                                });
+                                next_origins.push(Some(lp_idx));
+                            }
+                            PredicateClass::Unaffected => {
+                                has_unaffected_other = true;
+                                next_origins.push(None);
+                            }
+                            PredicateClass::Disqualified(reason) => {
+                                return direct_at(upstream_site, reason);
+                            }
+                            PredicateClass::None => next_origins.push(None),
+                        }
+                        continue;
+                    }
+                    if expr_uses_flagged_col(inner, in_schema, |idx| {
+                        origins.get(idx).copied().flatten().is_some()
+                    }) {
+                        return direct_at(upstream_site, DirectReason::UnsupportedAggregate);
+                    }
+                    if !immutable(inner, focus) {
+                        return direct_at(upstream_site, DirectReason::UnsupportedOperator);
+                    }
+                    next_origins.push(None);
+                }
+                origins = next_origins;
+            }
+            LogicalPlan::SubqueryAlias(_) => {}
+            other if as_shared(other).is_some() => {}
+            _ => unreachable!("chain contains only single-row operators"),
         }
     }
 
-    // Each aggregate has a family, and the groups are plain.
-    // The groups hold still while the selection moves: the cells keep them. The bins of a
-    // histogram whose extent follows the selection do not.
-    if aggregate.group_expr.iter().any(|expr| {
-        matches!(expr, Expr::GroupingSet(_)) || reads_focus(expr, focus) || !immutable(expr, focus)
-    }) {
-        return direct(DirectReason::UnsupportedAggregate);
+    // Wait: if the aggregate has no eligible upstream site, no lifted projection, and no focus read
+    // in its own expressions, bail early before checking aggregate families/groups.
+    let agg_reads_focus = aggregate.group_expr.iter().any(|e| reads_focus(e, focus))
+        || aggregate.aggr_expr.iter().any(|e| reads_focus(e, focus));
+    let agg_uses_proj_focus = aggregate.group_expr.iter().any(|e| {
+        expr_uses_flagged_col(e, aggregate.input.schema(), |idx| {
+            origins.get(idx).copied().flatten().is_some()
+        })
+    }) || aggregate.aggr_expr.iter().any(|e| {
+        expr_uses_flagged_col(e, aggregate.input.schema(), |idx| {
+            origins.get(idx).copied().flatten().is_some()
+        })
+    });
+    if !has_lifted_upstream && !has_lifted_proj_filter && !agg_reads_focus && !agg_uses_proj_focus {
+        if has_unaffected_other || !unaffected_filter_sites.is_empty() {
+            return Ok(Some((all_sites(&None), Strategy::Unaffected)));
+        }
+        return Ok(None);
     }
+
+    // Each group expression must be plain, immutable, and independent of `$focus`.
+    let input_schema = aggregate.input.schema();
+    if aggregate.group_expr.iter().any(|expr| {
+        matches!(expr, Expr::GroupingSet(_))
+            || reads_focus(expr, focus)
+            || !immutable(expr, focus)
+            || expr_uses_flagged_col(expr, input_schema, |idx| {
+                origins.get(idx).copied().flatten().is_some()
+            })
+    }) {
+        return direct_at(upstream_site, DirectReason::UnsupportedAggregate);
+    }
+
     let mut families = Vec::new();
     let mut states = Vec::new();
+    let mut lifted = Vec::new();
     for (index, expr) in aggregate.aggr_expr.iter().enumerate() {
-        // An aggregate under each of its aliases, as the count of a mark's rows has two.
         let mut inner = expr;
         while let Expr::Alias(alias) = inner {
             inner = alias.expr.as_ref();
@@ -558,114 +928,321 @@ fn analyze(aggregate: &Aggregate, focus: &Focus) -> Result<Option<(LogicalPlan, 
                 },
         }) = inner
         else {
-            return direct(DirectReason::UnsupportedAggregate);
+            return direct_at(upstream_site, DirectReason::UnsupportedAggregate);
         };
         let (Some(family), [arg]) = (family(func.name(), func.aliases()), args.as_slice()) else {
-            return direct(DirectReason::UnsupportedAggregate);
+            return direct_at(upstream_site, DirectReason::UnsupportedAggregate);
         };
         if *distinct
             || !order_by.is_empty()
             || null_treatment.is_some()
-            || reads_focus(inner, focus)
+            || reads_focus(arg, focus)
             || !immutable(arg, focus)
-            || condition
-                .as_ref()
-                .is_some_and(|condition| !immutable(condition, focus))
+            || expr_uses_flagged_col(arg, input_schema, |idx| {
+                origins.get(idx).copied().flatten().is_some()
+            })
         {
-            return direct(DirectReason::UnsupportedAggregate);
+            return direct_at(upstream_site, DirectReason::UnsupportedAggregate);
         }
+
+        let mut agg_lifted = false;
+        let rewritten_condition = if let Some(condition) = condition {
+            let conjuncts = split_conjunction_owned(condition.as_ref().clone());
+            let mut direct_focus_count = 0usize;
+            let mut proj_focus_count = 0usize;
+            let mut direct_liftable = false;
+            let mut direct_unaffected = 0usize;
+            let mut kept_conjuncts = Vec::with_capacity(conjuncts.len());
+            for part in conjuncts {
+                let direct_read = reads_focus(&part, focus);
+                let proj_read = expr_uses_flagged_col(&part, input_schema, |idx| {
+                    origins.get(idx).copied().flatten().is_some()
+                });
+                if direct_read && proj_read {
+                    return direct_at(upstream_site, DirectReason::UnsupportedAggregate);
+                }
+                if direct_read {
+                    direct_focus_count += 1;
+                    let Some(args) = is_bare_moving_call(&part, focus) else {
+                        return direct_at(upstream_site, DirectReason::UnsupportedAggregate);
+                    };
+                    match selected_call_status(args, input_schema, focus)? {
+                        CallStatus::Liftable => {
+                            if parameter.is_none() {
+                                parameter = Some(args[0].clone());
+                            }
+                            direct_liftable = true;
+                            kept_conjuncts.push(rewrite_moving_selected(part, focus)?);
+                        }
+                        CallStatus::Unaffected => {
+                            direct_unaffected += 1;
+                            has_unaffected_other = true;
+                            kept_conjuncts.push(part);
+                        }
+                        CallStatus::Disqualified(reason) => {
+                            return direct_at(upstream_site, reason);
+                        }
+                    }
+                    continue;
+                }
+                if proj_read {
+                    proj_focus_count += 1;
+                    let Some(lp_idx) = bare_origin_of(&part, input_schema, &origins) else {
+                        return direct_at(upstream_site, DirectReason::UnsupportedAggregate);
+                    };
+                    lifted_projs[lp_idx].used = true;
+                    kept_conjuncts.push(part);
+                    continue;
+                }
+                if !immutable(&part, focus) {
+                    return direct_at(upstream_site, DirectReason::UnsupportedAggregate);
+                }
+                kept_conjuncts.push(part);
+            }
+            let total_focus = direct_focus_count + proj_focus_count;
+            if total_focus == 0 {
+                Some(condition.as_ref().clone())
+            } else if direct_liftable && total_focus == 1 {
+                agg_lifted = true;
+                conjunction(kept_conjuncts)
+            } else if proj_focus_count == 1 && total_focus == 1 {
+                agg_lifted = true;
+                conjunction(kept_conjuncts)
+            } else if direct_unaffected == total_focus {
+                Some(condition.as_ref().clone())
+            } else {
+                return direct_at(upstream_site, DirectReason::UnsupportedAggregate);
+            }
+        } else {
+            None
+        };
+
         let mut stated = state(family, arg.clone());
-        if let Some(condition) = condition {
-            stated = stated.filter(condition.as_ref().clone()).build()?;
+        if let Some(condition) = rewritten_condition {
+            stated = stated.filter(condition).build()?;
         }
         families.push(family);
+        lifted.push(agg_lifted);
         states.push(stated.alias(format!("__state_{index}")));
     }
 
-    // The keys: each focused column, unchanged from the site to the aggregate.
-    let input_schema = aggregate.input.schema();
-    let mut keys = Vec::new();
-    for (index, dimension) in focus.dimensions.iter().enumerate() {
-        let Ok((qualifier, field)) =
-            input_schema.qualified_field_with_unqualified_name(&dimension.column)
-        else {
-            return direct(DirectReason::MissingKey);
-        };
-        let passes = between.iter().all(|operator| match operator {
-            LogicalPlan::Projection(projection) => projection.expr.iter().any(|expr| {
-                let expr = match expr {
-                    Expr::Alias(alias) if alias.name == dimension.column => alias.expr.as_ref(),
-                    other => other,
-                };
-                matches!(expr, Expr::Column(column) if column.name == dimension.column)
-            }),
-            _ => true,
-        });
-        if !passes {
-            return direct(DirectReason::MissingKey);
+    let has_lifted_filter = has_lifted_upstream || has_lifted_proj_filter;
+    let has_lifted_agg = lifted.iter().any(|&b| b);
+    if !has_lifted_filter && !has_lifted_agg {
+        if has_unaffected_other || !unaffected_filter_sites.is_empty() {
+            return Ok(Some((all_sites(&None), Strategy::Unaffected)));
         }
-        let column = Expr::Column(Column::new(qualifier.cloned(), field.name()));
+        return Ok(None);
+    }
+
+    // Determine the lowest step index where a moving `selected($focus)` is evaluated.
+    let key_step = if has_lifted_upstream {
+        0usize
+    } else {
+        lifted_projs
+            .iter()
+            .filter(|lp| lp.used)
+            .map(|lp| lp.step_idx)
+            .min()
+            .unwrap_or(chain.len())
+    };
+    let site_input_schema: &DFSchema = if has_lifted_upstream {
+        upstream_filter.as_ref().expect("checked").input.schema()
+    } else if key_step < chain.len() {
+        chain[key_step].inputs()[0].schema()
+    } else {
+        input_schema
+    };
+
+    // Resolve each focus dimension column, carrying dropped/renamed columns through projections
+    // above `key_step` when necessary.
+    let all_schemas: Vec<&DFSchema> = std::iter::once(site_input_schema)
+        .chain(chain.iter().map(|s| s.schema().as_ref()))
+        .collect();
+    let mut carries: Vec<CarryColumn> = Vec::new();
+    // Either `Some(expr)` for direct pass-through column in `aggregate.input`, or `None` with
+    // corresponding entry in `carries` resolved after rebuilding `cells_input`.
+    let mut key_sources: Vec<(Option<Column>, Option<String>)> = Vec::new();
+
+    for (index, dimension) in focus.dimensions.iter().enumerate() {
+        let passes_all = |start: usize| {
+            chain[start..].iter().all(|operator| match operator {
+                LogicalPlan::Projection(projection) => projection.expr.iter().any(|expr| {
+                    let expr = match expr {
+                        Expr::Alias(alias) if alias.name == dimension.column => alias.expr.as_ref(),
+                        other => other,
+                    };
+                    matches!(expr, Expr::Column(column) if column.name == dimension.column)
+                }),
+                _ => true,
+            })
+        };
+        if let Ok((qualifier, field)) =
+            input_schema.qualified_field_with_unqualified_name(&dimension.column)
+        {
+            if passes_all(key_step) {
+                key_sources.push((Some(Column::new(qualifier.cloned(), field.name())), None));
+                continue;
+            }
+        }
+        // Check if the column exists unchanged at `site_input_schema` and can be carried upward.
+        let Ok((qualifier, field)) =
+            site_input_schema.qualified_field_with_unqualified_name(&dimension.column)
+        else {
+            return direct_at(upstream_site, DirectReason::MissingKey);
+        };
+        // If there are multiple used lifted projections at different depths, ensure none between
+        // `key_step` and the highest used lifted projection overwrites `dimension.column` with a
+        // computed expression.
+        let max_used_step = lifted_projs
+            .iter()
+            .filter(|lp| lp.used)
+            .map(|lp| lp.step_idx)
+            .max();
+        if let Some(max_step) = max_used_step {
+            let consistent = chain[key_step..max_step].iter().all(|op| match op {
+                LogicalPlan::Projection(proj) => proj.expr.iter().all(|expr| match expr {
+                    Expr::Alias(alias) if alias.name == dimension.column => {
+                        matches!(alias.expr.as_ref(), Expr::Column(c) if c.name == dimension.column)
+                    }
+                    _ => true,
+                }),
+                _ => true,
+            });
+            if !consistent {
+                return direct_at(upstream_site, DirectReason::MissingKey);
+            }
+        }
+        let hygienic_name = carried_col_name(index, &all_schemas);
+        carries.push(CarryColumn {
+            start_step: key_step,
+            source_col: Column::new(qualifier.cloned(), field.name()),
+            hygienic_name: hygienic_name.clone(),
+        });
+        key_sources.push((None, Some(hygienic_name)));
+    }
+
+    // Rebuild the cells input bottom-up, rewriting the upstream filter (if lifted), rewriting any
+    // lifted projections, and threading any carried focus columns upward.
+    let mut cells_input = if let Some(filter) = &upstream_filter {
+        let predicate = if has_lifted_upstream {
+            rewrite_moving_selected(filter.predicate.clone(), focus)?
+        } else {
+            filter.predicate.clone()
+        };
+        LogicalPlan::Filter(Filter::try_new(predicate, filter.input.clone())?)
+    } else if let Some(first) = chain.first() {
+        first.inputs()[0].clone()
+    } else {
+        aggregate.input.as_ref().clone()
+    };
+
+    for (step_idx, step) in chain.iter().enumerate() {
+        // Carry columns starting at this step are projected from `cells_input.schema()`.
+        let step_carries: Vec<Expr> = carries
+            .iter()
+            .filter(|c| step_idx >= c.start_step)
+            .map(|c| {
+                let expr = if step_idx == c.start_step {
+                    let (q, f) = cells_input
+                        .schema()
+                        .qualified_field_with_unqualified_name(&c.source_col.name)?;
+                    Expr::Column(Column::new(q.cloned(), f.name()))
+                } else {
+                    let (q, f) = cells_input
+                        .schema()
+                        .qualified_field_with_unqualified_name(&c.hygienic_name)?;
+                    Expr::Column(Column::new(q.cloned(), f.name()))
+                };
+                Ok(expr.alias(&c.hygienic_name))
+            })
+            .collect::<Result<Vec<_>>>()?;
+
+        cells_input = match step {
+            LogicalPlan::Filter(filter) => LogicalPlan::Filter(Filter::try_new(
+                filter.predicate.clone(),
+                Arc::new(cells_input),
+            )?),
+            LogicalPlan::Projection(projection) => {
+                let mut exprs: Vec<Expr> = projection.expr.clone();
+                for lp in lifted_projs.iter().filter(|lp| lp.step_idx == step_idx) {
+                    let target = &mut exprs[lp.expr_idx];
+                    *target = match target.clone() {
+                        Expr::Alias(alias) => rewrite_moving_selected(*alias.expr, focus)?
+                            .alias_qualified(alias.relation, alias.name),
+                        other => rewrite_moving_selected(other, focus)?,
+                    };
+                }
+                exprs.extend(step_carries);
+                LogicalPlan::Projection(Projection::try_new(exprs, Arc::new(cells_input))?)
+            }
+            LogicalPlan::SubqueryAlias(alias) => LogicalPlan::SubqueryAlias(
+                SubqueryAlias::try_new(Arc::new(cells_input), alias.alias.clone())?,
+            ),
+            other if as_shared(other).is_some() => {
+                if cells_input == as_shared(other).expect("checked").input {
+                    other.clone()
+                } else {
+                    avenger_datafusion_shared::shared(cells_input)
+                }
+            }
+            _ => unreachable!("chain contains only single-row operators"),
+        };
+    }
+
+    // Build focus key expressions over `cells_input.schema()`.
+    let cells_in_schema = cells_input.schema();
+    let mut keys = Vec::with_capacity(focus.dimensions.len());
+    for (index, (dimension, (direct_col, carried_name))) in
+        focus.dimensions.iter().zip(key_sources).enumerate()
+    {
+        let col_expr = match (direct_col, carried_name) {
+            (Some(col), None) => Expr::Column(col),
+            (None, Some(name)) => {
+                let (q, f) = cells_in_schema.qualified_field_with_unqualified_name(&name)?;
+                Expr::Column(Column::new(q.cloned(), f.name()))
+            }
+            _ => unreachable!(),
+        };
         let key = match &dimension.grid {
-            Some(grid) => ScalarUDF::from(PixelCell::new(grid.clone())).call(vec![column]),
-            None => column,
+            Some(grid) => ScalarUDF::from(PixelCell::new(grid.clone())).call(vec![col_expr]),
+            None => col_expr,
         };
         keys.push(key.alias(format!("__key_{index}")));
     }
 
-    // The cells plan: the site's call skips the moving owner, and the aggregate groups by the keys
-    // as well and keeps states.
-    let parameter = moving_call(&filter.predicate, focus).expect("a site has a call")[0].clone();
-    let mut fixed_selection = SelectedFunction::new();
-    fixed_selection.moving = Some(focus.owner.clone());
-    let fixed_selection = Arc::new(ScalarUDF::from(fixed_selection));
-    let predicate = filter.predicate.clone().transform(|expr| match &expr {
-        Expr::ScalarFunction(ScalarFunction { func, args: old })
-            if is_selected(func)
-                && matches!(old.first(), Some(Expr::Placeholder(p)) if p.id == focus.parameter) =>
-        {
-            Ok(Transformed::yes(Expr::ScalarFunction(ScalarFunction {
-                func: fixed_selection.clone(),
-                args: old.clone(),
-            })))
-        }
-        _ => Ok(Transformed::no(expr)),
-    })?;
-    let fixed = LogicalPlan::Filter(Filter::try_new(predicate.data, filter.input.clone())?);
-    // A shared node between the aggregate and the site is made again over the site that skips
-    // the moving owner, so the cells of each aggregate that reads one shared input read one node.
-    let input = transform_down_shared(aggregate.input.as_ref().clone(), &mut |node| {
-        if same(&node, &site) {
-            Ok(Transformed::new(
-                fixed.clone(),
-                true,
-                TreeNodeRecursion::Jump,
-            ))
-        } else {
-            Ok(Transformed::no(node))
-        }
-    })?
-    .data;
     let groups: Vec<Expr> = (aggregate.group_expr.iter().cloned()).chain(keys).collect();
-    let cells = LogicalPlanBuilder::from(input)
+    let cells = LogicalPlanBuilder::from(cells_input)
         .aggregate(groups, states)?
         .build()?;
 
-    // The rollup must have the aggregate's types.
+    // Safety check: `cells` must never read the moving owner (for example through a `selected`
+    // call buried beneath a `Join` or `Limit`).
+    if plan_reads_moving_owner(&cells, focus)? {
+        return direct_at(upstream_site, DirectReason::UnsupportedOperator);
+    }
+
+    let parameter = parameter.expect("at least one liftable call produced a parameter");
     let groups = aggregate.group_expr.len();
     let Ok(rollup) = rollup(
         aggregate,
         cells.clone(),
         groups,
         &families,
+        &lifted,
+        has_lifted_filter,
         parameter,
         focus,
     ) else {
-        return direct(DirectReason::UnsupportedAggregate);
+        return direct_at(upstream_site, DirectReason::UnsupportedAggregate);
     };
     let preaggregation = Preaggregation {
         aggregate: Arc::new(LogicalPlan::Aggregate(aggregate.clone())),
         cells: Arc::new(cells),
         rollup: Arc::new(rollup),
     };
-    Ok(Some((site, Strategy::Preaggregated(preaggregation))))
+    Ok(Some((
+        all_sites(&upstream_site),
+        Strategy::Preaggregated(preaggregation),
+    )))
 }

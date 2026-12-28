@@ -363,13 +363,13 @@ mod marks {
     use std::{collections::BTreeMap, sync::Arc};
 
     use avenger_query_graph::{
-        chart_graph::{ChartGraph, ChartSelection},
         Inputs, QueryGraph, ResultStore, SourceOptions, StoreConfig,
+        chart_graph::{ChartGraph, ChartSelection},
     };
     use avenger_selection::{Clause, Condition, FocusDimension, Resolution, SelectionState};
     use avenger_selection_datafusion::preaggregate::Focus;
     use avenger_sql::{
-        analysis::{analyze, selection_placeholder, Options, Overrides, PlannedQuery},
+        analysis::{Options, Overrides, PlannedQuery, analyze, selection_placeholder},
         catalog::MemoryCatalog,
         library::Library,
     };
@@ -859,4 +859,59 @@ async fn moving_a_parent_keeps_a_later_child_filter_in_the_cells() {
     let moved = run(&ctx, &graph, &plans, &input(60., true)).await;
     assert_eq!(moved[2], "hit");
     run(&ctx, &graph, &plans, &input(60., false)).await;
+}
+
+#[tokio::test]
+async fn aggregate_filter_cuts_cells_and_reuses_rollup_cache() {
+    let ctx = context();
+    let sql = "SELECT carrier, count(*) AS total, \
+               count(*) FILTER (WHERE selected($brush)) AS picked, \
+               round(avg(distance) FILTER (WHERE selected($brush)), 6) AS mean \
+               FROM flights WHERE year = $year GROUP BY carrier";
+    let (graph, plans) = graph(&ctx, &[sql]).await;
+    let focused = Some(focus(4.0));
+    let empty = || state(vec![]);
+
+    // Direct plan: scan, year filter, aggregate.
+    assert_eq!(graph.nodes(None).unwrap().len(), 3);
+    // Variant: scan, year filter, cells, rollup (with FILTER (WHERE in_keys) on merge).
+    let variant = graph.nodes(focused.as_ref()).unwrap();
+    assert_eq!(variant.len(), 4);
+    assert_eq!(variant[3].replaces().len(), 1);
+
+    let opens = run(&ctx, &graph, &plans, &gesture(2023, empty(), None)).await;
+    assert_eq!(opens, ["computed", "computed", "computed"]);
+    let enters = run(
+        &ctx,
+        &graph,
+        &plans,
+        &gesture(2023, empty(), focused.clone()),
+    )
+    .await;
+    assert_eq!(enters, ["widened", "widened", "computed", "hit"]);
+    let moves = run(
+        &ctx,
+        &graph,
+        &plans,
+        &gesture(2023, brushed(40.0, 120.0, 4.0), focused.clone()),
+    )
+    .await;
+    assert_eq!(moves, ["not read", "not read", "hit", "computed"]);
+    // Narrow brush leaving empty groups preserved with 0 / NULL.
+    let narrow = run(
+        &ctx,
+        &graph,
+        &plans,
+        &gesture(2023, brushed(200.0, 204.0, 4.0), focused.clone()),
+    )
+    .await;
+    assert_eq!(narrow, ["not read", "not read", "hit", "computed"]);
+    let leaves = run(
+        &ctx,
+        &graph,
+        &plans,
+        &gesture(2023, brushed(200.0, 204.0, 4.0), None),
+    )
+    .await;
+    assert_eq!(leaves, ["not read", "not read", "hit"]);
 }

@@ -107,11 +107,12 @@ The rollup checks the keys with `in_keys($s, owner, keys)`, which `bind_selectio
 
 A call is pre-aggregated when all of these hold:
 
-1. Between the filter that holds the `selected` call and the aggregate, there are only projections, filters, and aliases of immutable single-row expressions, and shared nodes of avenger-datafusion-shared, and no other expression reads the selection. A scalar subquery there is immutable when it reads no column of the query outside it, computes nothing volatile, and does not read the selection, such as the extent of a `bin`.
-2. The `selected` call is a condition of its own among the conditions that the filter joins with `AND`. A `NOT` or an `OR` over the call runs directly, because a rollup keeps the cells that the moving clauses cover.
-3. The groups and the arguments of the aggregate are immutable too. The bins of a histogram whose extent follows the selection are not, so its bars run directly.
-4. Every aggregate has an aggregate-state family (`count`, `sum`, `min`, `max`, `avg`, and the variance and standard deviation functions), under any number of aliases, without `DISTINCT`, an aggregate `ORDER BY`, or grouping sets. `FILTER` clauses are allowed.
-5. The call keeps the default `empty => 'all'`, and each focused column reaches the aggregate unchanged.
+1. Between the filter or projection that holds the `selected` call and the aggregate, there are only projections, filters, and aliases of immutable single-row expressions, and shared nodes of avenger-datafusion-shared, and no other expression reads the selection. A scalar subquery there is immutable when it reads no column of the query outside it, computes nothing volatile, and does not read the selection, such as the extent of a `bin`.
+2. The `selected` call is a condition of its own among the conditions that the filter joins with `AND` — either in a `Filter` below the aggregate, or in an aggregate's own `FILTER` clause (including a boolean column produced by an intermediate `Projection` and referenced as a bare `FILTER` conjunct). A `NOT` or an `OR` over the call runs directly, because a rollup keeps the cells that the moving clauses cover.
+3. For an upstream `Filter`, the rollup filters the cells table before merging, dropping groups with no matching rows. For aggregate `FILTER` clauses without an upstream moving `Filter`, the rollup applies `FILTER (WHERE in_keys(...))` to each affected `merge` call, preserving empty groups (`0` for `COUNT`, `NULL` for other families) and leaving sibling unfiltered or unaffected aggregates intact.
+4. The groups and the arguments of the aggregate are immutable too. The bins of a histogram whose extent follows the selection are not, so its bars run directly.
+5. Every aggregate has an aggregate-state family (`count`, `sum`, `min`, `max`, `avg`, and the variance and standard deviation functions), under any number of aliases, without `DISTINCT`, an aggregate `ORDER BY`, or grouping sets. Additional static `FILTER` clauses are allowed.
+6. The call keeps the default `empty => 'all'`, and each focused column exists at the selection site's input. Focused columns dropped or renamed by intermediate projections above the selection site are carried through into the cells subplan under hygienic column names.
 
 The operators above the aggregate, such as a mark aggregate, a window, or a limit, stay as they are, because the rollup has the aggregate's schema.
 
