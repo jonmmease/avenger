@@ -1684,19 +1684,23 @@ impl Pass<'_> {
                             continue;
                         };
                         let selector_bound = self.expr_open_bound(e, scope);
-                        for (input, expr) in selected {
+                        for item_sel in selected {
                             let (name, definition) = if item.alias().is_some() {
                                 self.result_name(item.alias(), Some(e))
                             } else {
-                                (input, Some(e.range()))
+                                (item_sel.name, Some(e.range()))
                             };
-                            if let Some(bound) = &selector_bound {
-                                projected_bounds.push((items.len(), bound.clone()));
+                            if let Some(bound) = selector_bound.clone().or(item_sel.open_bound) {
+                                projected_bounds.push((items.len(), bound));
                             }
-                            let source = match &expr {
+                            if let Some(record) = item_sel.record {
+                                records.push((items.len(), record));
+                            }
+                            let source = match &item_sel.expr {
                                 Expr::Cast(c) => &*c.expr,
                                 other => other,
                             };
+                            let mut set_origin = false;
                             if let Expr::Column(column) = source {
                                 if let Some(c) = rows.columns.iter().find(|c| c.column == *column) {
                                     let origins = c.projected_origins(
@@ -1704,6 +1708,12 @@ impl Pass<'_> {
                                         item.alias().is_some_and(|a| a.name().is_some()),
                                     );
                                     selected_origins.push((items.len(), origins));
+                                    set_origin = true;
+                                }
+                            }
+                            if !set_origin {
+                                if let Some(origin) = item_sel.origin {
+                                    selected_origins.push((items.len(), vec![origin]));
                                 }
                             }
                             if extend
@@ -1718,7 +1728,7 @@ impl Pass<'_> {
                             }
                             items.push(Item::Compute {
                                 name,
-                                expr,
+                                expr: item_sel.expr,
                                 definition,
                             });
                         }
@@ -2324,13 +2334,15 @@ impl Pass<'_> {
                 }
             } else if let Some(alias) = ast::ColumnAlias::cast(node) {
                 let col_refs: Vec<&Col> = rows.columns.iter().collect();
-                let Some(resolved) = self.resolve_column_alias(&alias, &col_refs, true, false)
+                let Some(resolved) =
+                    self.resolve_column_alias_in(&alias, &col_refs, rows.schema(), true, false)
                 else {
                     ok = false;
                     continue;
                 };
                 let dropped: HashSet<Column> = resolved.into_iter().map(|r| r.col.column).collect();
                 rows.columns.retain(|col| !dropped.contains(&col.column));
+                rows.hidden.retain(|col| !dropped.contains(col));
             }
         }
         match ok {
@@ -2481,9 +2493,9 @@ impl Pass<'_> {
                 let Some(values) = self.selected_items(&expr, scope) else {
                     return rows.fail();
                 };
-                for (_, e) in values {
-                    ok &= self.check_key(&e, scope, at, "ORDER BY").is_some();
-                    keys.push(SortExpr::new(e, asc, nulls_first));
+                for item in values {
+                    ok &= self.check_key(&item.expr, scope, at, "ORDER BY").is_some();
+                    keys.push(SortExpr::new(item.expr, asc, nulls_first));
                 }
                 continue;
             }
@@ -2761,7 +2773,9 @@ impl Pass<'_> {
                             ok = false;
                             continue;
                         };
-                        for (input, expr) in values {
+                        for item_sel in values {
+                            let (input, expr, record) =
+                                (item_sel.name, item_sel.expr, item_sel.record);
                             ok &= self
                                 .check_key(&expr, scope, item_range, "GROUP BY")
                                 .is_some();
@@ -2783,7 +2797,7 @@ impl Pass<'_> {
                                         definition,
                                         order,
                                         range: item_range,
-                                        record: None,
+                                        record,
                                         raster_axes: None,
                                     });
                                     groups.len() - 1

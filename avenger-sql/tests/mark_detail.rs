@@ -229,7 +229,7 @@ async fn detail_diagnostics_and_non_keyable_types() {
     for (sql, needle) in [
         (
             "FROM t |> AGGREGATE mark_symbol(x => dep_time, y => arr_delay, detail => [origin, origin]) AS chart;",
-            "Duplicate detail column",
+            "Duplicate column",
         ),
         (
             "FROM t |> AGGREGATE mark_symbol(x => dep_time, y => arr_delay, detail => [missing]) AS chart;",

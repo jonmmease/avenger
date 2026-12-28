@@ -378,7 +378,8 @@ impl Pass<'_> {
         for item in clause.unpivot_items() {
             let at = item.syntax().text_range();
             if let Some(alias) = item.column_alias() {
-                let Some(resolved) = self.resolve_column_alias(&alias, &col_refs, true, false)
+                let Some(resolved) =
+                    self.resolve_column_alias_in(&alias, &col_refs, rows.schema(), true, false)
                 else {
                     ok = false;
                     continue;

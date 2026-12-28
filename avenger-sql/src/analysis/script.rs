@@ -255,6 +255,11 @@ pub(crate) enum ParamTy {
     /// `ANY TABLE`, whose columns are bound through selectors.
     Table,
     Selector(Selector),
+    /// `COLUMNS` / `COLUMNS<T>` over `GROUP ROWS` on an aggregate function.
+    GroupColumns {
+        ty: Option<Ty>,
+        default: Option<Vec<String>>,
+    },
     /// Required, optional with no name, or optional with a default name.
     OutputName(Option<Option<String>>),
 }
@@ -284,6 +289,7 @@ impl Param {
         let role = match &self.ty {
             ParamTy::Table => Role::Table,
             ParamTy::Selector(s) if s.many => Role::Columns,
+            ParamTy::GroupColumns { .. } => Role::Columns,
             ParamTy::Selector(_) => Role::Column,
             ParamTy::OutputName(_) => Role::OutputName,
             _ if self.not_aggregate => Role::Constant,
@@ -2225,7 +2231,34 @@ impl Pass<'_> {
             }
             let ty = match parameter.param_type() {
                 Some(ast::ParamType::SelectorType(s)) => {
-                    self.selector_type(&create.param_list()?, &parameter, &s, &mut generics)?
+                    if kind == Kind::Table {
+                        self.selector_type(&create.param_list()?, &parameter, &s, &mut generics)?
+                    } else if kind == Kind::Aggregate
+                        && s.columns_kw().is_some()
+                        && s.of_kw().is_none()
+                    {
+                        let ty = match s.ty() {
+                            Some(t) => {
+                                let resolved = generics.open_pattern(self, &t)?;
+                                if generic::has_chart(&resolved) {
+                                    self.error(
+                                        t.range(),
+                                        "a COLUMNS<T> parameter cannot hold a chart",
+                                    );
+                                    return None;
+                                }
+                                Some(resolved)
+                            }
+                            None => None,
+                        };
+                        let default = match parameter.expr() {
+                            Some(expr) => Some(self.parse_columns_default(&expr)?),
+                            None => None,
+                        };
+                        ParamTy::GroupColumns { ty, default }
+                    } else {
+                        return None;
+                    }
                 }
                 Some(ast::ParamType::OutputNameType(_)) => {
                     ParamTy::OutputName(match parameter.expr() {
@@ -2267,7 +2300,13 @@ impl Pass<'_> {
             };
             let mut measure_default = None;
             let default = match parameter.expr() {
-                _ if matches!(ty, ParamTy::Selector(_) | ParamTy::OutputName(_)) => None,
+                _ if matches!(
+                    ty,
+                    ParamTy::Selector(_) | ParamTy::GroupColumns { .. } | ParamTy::OutputName(_)
+                ) =>
+                {
+                    None
+                }
                 Some(default) => match &ty {
                     ParamTy::Measure(inner) => {
                         match self.check_measure_default(&param_name, &default, inner.as_ref()) {
@@ -2356,7 +2395,9 @@ impl Pass<'_> {
         generics.check_inputs(
             self,
             params.iter().filter_map(|p| match &p.ty {
-                ParamTy::Value(t) | ParamTy::Measure(Some(t)) => Some(t),
+                ParamTy::Value(t)
+                | ParamTy::Measure(Some(t))
+                | ParamTy::GroupColumns { ty: Some(t), .. } => Some(t),
                 ParamTy::Selector(s) => s.ty.as_ref(),
                 _ => None,
             }),
@@ -2817,7 +2858,10 @@ impl Pass<'_> {
                         .as_ref()
                         .filter(|ty| !generic::symbolic(ty) && !ty.contains_open_struct())
                         .map(Ty::arrow),
-                    ParamTy::Table | ParamTy::Selector(_) | ParamTy::OutputName(_) => return None,
+                    ParamTy::Table
+                    | ParamTy::Selector(_)
+                    | ParamTy::GroupColumns { .. }
+                    | ParamTy::OutputName(_) => return None,
                 };
                 Some(super::model::Column {
                     name: param.name.clone(),
@@ -2876,6 +2920,7 @@ impl Pass<'_> {
                 | ParamTy::Any
                 | ParamTy::Table
                 | ParamTy::Selector(_)
+                | ParamTy::GroupColumns { .. }
                 | ParamTy::OutputName(_) => None,
             })
             .collect();
@@ -2989,8 +3034,15 @@ impl Pass<'_> {
                         .collect();
                     let saved = std::mem::replace(&mut self.defining, true);
                     let saved_aggs = std::mem::replace(&mut self.measure_params, placeholder_aggs);
-                    let planned =
-                        self.body(function, args, Vec::new(), Vec::new(), Vec::new(), scope);
+                    let planned = self.body(
+                        function,
+                        args,
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                        Columns::default(),
+                        scope,
+                    );
                     self.measure_params = saved_aggs;
                     self.defining = saved;
                     let Some(planned) = planned else {
@@ -3037,8 +3089,15 @@ impl Pass<'_> {
                     };
                     let saved = self.caller_window.replace(caller);
                     let defining = std::mem::replace(&mut self.defining, true);
-                    let planned =
-                        self.body(function, args, Vec::new(), Vec::new(), Vec::new(), scope);
+                    let planned = self.body(
+                        function,
+                        args,
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                        Columns::default(),
+                        scope,
+                    );
                     self.defining = defining;
                     self.caller_window = saved;
                     let Some(planned) = planned else {
@@ -3471,15 +3530,21 @@ impl Pass<'_> {
                 .iter()
                 .map(|p| (p.name.clone(), Expr::Literal(ScalarValue::Null, None)))
                 .collect();
-            pass.in_body(function, bindings, Vec::new(), Vec::new(), |pass| {
-                pass.selected(body, &node)
-            })
+            pass.in_body(
+                function,
+                bindings,
+                Vec::new(),
+                Vec::new(),
+                Columns::default(),
+                |pass| pass.selected(body, &node),
+            )
         })
     }
 
     /// The plan of the body of `function`, of a scalar or an aggregate function, with its
     /// parameters bound to `args`, in the caller's `scope`, which the body reads only for the types
     /// of the arguments and its permission of aggregates.
+    #[allow(clippy::too_many_arguments)]
     fn body(
         &mut self,
         function: &TempFunction,
@@ -3487,6 +3552,7 @@ impl Pass<'_> {
         hidden: Vec<(String, Expr)>,
         records: Vec<(String, usize)>,
         bounds: Vec<(String, Ty)>,
+        group_columns: Columns,
         scope: Scope,
     ) -> Option<Expr> {
         let expr = function.body.expr()?;
@@ -3504,7 +3570,11 @@ impl Pass<'_> {
             Kind::Aggregate => {
                 let params = (function.params.iter().zip(&bindings))
                     .filter(|(param, _)| {
-                        !param.not_aggregate && !matches!(param.ty, ParamTy::Measure(_))
+                        !param.not_aggregate
+                            && !matches!(
+                                param.ty,
+                                ParamTy::Measure(_) | ParamTy::GroupColumns { .. }
+                            )
                     })
                     .map(|(_, binding)| binding.clone())
                     .collect();
@@ -3519,7 +3589,7 @@ impl Pass<'_> {
             _ => None,
         };
         let planned = self.with_body_rows(rows, |pass| {
-            pass.in_body(function, bindings, records, bounds, |pass| {
+            pass.in_body(function, bindings, records, bounds, group_columns, |pass| {
                 pass.expr(&expr, body_scope)
             })
         })?;
@@ -3547,13 +3617,14 @@ impl Pass<'_> {
         bindings: Vec<(String, Expr)>,
         records: Vec<(String, usize)>,
         bounds: Vec<(String, Ty)>,
+        group_columns: Columns,
         plan: impl FnOnce(&mut Self) -> R,
     ) -> R {
         let old_types = std::mem::replace(
             &mut self.type_args,
             function.generics.scope(&function.types),
         );
-        let saved_columns = std::mem::take(&mut self.table_columns);
+        let saved_columns = std::mem::replace(&mut self.table_columns, group_columns);
         let saved_params = std::mem::replace(&mut self.params, bindings);
         let saved_bounds = std::mem::replace(&mut self.param_bounds, bounds);
         let saved_with = std::mem::take(&mut self.with_names);
@@ -3685,6 +3756,7 @@ impl Pass<'_> {
             // The validation pass reports the default of a table.
             ParamTy::Table
             | ParamTy::Selector(_)
+            | ParamTy::GroupColumns { .. }
             | ParamTy::OutputName(_)
             | ParamTy::Measure(_) => None,
         }
@@ -3711,6 +3783,7 @@ impl Pass<'_> {
             }
             ParamTy::Table
             | ParamTy::Selector(_)
+            | ParamTy::GroupColumns { .. }
             | ParamTy::OutputName(_)
             | ParamTy::Measure(_) => {
                 self.error(
@@ -3964,7 +4037,11 @@ impl Pass<'_> {
             .params
             .iter()
             .any(|p| matches!(p.ty, ParamTy::Measure(_)));
-        let reads_rows = has_agg_params && self.reads_group_rows(&function);
+        let has_group_columns = function
+            .params
+            .iter()
+            .any(|p| matches!(p.ty, ParamTy::GroupColumns { .. }));
+        let reads_rows = (has_agg_params || has_group_columns) && self.reads_group_rows(&function);
         let arg_scope = match function.kind {
             Kind::Aggregate => scope.arguments(),
             // The arguments of a window function are values of each row of the call, as the
@@ -4021,6 +4098,8 @@ impl Pass<'_> {
         // The string literal of each argument, by the argument's range.
         let mut strings: Vec<(TextRange, Option<TextRange>)> = Vec::new();
         let mut hidden_columns: Vec<(String, Expr)> = Vec::new();
+        let mut bound_group_cols = Columns::default();
+        let mut evidence = Evidence::default();
         let mut bound_aggs: Vec<(
             usize,
             super::measure_params::BoundMeasureParam,
@@ -4032,6 +4111,27 @@ impl Pass<'_> {
             Vec::with_capacity(raw_bound.len());
         let mut ok = true;
         for (index, (arg, param)) in raw_bound.into_iter().zip(&function.params).enumerate() {
+            if let ParamTy::GroupColumns { ty, default } = &param.ty {
+                let Some((binding, extracted)) = self.bind_group_columns_param(
+                    &param.name,
+                    index,
+                    ty.as_ref(),
+                    default.as_deref(),
+                    arg.as_ref().map(|(e, _)| e),
+                    arg_scope,
+                    &mut evidence,
+                    reads_rows,
+                    range,
+                ) else {
+                    return None;
+                };
+                hidden_columns.extend(extracted);
+                bound_group_cols
+                    .0
+                    .push((index, param.name.clone(), binding));
+                bound.push(None);
+                continue;
+            }
             if let ParamTy::Measure(inner) = &param.ty {
                 let is_generic = inner.as_ref().is_some_and(generic::symbolic);
                 let given_at = arg.as_ref().map(|(_, at)| *at);
@@ -4084,7 +4184,6 @@ impl Pass<'_> {
         }
         let mut function = function;
         if !function.generics.is_empty() {
-            let mut evidence = Evidence::default();
             for (arg, p) in bound.iter().zip(&function.params) {
                 if let (Some(((value, _), at)), ParamTy::Value(t)) = (arg, &p.ty) {
                     if generic::symbolic(t) {
@@ -4121,12 +4220,15 @@ impl Pass<'_> {
             }
             for param in &mut function.params {
                 match &mut param.ty {
-                    ParamTy::Value(t) | ParamTy::Measure(Some(t)) => {
+                    ParamTy::Value(t)
+                    | ParamTy::Measure(Some(t))
+                    | ParamTy::GroupColumns { ty: Some(t), .. } => {
                         *t = generic::concrete(self, t, &types, range)?
                     }
                     _ => {}
                 }
             }
+            self.specialize_group_columns(&mut bound_group_cols, &types, range)?;
             if let Some(t) = &mut function.returns {
                 *t = generic::concrete(self, t, &types, range)?;
             }
@@ -4195,6 +4297,20 @@ impl Pass<'_> {
         // The one-value arguments that the call's result checks against their parameters' values.
         let mut guards: Vec<(Expr, &Param)> = Vec::new();
         for (index, (arg, param)) in bound.into_iter().zip(&function.params).enumerate() {
+            if let ParamTy::GroupColumns { ty, .. } = &param.ty {
+                let ty_str = match ty {
+                    Some(t) => format!("COLUMNS<{t}>"),
+                    None => "COLUMNS".to_string(),
+                };
+                origins.push((param.name.clone(), super::pipe_if::Origin::Runtime(None)));
+                types.push(super::CallArgument {
+                    slot: types.len(),
+                    range: None,
+                    ty: ty_str,
+                });
+                values.push(Expr::Literal(ScalarValue::Null, None));
+                continue;
+            }
             if let ParamTy::Measure(inner) = &param.ty {
                 let (_, _, found_ty, given_at, _) = bound_aggs
                     .iter()
@@ -4294,6 +4410,7 @@ impl Pass<'_> {
                 }
                 ParamTy::Table
                 | ParamTy::Selector(_)
+                | ParamTy::GroupColumns { .. }
                 | ParamTy::OutputName(_)
                 | ParamTy::Measure(_) => {
                     self.error(at, format!("{} takes no table", function.name));
@@ -4452,10 +4569,9 @@ impl Pass<'_> {
         // a call, so that a call of a function of any type that reaches it again is a cycle.
         let member = self.member_index(&function);
         self.resolving.extend(member);
-        let has_visible_rows = function
-            .params
-            .iter()
-            .any(|p| !p.not_aggregate && !matches!(p.ty, ParamTy::Measure(_)));
+        let has_visible_rows = function.params.iter().any(|p| {
+            !p.not_aggregate && !matches!(p.ty, ParamTy::Measure(_) | ParamTy::GroupColumns { .. })
+        });
         if reads_rows && !has_visible_rows && hidden_columns.is_empty() {
             hidden_columns.push((
                 "__agg_dummy".to_string(),
@@ -4477,6 +4593,7 @@ impl Pass<'_> {
                 hidden_columns,
                 records,
                 param_bounds,
+                bound_group_cols,
                 body_scope,
             );
             if let Some(saved_aggs) = saved_aggs {
@@ -5083,6 +5200,9 @@ impl Pass<'_> {
                             s.ty.as_ref()
                                 .map_or_else(|| name.into(), |t| format!("{name}<{t}>"))
                         }
+                        ParamTy::GroupColumns { ty, .. } => ty
+                            .as_ref()
+                            .map_or_else(|| "COLUMNS".into(), |t| format!("COLUMNS<{t}>")),
                         ParamTy::OutputName(_) => "COLUMN NAME".to_owned(),
                         ParamTy::Measure(inner) => match inner {
                             Some(t) => format!("MEASURE<{t}>"),
@@ -5178,48 +5298,55 @@ impl Pass<'_> {
         } else {
             None
         };
-        self.in_body(function, bindings, Vec::new(), param_bounds, |pass| {
-            pass.table_columns = columns;
-            let saved_tables = pass.temp_tables.len();
-            let mut arguments = avenger_datafusion_shared::TableArguments::default();
-            for mut table in tables {
-                table.rows.plan = table.rows.plan.take().map(|plan| arguments.bind(plan));
-                if let Some(source) = function.params.iter().position(|p| p.name == table.name) {
-                    for (index, col) in table.rows.columns.iter_mut().enumerate() {
-                        col.origins.push(super::rows::InputColumn {
-                            id: (pass.bodies, source, index),
-                            access: super::rows::Access::Passthrough,
-                        });
+        self.in_body(
+            function,
+            bindings,
+            Vec::new(),
+            param_bounds,
+            columns,
+            |pass| {
+                let saved_tables = pass.temp_tables.len();
+                let mut arguments = avenger_datafusion_shared::TableArguments::default();
+                for mut table in tables {
+                    table.rows.plan = table.rows.plan.take().map(|plan| arguments.bind(plan));
+                    if let Some(source) = function.params.iter().position(|p| p.name == table.name)
+                    {
+                        for (index, col) in table.rows.columns.iter_mut().enumerate() {
+                            col.origins.push(super::rows::InputColumn {
+                                id: (pass.bodies, source, index),
+                                access: super::rows::Access::Passthrough,
+                            });
+                        }
+                    }
+                    pass.temp_tables.push(table);
+                }
+                let mut rows = pass.query(query);
+                pass.temp_tables.truncate(saved_tables);
+                if let Some(plan) = rows.plan.take() {
+                    match arguments.finish(plan) {
+                        Ok(plan) => rows.plan = Some(plan),
+                        Err(err) => pass.datafusion_error(query.range(), err),
                     }
                 }
-                pass.temp_tables.push(table);
-            }
-            let mut rows = pass.query(query);
-            pass.temp_tables.truncate(saved_tables);
-            if let Some(plan) = rows.plan.take() {
-                match arguments.finish(plan) {
-                    Ok(plan) => rows.plan = Some(plan),
-                    Err(err) => pass.datafusion_error(query.range(), err),
+                for col in rows
+                    .columns
+                    .iter_mut()
+                    .chain(rows.vars.iter_mut().flat_map(|v| &mut v.columns))
+                {
+                    col.origins.retain(|origin| origin.id.0 != pass.bodies);
+                    col.open_bound = None;
                 }
-            }
-            for col in rows
-                .columns
-                .iter_mut()
-                .chain(rows.vars.iter_mut().flat_map(|v| &mut v.columns))
-            {
-                col.origins.retain(|origin| origin.id.0 != pass.bodies);
-                col.open_bound = None;
-            }
 
-            let Some(fields) = &fields else {
-                return rows;
-            };
-            if rows.plan.is_none() {
-                return rows;
-            }
-            pass.check_table_result(rows, fields, query.syntax().text_range())
-                .unwrap_or_else(|| Rows::failed(Vec::new(), Vec::new()))
-        })
+                let Some(fields) = &fields else {
+                    return rows;
+                };
+                if rows.plan.is_none() {
+                    return rows;
+                }
+                pass.check_table_result(rows, fields, query.syntax().text_range())
+                    .unwrap_or_else(|| Rows::failed(Vec::new(), Vec::new()))
+            },
+        )
     }
 
     /// Result columns must match the declaration in order.

@@ -386,3 +386,91 @@ fn table_selectors_are_distinct_from_component_modes() {
         assert_eq!(formatted, format::format(&formatted, Role::Script));
     }
 }
+
+#[test]
+fn group_rows_columns_selector_validation() {
+    for text in [
+        "CREATE MARK m(x FLOAT64, detail COLUMNS DEFAULT []) BEGIN FROM GROUP ROWS |> AGGREGATE mark_symbol(x => x, y => x, detail => detail); END",
+        "CREATE COMPONENT c(x FLOAT64, detail COLUMNS<STRING> DEFAULT [a, b]) BEGIN FROM GROUP ROWS |> AGGREGATE mark_symbol(x => x, y => x, detail => detail); END",
+        "CREATE TOOL t(x FLOAT64, cols COLUMNS) BEGIN FROM GROUP ROWS |> SELECT COLUMNS(cols); END",
+        "CREATE AGGREGATE FUNCTION f(x FLOAT64, cols COLUMNS<STRING> DEFAULT []) AS ((FROM GROUP ROWS |> SELECT COLUMNS(cols) |> LIMIT 1));",
+        "CREATE MARK m(in COLUMNS DEFAULT []) BEGIN FROM GROUP ROWS |> SELECT 1; END",
+    ] {
+        let parsed = parse(text);
+        assert!(parsed.ok(), "{text}: {:#?}", parsed.diagnostics());
+    }
+
+    for (text, needle) in [
+        (
+            "CREATE MARK m(x FLOAT64, detail COLUMNS OF src) BEGIN FROM GROUP ROWS |> SELECT 1; END",
+            "belongs to a TABLE FUNCTION",
+        ),
+        (
+            "CREATE COMPONENT c(x FLOAT64, detail COLUMNS<STRING> OF src) BEGIN FROM GROUP ROWS |> SELECT 1; END",
+            "belongs to a TABLE FUNCTION",
+        ),
+        (
+            "CREATE TOOL t(x FLOAT64, detail COLUMN OF src) BEGIN FROM GROUP ROWS |> SELECT 1; END",
+            "belongs to a TABLE FUNCTION",
+        ),
+        (
+            "CREATE AGGREGATE FUNCTION f(x FLOAT64, cols COLUMNS OF src) AS (COUNT(x));",
+            "belongs to a TABLE FUNCTION",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, cols COLUMNS) RETURNS TABLE<src.*> AS (FROM src);",
+            "requires OF <table_param>",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, col COLUMN<FLOAT64>) RETURNS TABLE<src.*> AS (FROM src);",
+            "requires OF <table_param>",
+        ),
+        (
+            "CREATE MARK m(x FLOAT64, k COLUMN) BEGIN FROM GROUP ROWS |> SELECT 1; END",
+            "name T COLUMN",
+        ),
+        (
+            "CREATE COMPONENT c(x FLOAT64, k COLUMN<FLOAT64>) BEGIN FROM GROUP ROWS |> SELECT 1; END",
+            "name T COLUMN",
+        ),
+        (
+            "CREATE AGGREGATE FUNCTION f(x FLOAT64, k COLUMN) AS (COUNT(x));",
+            "name T",
+        ),
+        (
+            "CREATE MARK m(OUT detail COLUMNS DEFAULT []) BEGIN FROM GROUP ROWS |> SELECT 1; END",
+            "must be IN",
+        ),
+        (
+            "CREATE MARK m(INOUT detail COLUMNS DEFAULT []) BEGIN FROM GROUP ROWS |> SELECT 1; END",
+            "must be IN",
+        ),
+        (
+            "CREATE MARK m(detail COLUMNS DEFAULT [] NOT AGGREGATE) BEGIN FROM GROUP ROWS |> SELECT 1; END",
+            "NOT AGGREGATE",
+        ),
+        (
+            "CREATE MARK m(detail COLUMNS DEFAULT [] COLUMN) BEGIN FROM GROUP ROWS |> SELECT 1; END",
+            "COLUMN requires a row parameter",
+        ),
+        (
+            "CREATE FUNCTION f(cols COLUMNS) AS (1);",
+            "belongs to a TABLE FUNCTION, AGGREGATE FUNCTION",
+        ),
+        (
+            "CREATE FUNCTION f(cols COLUMNS) OVER w AS (1);",
+            "belongs to a TABLE FUNCTION, AGGREGATE FUNCTION",
+        ),
+    ] {
+        let parsed = parse(text);
+        let msgs: Vec<_> = parsed
+            .diagnostics()
+            .iter()
+            .map(|d| format!("{} (help: {:?})", d.message, d.help))
+            .collect();
+        assert!(
+            msgs.iter().any(|m| m.contains(needle)),
+            "expected `{needle}` for `{text}`, got {msgs:#?}"
+        );
+    }
+}

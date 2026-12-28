@@ -979,6 +979,18 @@ impl<'a> Parser<'a> {
             let ty = self.ty()?;
             self.expect(">")?;
             Accept::Measure(ty)
+        } else if self.eat("COLUMNS<") {
+            let ty = self.ty()?;
+            self.expect(">")?;
+            Accept::Columns(Some(ty))
+        } else if {
+            self.skip_space();
+            self.rest().starts_with("COLUMNS")
+                && !self.rest()["COLUMNS".len()..]
+                    .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        } {
+            self.position += "COLUMNS".len();
+            Accept::Columns(None)
         } else if self.eat("ONEOF(") {
             let mut values = Vec::new();
             loop {

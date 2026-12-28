@@ -496,6 +496,10 @@ fn reference(create: &ast::CreateFunctionStmt, family: Family, name: &str) -> Op
                 Some(ty) => format!("MEASURE<{}>", type_text(ty.syntax())),
                 None => "MEASURE<ANY>".to_string(),
             },
+            ast::ParamType::SelectorType(s) if s.columns_kw().is_some() => match s.ty() {
+                Some(ty) => format!("COLUMNS<{}>", type_text(ty.syntax())),
+                None => "COLUMNS".to_string(),
+            },
             _ => "ANY".to_string(),
         };
         let accept = match values.is_empty() {
@@ -561,7 +565,7 @@ fn component_reference(create: &ast::CreateComponentStmt, name: &str) -> Option<
         .param_list()
         .iter()
         .flat_map(|list| list.parameters())
-        .any(|param| param.reads_rows() || param.is_measure_param());
+        .any(|param| param.reads_rows() || param.is_measure_param() || param.is_columns_param());
     let family = match create.kind() {
         ast::ComponentKind::Tool => Family::Tool,
         ast::ComponentKind::Mark => Family::Mark,
@@ -608,6 +612,10 @@ fn component_reference(create: &ast::CreateComponentStmt, name: &str) -> Option<
             ast::ParamType::MeasureType(measure) => match measure.ty() {
                 Some(ty) => format!("MEASURE<{}>", type_text(ty.syntax())),
                 None => "MEASURE<ANY>".to_string(),
+            },
+            ast::ParamType::SelectorType(s) if s.columns_kw().is_some() => match s.ty() {
+                Some(ty) => format!("COLUMNS<{}>", type_text(ty.syntax())),
+                None => "COLUMNS".to_string(),
             },
             _ => "ANY".to_string(),
         };
