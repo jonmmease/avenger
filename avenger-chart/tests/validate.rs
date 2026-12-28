@@ -2063,4 +2063,11 @@ fn tooltip_validates_caller_aliases_and_format_types() {
         "root.plot.cartesian.layers[0].tools[0].tooltip.title.column",
         "no table of the plot",
     );
+
+    // Empty column name must not match default empty selection_field / DetailField.field.
+    invalid(
+        make_parts("", "dep_time", ""),
+        "root.plot.cartesian.layers[0].tools[0].tooltip.title.column",
+        "no table of the plot",
+    );
 }

@@ -151,24 +151,21 @@ pub(crate) fn resolve_column<'a>(
 /// column of its rows, titled by `titles`, by its caller alias, or by its name, deduplicated by
 /// caller name.
 pub(crate) fn fields_of(
-    fields: Option<&[TooltipField]>,
-    titles: &HashMap<(String, String), String>,
-    aliases: &HashMap<(String, String), String>,
-    external_names: &HashMap<(String, String), String>,
-    excluded: &[String],
+    target: &super::target::InstanceTarget,
     mark: &str,
     datum: &Datum,
 ) -> Vec<TooltipField> {
-    match fields {
+    match target.fields.as_deref() {
         Some(fields) => fields
             .iter()
             .map(|field| {
-                let resolved_col = resolve_column(aliases, mark, &field.column);
+                let resolved_col = target.resolve_column(mark, &field.column);
                 let title = field
                     .title
                     .clone()
                     .or_else(|| {
-                        titles
+                        target
+                            .titles
                             .get(&(mark.to_string(), resolved_col.to_string()))
                             .cloned()
                     })
@@ -188,16 +185,18 @@ pub(crate) fn fields_of(
                 .schema()
                 .fields()
                 .iter()
-                .filter(|field| !excluded.iter().any(|ex| ex == field.name()))
+                .filter(|field| !target.excluded_columns.iter().any(|ex| ex == field.name()))
                 .filter_map(|field| {
-                    let external = external_names
+                    let external = target
+                        .external_names
                         .get(&(mark.to_string(), field.name().clone()))
                         .map(String::as_str)
                         .unwrap_or(field.name().as_str());
                     if !seen_external.insert(external.to_ascii_lowercase()) {
                         return None;
                     }
-                    let title = titles
+                    let title = target
+                        .titles
                         .get(&(mark.to_string(), field.name().clone()))
                         .map(String::as_str)
                         .unwrap_or(external);

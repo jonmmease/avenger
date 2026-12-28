@@ -1124,24 +1124,27 @@ fn tooltip_column_type(
     scope: &Scope,
     path: &str,
 ) -> Result<Option<DataType>> {
-    for (layer, table) in layers {
-        if let Some(mark) = layer.mark() {
-            for (_, encoding) in mark.encodings() {
-                let Some(Kind::ScaledField(col) | Kind::DirectField(col)) = encoding.kind.as_ref()
-                else {
-                    continue;
-                };
-                if encoding.selection_field == name {
-                    if let Some(column) = table.column_by_name(col) {
-                        return Ok(Some(column.data_type().clone()));
+    if !name.is_empty() {
+        for (layer, table) in layers {
+            if let Some(mark) = layer.mark() {
+                for (_, encoding) in mark.encodings() {
+                    let Some(Kind::ScaledField(col) | Kind::DirectField(col)) =
+                        encoding.kind.as_ref()
+                    else {
+                        continue;
+                    };
+                    if encoding.selection_field == name {
+                        if let Some(column) = table.column_by_name(col) {
+                            return Ok(Some(column.data_type().clone()));
+                        }
                     }
                 }
             }
-        }
-        for entry in layer.detail() {
-            if entry.field == name {
-                if let Some(column) = table.column_by_name(&entry.column) {
-                    return Ok(Some(column.data_type().clone()));
+            for entry in layer.detail() {
+                if entry.field == name {
+                    if let Some(column) = table.column_by_name(&entry.column) {
+                        return Ok(Some(column.data_type().clone()));
+                    }
                 }
             }
         }

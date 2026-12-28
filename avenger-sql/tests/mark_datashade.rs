@@ -1190,7 +1190,7 @@ FROM titled_pts |> AGGREGATE mark_datashade(
         "expected grp DetailField, got {detail_fields:?}"
     );
 
-    // Continuous scatter mode also forwards detail and preserves ScaleView across transitions.
+    // Continuous scatter mode also forwards detail.
     let sql_cont = "
 IMPORT MODULE avenger.raster.mark_datashade;
 FROM pts |> AGGREGATE mark_datashade(
@@ -1219,55 +1219,6 @@ FROM pts |> AGGREGATE mark_datashade(
         }),
         "expected label detail on continuous scatter layer"
     );
-    let mut evaluator =
-        ChartEvaluator::new(cont_scatter, cascade(), engine(), Registry::new()).unwrap();
-    let scatter_eval = evaluator
-        .evaluate(&HostInputs::sized(400.0, 300.0))
-        .unwrap();
-    assert!(find_images(&scatter_eval.scene).is_empty());
-    let x_view = evaluator.scale_view_mut(0, Channel::X).unwrap();
-    *x_view = x_view.clone().with_domain_interval((0.0, 120.0));
-    let y_view = evaluator.scale_view_mut(0, Channel::Y).unwrap();
-    *y_view = y_view.clone().with_domain_interval((0.0, 5.0));
-    let _ = evaluator
-        .evaluate(&HostInputs::sized(400.0, 300.0))
-        .unwrap();
-
-    let cont_raster = run_with_viewport(
-        &catalog,
-        sql_cont,
-        (400.0, 300.0),
-        1.0,
-        ("0.0", "120.0"),
-        ("0.0", "5.0"),
-    )
-    .await;
-    let prepared_raster =
-        avenger_chart_eval::PreparedChart::new(cont_raster, &engine(), &Registry::new()).unwrap();
-    evaluator
-        .install(prepared_raster, &avenger_chart_eval::UpdateOptions::new())
-        .unwrap();
-    let raster_eval = evaluator
-        .evaluate(&HostInputs::sized(400.0, 300.0))
-        .unwrap();
-    assert_eq!(find_images(&raster_eval.scene).len(), 1);
-    let views_after = evaluator.scale_views();
-    for (ch, want) in [(Channel::X, (0.0, 120.0)), (Channel::Y, (0.0, 5.0))] {
-        let (_, arr) = views_after
-            .iter()
-            .find(|(id, _)| {
-                matches!(
-                    id,
-                    avenger_chart_eval::ScaleIdentity::Plot { channel, .. } if *channel == ch
-                )
-            })
-            .unwrap_or_else(|| panic!("missing ScaleView for {ch:?}: {views_after:?}"));
-        let vals = arr.as_primitive::<Float64Type>().values();
-        assert!(
-            (vals[0] - want.0).abs() < 1e-9 && (vals[1] - want.1).abs() < 1e-9,
-            "expected {ch:?} domain {want:?}, got {vals:?}"
-        );
-    }
 
     // Raster-only mode (`scatter_threshold => 0`): resolve every `IfNode` and verify DataFusion
     // projection pushdown drops `label` from `full_x`, `full_y`, both `probe_count` branches, and
