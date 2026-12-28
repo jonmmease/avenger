@@ -1,24 +1,28 @@
 //! Shading and caching of `RasterMark` pixel buffers into inline RGBA `SceneImageMark`s.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{hash_map::DefaultHasher, BTreeMap, HashMap},
+    hash::{Hash, Hasher},
+    sync::Arc,
+};
 
 use arrow::{
     array::{
-        Array, ArrayRef, Float32Array, Float64Array, Int32Array, Int64Array, RecordBatch,
-        UInt32Array, UInt64Array,
+        Array, ArrayData, ArrayRef, Float32Array, Float64Array, Int32Array, Int64Array,
+        RecordBatch, UInt32Array, UInt64Array,
     },
     compute::{cast, take_record_batch},
     datatypes::DataType,
 };
 use avenger_chart::{
     layer::MarkMessage,
-    proto::{self, Channel},
+    proto::{self, conditional_value, encoding, Channel},
     raster, Chart, ChartError,
 };
 use avenger_color::{mix::OklabMixer, ColorOrGradient};
 use avenger_common::{
     types::{ImageAlign, ImageBaseline},
-    value::ScalarOrArray,
+    value::{ScalarOrArray, ScalarOrArrayValue},
 };
 use avenger_image::RgbaImage;
 use avenger_scales::{
@@ -26,20 +30,300 @@ use avenger_scales::{
     scales::{coerce::Coercer, ConfiguredScale, ScaleConfig},
 };
 use avenger_scenegraph::marks::image::{SceneImageMark, SceneImageSource};
+use avenger_selection::{Condition, Predicate, Resolution, SelectionState};
 use avenger_style::Property;
 
 use crate::{
-    encode::{at, scalar, LayerRows, Result},
+    convert::selection::{predicate as build_predicate, Sources},
+    encode::{at, drawn, scalar, LayerRows, Result},
     marks::{Drawn, PaintRows},
     style::color as style_color,
+    EvalWarning,
 };
 
 const LUT_LAST: usize = 1024;
+
+/// Selection context passed to [`rasters_cached`] so `RasterMark.opacity` conditional restyles
+/// evaluate in memory without invalidating the cached base raster image.
+pub(crate) struct RasterSelections<'a> {
+    pub(crate) states: &'a BTreeMap<String, SelectionState>,
+    pub(crate) owners: &'a [String],
+    pub(crate) sources: &'a Sources,
+    pub(crate) path: &'a str,
+    pub(crate) warnings: &'a mut Vec<EvalWarning>,
+}
+
+/// Pre-decoded categorical group data kept beside the blended base image so row-level category
+/// selections can re-composite without re-decoding Arrow or re-running the `weight` scale.
+pub(crate) struct CachedCatGroup {
+    row_indices: Vec<usize>,
+    palette: Vec<[f32; 4]>,
+    planes: Vec<Vec<f32>>,
+    active_indices: Vec<usize>,
+    alphas: Vec<f32>,
+    width: usize,
+    height: usize,
+    transpose: bool,
+}
 
 /// A shaded inline RGBA raster image paired with its source row index in the layer table.
 pub(crate) struct CachedRaster {
     pub(crate) row: u32,
     pub(crate) image: Arc<RgbaImage>,
+    pub(crate) cat_group: Option<CachedCatGroup>,
+    pub(crate) cat_reweight_cache: Option<(Vec<u32>, Arc<RgbaImage>)>,
+}
+
+/// Content-keyed cached rasters for one layer so sibling chart updates across `install()` keep
+/// the shaded `Arc<RgbaImage>` (and GPU texture) intact without re-shading.
+pub(crate) struct CachedRasterLayer {
+    pub(crate) fast_key: (u64, Vec<(usize, usize)>),
+    pub(crate) content_key: u64,
+    pub(crate) rasters: Vec<CachedRaster>,
+}
+
+/// Fast zero-dependency word-wise non-cryptographic hasher for raster buffer fingerprinting.
+struct FastHasher(u64);
+
+impl FastHasher {
+    const MUL: u64 = 0x517cc1b727220a95;
+
+    fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    #[inline]
+    fn write_u64(&mut self, word: u64) {
+        self.0 = (self.0 ^ word).wrapping_mul(Self::MUL);
+    }
+
+    #[inline]
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        self.write_u64(bytes.len() as u64);
+        let chunks = bytes.chunks_exact(8);
+        let rem = chunks.remainder();
+        for c in chunks {
+            self.write_u64(u64::from_ne_bytes(c.try_into().unwrap()));
+        }
+        if !rem.is_empty() {
+            let mut tail = [0u8; 8];
+            tail[..rem.len()].copy_from_slice(rem);
+            self.write_u64(u64::from_ne_bytes(tail));
+        }
+    }
+
+    fn finish(self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 33;
+        x = x.wrapping_mul(0xff51afd7ed558ccd);
+        x ^= x >> 33;
+        x = x.wrapping_mul(0xc4ceb9fe1a85ec53);
+        x ^= x >> 33;
+        x
+    }
+}
+
+fn collect_array_ptrs(data: &ArrayData, ptrs: &mut Vec<(usize, usize)>) {
+    ptrs.push((data.offset(), data.len()));
+    if let Some(nulls) = data.nulls() {
+        let slice = nulls.buffer().as_slice();
+        ptrs.push((slice.as_ptr() as usize, slice.len()));
+    } else {
+        ptrs.push((0, 0));
+    }
+    for buf in data.buffers() {
+        let slice = buf.as_slice();
+        ptrs.push((slice.as_ptr() as usize, slice.len()));
+    }
+    for child in data.child_data() {
+        collect_array_ptrs(child, ptrs);
+    }
+}
+
+fn hash_array_data_fast(data: &ArrayData, hasher: &mut FastHasher) {
+    hasher.write_u64(data.len() as u64);
+    hasher.write_u64(data.offset() as u64);
+    if let Some(nulls) = data.nulls() {
+        hasher.write_u64(1);
+        hasher.write_u64(nulls.offset() as u64);
+        hasher.write_u64(nulls.len() as u64);
+        hasher.write_bytes(nulls.buffer().as_slice());
+    } else {
+        hasher.write_u64(0);
+    }
+    hasher.write_u64(data.buffers().len() as u64);
+    for buf in data.buffers() {
+        hasher.write_bytes(buf.as_slice());
+    }
+    hasher.write_u64(data.child_data().len() as u64);
+    for child in data.child_data() {
+        hash_array_data_fast(child, hasher);
+    }
+}
+
+fn hash_array_data(data: &ArrayData, hasher: &mut impl Hasher) {
+    format!("{:?}", data.data_type()).hash(hasher);
+    data.len().hash(hasher);
+    data.offset().hash(hasher);
+    if let Some(nulls) = data.nulls() {
+        1u8.hash(hasher);
+        nulls.offset().hash(hasher);
+        nulls.len().hash(hasher);
+        nulls.buffer().as_slice().hash(hasher);
+    } else {
+        0u8.hash(hasher);
+    }
+    data.buffers().len().hash(hasher);
+    for buf in data.buffers() {
+        buf.as_slice().hash(hasher);
+    }
+    data.child_data().len().hash(hasher);
+    for child in data.child_data() {
+        hash_array_data(child, hasher);
+    }
+}
+
+const SHADING_CHANNELS: [Channel; 10] = [
+    Channel::Raster,
+    Channel::Fill,
+    Channel::Color,
+    Channel::Weight,
+    Channel::X,
+    Channel::X2,
+    Channel::Y,
+    Channel::Y2,
+    Channel::Width,
+    Channel::Height,
+];
+
+/// Lightweight metadata hash + buffer pointer/length list (zero data-byte reads on cache hit).
+fn shading_fast_key(rows: &LayerRows, spec: &proto::RasterMark) -> (u64, Vec<(usize, usize)>) {
+    let mut hasher = DefaultHasher::new();
+    let mut ptrs = Vec::with_capacity(32);
+    spec.transpose.hash(&mut hasher);
+    spec.zero_transparent.hash(&mut hasher);
+    rows.len().hash(&mut hasher);
+    if let Some(col) = rows.style.color(Property::Fill) {
+        1u8.hash(&mut hasher);
+        for c in col {
+            c.to_bits().hash(&mut hasher);
+        }
+    } else {
+        0u8.hash(&mut hasher);
+    }
+    for ch in SHADING_CHANNELS {
+        (ch as i32).hash(&mut hasher);
+        if let Some(enc) = rows.encoding(ch) {
+            1u8.hash(&mut hasher);
+            match enc.kind.as_ref() {
+                Some(encoding::Kind::DirectField(name)) => {
+                    1u8.hash(&mut hasher);
+                    name.hash(&mut hasher);
+                }
+                Some(encoding::Kind::ScaledField(name)) => {
+                    2u8.hash(&mut hasher);
+                    name.hash(&mut hasher);
+                }
+                Some(encoding::Kind::DirectValue(v)) => {
+                    3u8.hash(&mut hasher);
+                    hash_array_data(&rows.chart.value(v).to_data(), &mut hasher);
+                }
+                Some(encoding::Kind::ScaledValue(v)) => {
+                    4u8.hash(&mut hasher);
+                    hash_array_data(&rows.chart.value(v).to_data(), &mut hasher);
+                }
+                None => 0u8.hash(&mut hasher),
+            }
+            if let Some(name) = raster::field_name(enc) {
+                if let Some(col) = rows.column(name) {
+                    1u8.hash(&mut hasher);
+                    format!("{:?}", col.data_type()).hash(&mut hasher);
+                    collect_array_ptrs(&col.to_data(), &mut ptrs);
+                } else {
+                    0u8.hash(&mut hasher);
+                }
+            }
+        } else {
+            0u8.hash(&mut hasher);
+        }
+        if matches!(ch, Channel::Fill | Channel::Color | Channel::Weight) {
+            if let Some(scale) = rows.scale_for(ch) {
+                1u8.hash(&mut hasher);
+                scale.scale_impl.scale_type().hash(&mut hasher);
+                hash_array_data(&scale.config.domain.to_data(), &mut hasher);
+                hash_array_data(&scale.config.range.to_data(), &mut hasher);
+                let mut opts: Vec<_> = scale.config.options.iter().collect();
+                opts.sort_by_key(|(k, _)| *k);
+                opts.len().hash(&mut hasher);
+                for (k, v) in opts {
+                    k.hash(&mut hasher);
+                    format!("{v:?}").hash(&mut hasher);
+                }
+            } else {
+                0u8.hash(&mut hasher);
+            }
+        }
+    }
+    (hasher.finish(), ptrs)
+}
+
+/// Word-wise content hash over the shading column buffers, invoked only on a `fast_key` miss.
+fn shading_content_key(meta_key: u64, rows: &LayerRows) -> u64 {
+    let mut hasher = FastHasher::new(meta_key);
+    for ch in SHADING_CHANNELS {
+        hasher.write_u64(ch as i32 as u64);
+        if let Some(name) = rows.encoding(ch).and_then(raster::field_name) {
+            if let Some(col) = rows.column(name) {
+                hasher.write_u64(1);
+                hash_array_data_fast(&col.to_data(), &mut hasher);
+                continue;
+            }
+        }
+        hasher.write_u64(0);
+    }
+    hasher.finish()
+}
+
+fn predicate_is_purely_spatial(
+    pred: &Predicate,
+    states: &BTreeMap<String, SelectionState>,
+    x_field: Option<&str>,
+    y_field: Option<&str>,
+) -> bool {
+    match pred {
+        Predicate::And(items) | Predicate::Or(items) => items
+            .iter()
+            .all(|item| predicate_is_purely_spatial(item, states, x_field, y_field)),
+        Predicate::Not(inner) => predicate_is_purely_spatial(inner, states, x_field, y_field),
+        Predicate::Selected(sel) => {
+            let Some(state) = states.get(&sel.selection) else {
+                return true;
+            };
+            let skip = |owner: &str| {
+                sel.options.exclude_own.iter().any(|o| o == owner)
+                    || sel.options.without.iter().any(|w| w == owner)
+            };
+            state
+                .clauses
+                .iter()
+                .filter(|c| !skip(&c.owner))
+                .flat_map(|c| c.conditions.iter())
+                .all(|cond| match cond {
+                    Condition::Range { column, .. } => {
+                        x_field.is_some_and(|f| f == column) || y_field.is_some_and(|f| f == column)
+                    }
+                    Condition::Polygon {
+                        x_column, y_column, ..
+                    } => {
+                        let (Some(xf), Some(yf)) = (x_field, y_field) else {
+                            return false;
+                        };
+                        (x_column == xf && y_column == yf) || (x_column == yf && y_column == xf)
+                    }
+                    _ => false,
+                })
+        }
+    }
 }
 
 /// Calls `f(index, value)` for each non-null numeric cell in `arr`, avoiding `cast` allocations
@@ -200,13 +484,16 @@ pub(crate) fn raster_bound_bits(
     }
 }
 
-/// Renders a `RasterMark`, caching the shaded `Arc<RgbaImage>` buffers in `cache` so pan/zoom
-/// frames only recompute the screen rectangle and reuse the existing GPU-resident texture.
+/// Renders a `RasterMark`, caching the unmasked shaded `Arc<RgbaImage>` buffers in `cache` so
+/// pan/zoom frames reuse the texture and selection changes only apply a fast in-memory `opacity`
+/// mask.
 #[inline(never)]
 pub(crate) fn rasters_cached(
     rows: &LayerRows,
     spec: &proto::RasterMark,
-    cache: &mut Option<Vec<CachedRaster>>,
+    cache: &mut Option<CachedRasterLayer>,
+    carry: &mut HashMap<u64, Vec<CachedRaster>>,
+    selections: RasterSelections<'_>,
 ) -> Result<Vec<Drawn>> {
     let len = rows.len();
     if len == 0 {
@@ -218,10 +505,67 @@ pub(crate) fn rasters_cached(
     let y = rows.position(Channel::Y)?;
     let y2 = rows.position(Channel::Y2)?;
 
-    if cache.is_none() {
-        *cache = Some(shade_rasters(rows, spec)?);
+    let fast_key = shading_fast_key(rows, spec);
+    if !cache.as_ref().is_some_and(|c| c.fast_key == fast_key) {
+        let content_key = shading_content_key(fast_key.0, rows);
+        let rasters = match carry.remove(&content_key) {
+            Some(rasters) => rasters,
+            None => shade_rasters(rows, spec)?,
+        };
+        *cache = Some(CachedRasterLayer {
+            fast_key,
+            content_key,
+            rasters,
+        });
     }
-    let cached = cache.as_deref().unwrap_or(&[]);
+    let cached = cache
+        .as_mut()
+        .map(|c| c.rasters.as_mut_slice())
+        .unwrap_or(&mut []);
+
+    let opacity_enc = rows.encoding(Channel::Opacity);
+    let opacity_scale = rows.scale_for(Channel::Opacity);
+    let base_opacity: Option<ScalarOrArray<f32>> = match opacity_enc {
+        Some(_) => {
+            let convert = |values: &ArrayRef, scale: Option<&ConfiguredScale>| -> Result<_> {
+                match scale {
+                    Some(scale) => Ok(scale.scale_to_numeric(values)?),
+                    None => Ok(Coercer::default().to_numeric(values, None)?),
+                }
+            };
+            rows.resolve(Channel::Opacity, &convert)?
+        }
+        None => None,
+    };
+    let arm_values: Vec<ScalarOrArray<f32>> = match opacity_enc {
+        Some(enc) if !enc.conditional.is_empty() => enc
+            .conditional
+            .iter()
+            .map(|cond| resolve_opacity_arm(rows, cond, opacity_scale))
+            .collect::<Result<_>>()?,
+        _ => Vec::new(),
+    };
+    let x_field = selection_field_for(rows.mark, Channel::X);
+    let y_field = selection_field_for(rows.mark, Channel::Y);
+    let x_scale = rows.scale_for(Channel::X);
+    let y_scale = rows.scale_for(Channel::Y);
+    let through;
+    let holds_spans = rows
+        .table
+        .columns()
+        .iter()
+        .any(|col| avenger_chart::span::is_span(col.data_type()));
+    let states = if selections.sources.lumps.is_empty() && !holds_spans {
+        selections.states
+    } else {
+        through = crate::convert::selection::states_through(
+            selections.states,
+            selections.sources,
+            &rows.table,
+        )?;
+        &through
+    };
+    let faceted = !rows.partition.is_empty();
 
     let mut out_images: Vec<SceneImageSource> = Vec::with_capacity(cached.len());
     let mut out_left: Vec<f32> = Vec::with_capacity(cached.len());
@@ -236,11 +580,44 @@ pub(crate) fn rasters_cached(
         if !x0.is_finite() || !x1.is_finite() || !y0.is_finite() || !y1.is_finite() {
             continue;
         }
-        out_images.push(SceneImageSource::Inline(Arc::clone(&entry.image)));
-        out_left.push(x0.min(x1));
-        out_top.push(y0.min(y1));
-        out_w.push((x1 - x0).abs());
-        out_h.push((y1 - y0).abs());
+        let left = x0.min(x1);
+        let top = y0.min(y1);
+        let w = (x1 - x0).abs();
+        let h = (y1 - y0).abs();
+
+        let raw = base_opacity.as_ref().map_or(1.0_f32, |op| at(op, row));
+        let fallback = if raw.is_finite() {
+            raw.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let Some(image) = apply_raster_opacity(
+            entry,
+            opacity_enc,
+            fallback,
+            &arm_values,
+            row,
+            ScreenRect { left, top, w, h },
+            x_field.as_deref(),
+            y_field.as_deref(),
+            x_scale,
+            y_scale,
+            rows,
+            states,
+            selections.owners,
+            faceted,
+            selections.path,
+            selections.warnings,
+        )?
+        else {
+            continue;
+        };
+
+        out_images.push(SceneImageSource::Inline(image));
+        out_left.push(left);
+        out_top.push(top);
+        out_w.push(w);
+        out_h.push(h);
         out_rows.push(entry.row);
     }
 
@@ -299,19 +676,852 @@ fn write_pixel(
     data[off..off + 4].copy_from_slice(&px);
 }
 
-fn apply_opacity(
+fn apply_weight_alpha(
     alpha: f32,
-    row_opacity: Option<&ScalarOrArray<f32>>,
-    scalar_opacity: Option<&ScalarOrArray<f32>>,
+    row_weight: Option<&ScalarOrArray<f32>>,
     k: usize,
-    row: usize,
 ) -> Option<f32> {
-    let op = match (row_opacity, scalar_opacity) {
-        (Some(op_vals), _) => at(op_vals, k),
-        (None, Some(s_op)) => at(s_op, row),
-        (None, None) => return Some(alpha),
+    let Some(w_vals) = row_weight else {
+        return Some(alpha);
     };
+    let op = at(w_vals, k);
     (op.is_finite() && op > 0.0).then(|| alpha * op.clamp(0.0, 1.0))
+}
+
+#[derive(Clone, Copy)]
+struct ScreenRect {
+    left: f32,
+    top: f32,
+    w: f32,
+    h: f32,
+}
+
+fn selection_field_for(mark: &dyn MarkMessage, channel: Channel) -> Option<String> {
+    let enc = mark.encoding(channel)?;
+    if !enc.selection_field.is_empty() {
+        return Some(enc.selection_field.clone());
+    }
+    raster::field_name(enc).map(str::to_string)
+}
+
+fn resolve_opacity_arm(
+    rows: &LayerRows,
+    cond: &proto::ConditionalValue,
+    scale: Option<&ConfiguredScale>,
+) -> Result<ScalarOrArray<f32>> {
+    let kind = cond
+        .kind
+        .as_ref()
+        .expect("a valid conditional value has a kind");
+    let convert = |values: &ArrayRef, scale: Option<&ConfiguredScale>| -> Result<_> {
+        match scale {
+            Some(scale) => Ok(scale.scale_to_numeric(values)?),
+            None => Ok(Coercer::default().to_numeric(values, None)?),
+        }
+    };
+    let (array, scaled, is_value) = match kind {
+        conditional_value::Kind::DirectField(name) => {
+            (rows.column(name).expect("valid column"), false, false)
+        }
+        conditional_value::Kind::ScaledField(name) => {
+            (rows.column(name).expect("valid column"), true, false)
+        }
+        conditional_value::Kind::DirectValue(v) => (rows.chart.value(v).clone(), false, true),
+        conditional_value::Kind::ScaledValue(v) => (rows.chart.value(v).clone(), true, true),
+    };
+    let res = convert(&array, scaled.then_some(scale).flatten())?;
+    Ok(if is_value && res.len() == 1 {
+        scalar(at(&res, 0))
+    } else {
+        res
+    })
+}
+
+#[derive(Clone, PartialEq)]
+enum SpatialMask {
+    All,
+    None,
+    Rect {
+        c0: usize,
+        c1: usize,
+        r0: usize,
+        r1: usize,
+    },
+    Bitmap(Vec<bool>),
+}
+
+impl SpatialMask {
+    fn from_bool(b: bool) -> Self {
+        if b {
+            Self::All
+        } else {
+            Self::None
+        }
+    }
+
+    fn contains(&self, c: usize, r: usize, img_w: usize) -> bool {
+        match self {
+            Self::All => true,
+            Self::None => false,
+            Self::Rect { c0, c1, r0, r1 } => c >= *c0 && c < *c1 && r >= *r0 && r < *r1,
+            Self::Bitmap(bits) => bits[r * img_w + c],
+        }
+    }
+
+    fn to_bitmap(&self, img_w: usize, img_h: usize) -> Vec<bool> {
+        let len = img_w * img_h;
+        match self {
+            Self::All => vec![true; len],
+            Self::None => vec![false; len],
+            Self::Rect { c0, c1, r0, r1 } => {
+                let mut bits = vec![false; len];
+                for r in *r0..(*r1).min(img_h) {
+                    let off = r * img_w;
+                    for c in *c0..(*c1).min(img_w) {
+                        bits[off + c] = true;
+                    }
+                }
+                bits
+            }
+            Self::Bitmap(bits) => bits.clone(),
+        }
+    }
+
+    fn not(self, img_w: usize, img_h: usize) -> Self {
+        match self {
+            Self::All => Self::None,
+            Self::None => Self::All,
+            other => {
+                let mut bits = other.to_bitmap(img_w, img_h);
+                for b in &mut bits {
+                    *b = !*b;
+                }
+                Self::Bitmap(bits)
+            }
+        }
+    }
+
+    fn and(self, other: Self, img_w: usize, img_h: usize) -> Self {
+        match (self, other) {
+            (Self::None, _) | (_, Self::None) => Self::None,
+            (Self::All, x) | (x, Self::All) => x,
+            (
+                Self::Rect {
+                    c0: a0,
+                    c1: a1,
+                    r0: ar0,
+                    r1: ar1,
+                },
+                Self::Rect {
+                    c0: b0,
+                    c1: b1,
+                    r0: br0,
+                    r1: br1,
+                },
+            ) => {
+                let (c0, c1) = (a0.max(b0), a1.min(b1));
+                let (r0, r1) = (ar0.max(br0), ar1.min(br1));
+                if c0 >= c1 || r0 >= r1 {
+                    Self::None
+                } else {
+                    Self::Rect { c0, c1, r0, r1 }
+                }
+            }
+            (a, b) => {
+                let mut ba = a.to_bitmap(img_w, img_h);
+                let bb = b.to_bitmap(img_w, img_h);
+                let mut any = false;
+                let mut all = true;
+                for (x, y) in ba.iter_mut().zip(bb) {
+                    *x &= y;
+                    any |= *x;
+                    all &= *x;
+                }
+                if !any {
+                    Self::None
+                } else if all {
+                    Self::All
+                } else {
+                    Self::Bitmap(ba)
+                }
+            }
+        }
+    }
+
+    fn or(self, other: Self, img_w: usize, img_h: usize) -> Self {
+        match (self, other) {
+            (Self::All, _) | (_, Self::All) => Self::All,
+            (Self::None, x) | (x, Self::None) => x,
+            (a, b) => {
+                let mut ba = a.to_bitmap(img_w, img_h);
+                let bb = b.to_bitmap(img_w, img_h);
+                let mut any = false;
+                let mut all = true;
+                for (x, y) in ba.iter_mut().zip(bb) {
+                    *x |= y;
+                    any |= *x;
+                    all &= *x;
+                }
+                if !any {
+                    Self::None
+                } else if all {
+                    Self::All
+                } else {
+                    Self::Bitmap(ba)
+                }
+            }
+        }
+    }
+}
+
+fn range_to_pixel_span(
+    ends: &ArrayRef,
+    scale: &ConfiguredScale,
+    start: f32,
+    extent: f32,
+    pixels: usize,
+) -> Option<(usize, usize)> {
+    if extent <= 0.0 || pixels == 0 || ends.len() < 2 {
+        return None;
+    }
+    let scaled = scale.scale_to_numeric(ends).ok()?;
+    let lo_null = ends.is_null(0);
+    let hi_null = ends.is_null(1);
+    let s0 = if lo_null {
+        f32::NEG_INFINITY
+    } else {
+        at(&scaled, 0)
+    };
+    let s1 = if hi_null {
+        f32::INFINITY
+    } else {
+        at(&scaled, 1)
+    };
+    let (p_lo, p_hi) = if s0 <= s1 { (s0, s1) } else { (s1, s0) };
+    let map_px = |s: f32| -> f64 {
+        if s == f32::NEG_INFINITY {
+            0.0
+        } else if s == f32::INFINITY {
+            pixels as f64
+        } else {
+            ((s - start) as f64 / extent as f64) * pixels as f64
+        }
+    };
+    let f0 = map_px(p_lo);
+    let f1 = map_px(p_hi);
+    if !f0.is_finite() || !f1.is_finite() {
+        return None;
+    }
+    let c0 = (f0 - 0.5).ceil().max(0.0) as usize;
+    let c1 = (f1 + 0.5).floor().min(pixels as f64).max(0.0) as usize;
+    if c0 >= c1 {
+        None
+    } else {
+        Some((c0.min(pixels), c1.min(pixels)))
+    }
+}
+
+fn polygon_to_bitmap(
+    x_arr: &ArrayRef,
+    y_arr: &ArrayRef,
+    x_scale: &ConfiguredScale,
+    y_scale: &ConfiguredScale,
+    rect: ScreenRect,
+    img_w: usize,
+    img_h: usize,
+    out: &mut [bool],
+) {
+    if rect.w <= 0.0 || rect.h <= 0.0 || x_arr.len() < 3 || y_arr.len() < 3 {
+        return;
+    }
+    let (Ok(sx), Ok(sy)) = (
+        x_scale.scale_to_numeric(x_arr),
+        y_scale.scale_to_numeric(y_arr),
+    ) else {
+        return;
+    };
+    let n = x_arr.len().min(y_arr.len());
+    let mut pts: Vec<(f64, f64)> = Vec::with_capacity(n);
+    let mut min_y = f64::INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for i in 0..n {
+        if x_arr.is_null(i) || y_arr.is_null(i) {
+            continue;
+        }
+        let px = ((at(&sx, i) - rect.left) as f64 / rect.w as f64) * img_w as f64;
+        let py = ((at(&sy, i) - rect.top) as f64 / rect.h as f64) * img_h as f64;
+        if px.is_finite() && py.is_finite() {
+            min_y = min_y.min(py);
+            max_y = max_y.max(py);
+            pts.push((px, py));
+        }
+    }
+    if pts.len() < 3 {
+        return;
+    }
+    let r0 = min_y.floor().max(0.0) as usize;
+    let r1 = max_y.ceil().min(img_h as f64).max(0.0) as usize;
+    let mut xs = Vec::new();
+    for r in r0..r1 {
+        let cy = r as f64 + 0.5;
+        xs.clear();
+        let mut prev = pts[pts.len() - 1];
+        for &cur in &pts {
+            if (prev.1 <= cy && cur.1 > cy) || (cur.1 <= cy && prev.1 > cy) {
+                let t = (cy - prev.1) / (cur.1 - prev.1);
+                xs.push(prev.0 + t * (cur.0 - prev.0));
+            }
+            prev = cur;
+        }
+        xs.sort_by(|a, b| a.total_cmp(b));
+        for pair in xs.chunks_exact(2) {
+            let c0 = (pair[0] - 0.5).ceil().max(0.0) as usize;
+            let c1 = (pair[1] + 0.5).floor().min(img_w as f64).max(0.0) as usize;
+            let off = r * img_w;
+            for c in c0..c1.min(img_w) {
+                out[off + c] = true;
+            }
+        }
+    }
+}
+
+fn eval_row_condition(condition: &Condition, rows: &LayerRows, row_index: usize) -> Option<bool> {
+    let mut needed = Vec::new();
+    for col in condition.columns() {
+        let arr = drawn(rows, col).or_else(|| {
+            rows.mark.encodings().into_iter().find_map(|(_, enc)| {
+                (enc.selection_field == col)
+                    .then(|| raster::field_name(enc))
+                    .flatten()
+                    .and_then(|field| drawn(rows, field))
+            })
+        })?;
+        needed.push(arr);
+    }
+    let mask = condition.matches(&needed).ok()?;
+    Some(mask.value(row_index))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_predicate_for_row(
+    pred: &Predicate,
+    row_index: usize,
+    rect: ScreenRect,
+    img_w: usize,
+    img_h: usize,
+    x_field: Option<&str>,
+    y_field: Option<&str>,
+    x_scale: Option<&ConfiguredScale>,
+    y_scale: Option<&ConfiguredScale>,
+    rows: &LayerRows,
+    states: &BTreeMap<String, SelectionState>,
+    owners: &[String],
+    path: &str,
+    warnings: &mut Vec<EvalWarning>,
+) -> SpatialMask {
+    let _ = owners;
+    match pred {
+        Predicate::And(items) => {
+            let mut acc = SpatialMask::All;
+            for item in items {
+                let m = eval_predicate_for_row(
+                    item, row_index, rect, img_w, img_h, x_field, y_field, x_scale, y_scale, rows,
+                    states, owners, path, warnings,
+                );
+                acc = acc.and(m, img_w, img_h);
+                if matches!(acc, SpatialMask::None) {
+                    break;
+                }
+            }
+            acc
+        }
+        Predicate::Or(items) => {
+            let mut acc = SpatialMask::None;
+            for item in items {
+                let m = eval_predicate_for_row(
+                    item, row_index, rect, img_w, img_h, x_field, y_field, x_scale, y_scale, rows,
+                    states, owners, path, warnings,
+                );
+                acc = acc.or(m, img_w, img_h);
+                if matches!(acc, SpatialMask::All) {
+                    break;
+                }
+            }
+            acc
+        }
+        Predicate::Not(inner) => eval_predicate_for_row(
+            inner, row_index, rect, img_w, img_h, x_field, y_field, x_scale, y_scale, rows, states,
+            owners, path, warnings,
+        )
+        .not(img_w, img_h),
+        Predicate::Selected(sel) => {
+            let state = states.get(&sel.selection);
+            let skip = |owner: &str| {
+                sel.options.exclude_own.iter().any(|o| o == owner)
+                    || sel.options.without.iter().any(|w| w == owner)
+            };
+            let clauses: Vec<_> = state
+                .map(|s| s.clauses.iter().filter(|c| !skip(&c.owner)).collect())
+                .unwrap_or_default();
+            if clauses.is_empty() {
+                return SpatialMask::from_bool(!sel.options.empty_selects_none);
+            }
+            let resolution = state.map_or(Resolution::Intersect, |s| s.resolution);
+            let mut acc = match resolution {
+                Resolution::Intersect => SpatialMask::All,
+                Resolution::Global | Resolution::Union => SpatialMask::None,
+            };
+            for clause in clauses {
+                let mut cm = SpatialMask::All;
+                for cond in &clause.conditions {
+                    let m = eval_condition_for_row(
+                        cond,
+                        row_index,
+                        rect,
+                        img_w,
+                        img_h,
+                        x_field,
+                        y_field,
+                        x_scale,
+                        y_scale,
+                        rows,
+                        &sel.selection,
+                        path,
+                        warnings,
+                    );
+                    cm = cm.and(m, img_w, img_h);
+                    if matches!(cm, SpatialMask::None) {
+                        break;
+                    }
+                }
+                acc = match resolution {
+                    Resolution::Intersect => acc.and(cm, img_w, img_h),
+                    Resolution::Global | Resolution::Union => acc.or(cm, img_w, img_h),
+                };
+            }
+            acc
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_condition_for_row(
+    cond: &Condition,
+    row_index: usize,
+    rect: ScreenRect,
+    img_w: usize,
+    img_h: usize,
+    x_field: Option<&str>,
+    y_field: Option<&str>,
+    x_scale: Option<&ConfiguredScale>,
+    y_scale: Option<&ConfiguredScale>,
+    rows: &LayerRows,
+    sel_name: &str,
+    path: &str,
+    warnings: &mut Vec<EvalWarning>,
+) -> SpatialMask {
+    match cond {
+        Condition::Range { column, ends, .. } => {
+            if x_field.is_some_and(|f| f == column) {
+                if let Some(xs) = x_scale {
+                    return match range_to_pixel_span(ends, xs, rect.left, rect.w, img_w) {
+                        Some((0, c1)) if c1 == img_w => SpatialMask::All,
+                        Some((c0, c1)) => SpatialMask::Rect {
+                            c0,
+                            c1,
+                            r0: 0,
+                            r1: img_h,
+                        },
+                        None => SpatialMask::None,
+                    };
+                }
+            }
+            if y_field.is_some_and(|f| f == column) {
+                if let Some(ys) = y_scale {
+                    return match range_to_pixel_span(ends, ys, rect.top, rect.h, img_h) {
+                        Some((0, r1)) if r1 == img_h => SpatialMask::All,
+                        Some((r0, r1)) => SpatialMask::Rect {
+                            c0: 0,
+                            c1: img_w,
+                            r0,
+                            r1,
+                        },
+                        None => SpatialMask::None,
+                    };
+                }
+            }
+        }
+        Condition::Polygon {
+            x_column,
+            y_column,
+            polygons,
+            ..
+        } => {
+            if let (Some(xf), Some(yf), Some(xs), Some(ys)) = (x_field, y_field, x_scale, y_scale) {
+                if (x_column == xf && y_column == yf) || (x_column == yf && y_column == xf) {
+                    let swapped = x_column == yf;
+                    let mut bits = vec![false; img_w * img_h];
+                    for (px, py) in polygons {
+                        if swapped {
+                            polygon_to_bitmap(py, px, xs, ys, rect, img_w, img_h, &mut bits);
+                        } else {
+                            polygon_to_bitmap(px, py, xs, ys, rect, img_w, img_h, &mut bits);
+                        }
+                    }
+                    let any = bits.iter().any(|&b| b);
+                    let all = any && bits.iter().all(|&b| b);
+                    return if !any {
+                        SpatialMask::None
+                    } else if all {
+                        SpatialMask::All
+                    } else {
+                        SpatialMask::Bitmap(bits)
+                    };
+                }
+            }
+        }
+        _ => {}
+    }
+    match eval_row_condition(cond, rows, row_index) {
+        Some(matched) => SpatialMask::from_bool(matched),
+        None => {
+            for col in cond.columns() {
+                let warning = EvalWarning::NotDrawn {
+                    path: path.to_string(),
+                    reason: format!(
+                        "the selection `{sel_name}` checks the column `{col}`, which the raster's \
+                         axes, table, and partition do not have, so its condition holds for no pixel"
+                    ),
+                };
+                if !warnings.contains(&warning) {
+                    warnings.push(warning);
+                }
+            }
+            SpatialMask::None
+        }
+    }
+}
+
+fn scale_image_alpha(base: &RgbaImage, factor: f32) -> Arc<RgbaImage> {
+    let mut data = base.data.clone();
+    for px in data.chunks_exact_mut(4) {
+        if px[3] > 0 {
+            px[3] = ((px[3] as f32) * factor).round() as u8;
+        }
+    }
+    Arc::new(RgbaImage {
+        width: base.width,
+        height: base.height,
+        data,
+    })
+}
+
+fn composite_categorical_with_row_opacities(
+    group: &CachedCatGroup,
+    row_ops: &[f32],
+    fallback: f32,
+    arm_masks_per_row: &[Vec<(SpatialMask, f32)>],
+    img_w: usize,
+    img_h: usize,
+) -> Option<Arc<RgbaImage>> {
+    let cells = group.width * group.height;
+    let mut data = vec![0_u8; cells * 4];
+    let mixer = OklabMixer::new(&group.palette);
+    let mut weights = vec![0.0_f32; group.row_indices.len()];
+    let mut any_visible = false;
+    let use_spatial = !arm_masks_per_row.is_empty();
+
+    for (k, &idx) in group.active_indices.iter().enumerate() {
+        let base_alpha = group.alphas[k];
+        if !base_alpha.is_finite() || base_alpha <= 0.0 {
+            continue;
+        }
+        let (r, c) = if group.transpose {
+            (idx % group.width, idx / group.width)
+        } else {
+            (idx / group.width, idx % group.width)
+        };
+        let mut max_op = 0.0_f32;
+        let mut any_row_active = false;
+        // Re-weight each category plane by its own row opacity (selected categories stand out
+        // over dimmed unselected categories without needing SQL).
+        for (p, plane) in group.planes.iter().enumerate() {
+            let op_p = if use_spatial {
+                let mut v = fallback;
+                for (mask, val) in &arm_masks_per_row[p] {
+                    if mask.contains(c, r, img_w) {
+                        v = *val;
+                        break;
+                    }
+                }
+                v
+            } else {
+                row_ops[p]
+            };
+            let w = plane[idx] * op_p;
+            weights[p] = w;
+            if w > 0.0 {
+                max_op = max_op.max(op_p);
+                any_row_active = true;
+            }
+        }
+        if !any_row_active {
+            continue;
+        }
+        let op = max_op;
+        let Some(rgb) = mixer.mix(&weights) else {
+            continue;
+        };
+        let alpha = base_alpha * op.clamp(0.0, 1.0);
+        if alpha <= 0.0 {
+            continue;
+        }
+        any_visible = true;
+        write_pixel(
+            &mut data,
+            idx,
+            group.width,
+            group.height,
+            group.transpose,
+            [
+                float_u8(rgb[0]),
+                float_u8(rgb[1]),
+                float_u8(rgb[2]),
+                float_u8(alpha),
+            ],
+        );
+    }
+    any_visible.then(|| {
+        Arc::new(RgbaImage {
+            width: img_w as u32,
+            height: img_h as u32,
+            data,
+        })
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_raster_opacity(
+    entry: &mut CachedRaster,
+    opacity_enc: Option<&proto::Encoding>,
+    fallback: f32,
+    arm_values: &[ScalarOrArray<f32>],
+    rep_row: usize,
+    rect: ScreenRect,
+    x_field: Option<&str>,
+    y_field: Option<&str>,
+    x_scale: Option<&ConfiguredScale>,
+    y_scale: Option<&ConfiguredScale>,
+    rows: &LayerRows,
+    states: &BTreeMap<String, SelectionState>,
+    owners: &[String],
+    faceted: bool,
+    path: &str,
+    warnings: &mut Vec<EvalWarning>,
+) -> Result<Option<Arc<RgbaImage>>> {
+    let img_w = entry.image.width as usize;
+    let img_h = entry.image.height as usize;
+    let Some(enc) = opacity_enc.filter(|e| !e.conditional.is_empty()) else {
+        return Ok(if fallback <= 0.0 {
+            None
+        } else if (fallback - 1.0).abs() < 1e-6 {
+            Some(Arc::clone(&entry.image))
+        } else {
+            Some(scale_image_alpha(&entry.image, fallback))
+        });
+    };
+
+    let preds: Vec<Predicate> = enc
+        .conditional
+        .iter()
+        .map(|cond| {
+            let msg = cond
+                .predicate
+                .as_ref()
+                .expect("a valid conditional value has a predicate");
+            build_predicate(msg, owners, faceted)
+        })
+        .collect();
+
+    // Only enter per-category evaluation when a predicate or arm value can vary by row. Purely
+    // spatial box/lasso selections evaluate identically for every category and skip this loop.
+    let all_scalar_arms = arm_values
+        .iter()
+        .all(|v| matches!(v.value(), ScalarOrArrayValue::Scalar(_)));
+    let purely_spatial = all_scalar_arms
+        && preds
+            .iter()
+            .all(|p| predicate_is_purely_spatial(p, states, x_field, y_field));
+    if !purely_spatial {
+        if let Some(group) = entry.cat_group.as_ref().filter(|g| g.row_indices.len() > 1) {
+            let mut row_ops: Vec<f32> = Vec::with_capacity(group.row_indices.len());
+            let mut arm_masks_per_row: Vec<Vec<(SpatialMask, f32)>> =
+                Vec::with_capacity(group.row_indices.len());
+            let mut row_varies = false;
+            let mut has_spatial = false;
+            for &r_idx in &group.row_indices {
+                let mut op = fallback;
+                let mut masks = Vec::with_capacity(preds.len());
+                for (i, pred) in preds.iter().enumerate() {
+                    let m = eval_predicate_for_row(
+                        pred, r_idx, rect, img_w, img_h, x_field, y_field, x_scale, y_scale, rows,
+                        states, owners, path, warnings,
+                    );
+                    let val = at(&arm_values[i], r_idx).clamp(0.0, 1.0);
+                    if matches!(m, SpatialMask::Rect { .. } | SpatialMask::Bitmap(_)) {
+                        has_spatial = true;
+                    }
+                    if matches!(m, SpatialMask::All) {
+                        op = val;
+                        masks.push((m, val));
+                        break;
+                    }
+                    masks.push((m, val));
+                }
+                if r_idx != group.row_indices[0]
+                    && ((op - row_ops[0]).abs() > 1e-6 || masks != arm_masks_per_row[0])
+                {
+                    row_varies = true;
+                }
+                row_ops.push(op);
+                arm_masks_per_row.push(masks);
+            }
+            if row_varies {
+                if !has_spatial {
+                    let row_bits: Vec<u32> = row_ops.iter().map(|v| v.to_bits()).collect();
+                    if let Some((_, cached_img)) = entry
+                        .cat_reweight_cache
+                        .as_ref()
+                        .filter(|(k, _)| *k == row_bits)
+                    {
+                        return Ok(Some(Arc::clone(cached_img)));
+                    }
+                    let composited = composite_categorical_with_row_opacities(
+                        group,
+                        &row_ops,
+                        fallback,
+                        &[],
+                        img_w,
+                        img_h,
+                    );
+                    if let Some(img) = &composited {
+                        entry.cat_reweight_cache = Some((row_bits, Arc::clone(img)));
+                    }
+                    return Ok(composited);
+                }
+                return Ok(composite_categorical_with_row_opacities(
+                    group,
+                    &row_ops,
+                    fallback,
+                    arm_masks_per_row.as_slice(),
+                    img_w,
+                    img_h,
+                ));
+            }
+        }
+    }
+
+    // Standard per-pixel mask application over the cached base `RgbaImage`.
+    let mut arms: Vec<(SpatialMask, f32)> = Vec::with_capacity(preds.len());
+    for (i, pred) in preds.iter().enumerate() {
+        let m = eval_predicate_for_row(
+            pred, rep_row, rect, img_w, img_h, x_field, y_field, x_scale, y_scale, rows, states,
+            owners, path, warnings,
+        );
+        let val = at(&arm_values[i], rep_row).clamp(0.0, 1.0);
+        if matches!(m, SpatialMask::None) {
+            continue;
+        }
+        let done = matches!(m, SpatialMask::All);
+        arms.push((m, val));
+        if done {
+            break;
+        }
+    }
+
+    if arms.is_empty() {
+        return Ok(if fallback <= 0.0 {
+            None
+        } else if (fallback - 1.0).abs() < 1e-6 {
+            Some(Arc::clone(&entry.image))
+        } else {
+            Some(scale_image_alpha(&entry.image, fallback))
+        });
+    }
+    if arms.len() == 1 && matches!(arms[0].0, SpatialMask::All) {
+        let val = arms[0].1;
+        return Ok(if val <= 0.0 {
+            None
+        } else if (val - 1.0).abs() < 1e-6 {
+            Some(Arc::clone(&entry.image))
+        } else {
+            Some(scale_image_alpha(&entry.image, val))
+        });
+    }
+
+    let mut data = entry.image.data.clone();
+    let mut any_visible = false;
+    // Fast path for a single axis-aligned box arm (`interval()`).
+    if arms.len() == 1 {
+        if let SpatialMask::Rect { c0, c1, r0, r1 } = arms[0].0 {
+            let inside = arms[0].1;
+            let outside = fallback;
+            for r in 0..img_h {
+                let in_r = r >= r0 && r < r1;
+                let row_off = r * img_w * 4;
+                for c in 0..img_w {
+                    let a_off = row_off + c * 4 + 3;
+                    let a = data[a_off];
+                    if a == 0 {
+                        continue;
+                    }
+                    let op = if in_r && c >= c0 && c < c1 {
+                        inside
+                    } else {
+                        outside
+                    };
+                    let na = ((a as f32) * op).round() as u8;
+                    data[a_off] = na;
+                    any_visible |= na > 0;
+                }
+            }
+            return Ok(any_visible.then(|| {
+                Arc::new(RgbaImage {
+                    width: entry.image.width,
+                    height: entry.image.height,
+                    data,
+                })
+            }));
+        }
+    }
+
+    for r in 0..img_h {
+        let row_off = r * img_w * 4;
+        for c in 0..img_w {
+            let a_off = row_off + c * 4 + 3;
+            let a = data[a_off];
+            if a == 0 {
+                continue;
+            }
+            let mut op = fallback;
+            for (mask, val) in &arms {
+                if mask.contains(c, r, img_w) {
+                    op = *val;
+                    break;
+                }
+            }
+            let na = ((a as f32) * op).round() as u8;
+            data[a_off] = na;
+            any_visible |= na > 0;
+        }
+    }
+    Ok(any_visible.then(|| {
+        Arc::new(RgbaImage {
+            width: entry.image.width,
+            height: entry.image.height,
+            data,
+        })
+    }))
 }
 
 /// Shades a `RasterMark`'s cell arrays into inline RGBA pixel buffers.
@@ -329,7 +1539,7 @@ fn shade_rasters(rows: &LayerRows, spec: &proto::RasterMark) -> Result<Vec<Cache
     };
     let color_ch = raster::color_channel(rows.mark);
     let color_grid = color_ch.and_then(get_grid_col);
-    let opacity_grid = get_grid_col(Channel::Opacity);
+    let weight_grid = get_grid_col(Channel::Weight);
 
     match (color_ch, color_grid) {
         (Some(ch), Some(color_col)) => shade_continuous(
@@ -340,11 +1550,11 @@ fn shade_rasters(rows: &LayerRows, spec: &proto::RasterMark) -> Result<Vec<Cache
             &heights,
             ch,
             &color_col,
-            opacity_grid.as_ref(),
+            weight_grid.as_ref(),
         ),
-        _ => match opacity_grid {
-            Some(opacity_col) => {
-                shade_categorical(rows, transpose, &widths, &heights, color_ch, &opacity_col)
+        _ => match weight_grid {
+            Some(weight_col) => {
+                shade_categorical(rows, transpose, &widths, &heights, color_ch, &weight_col)
             }
             None => Ok(Vec::new()),
         },
@@ -353,17 +1563,17 @@ fn shade_rasters(rows: &LayerRows, spec: &proto::RasterMark) -> Result<Vec<Cache
 
 /// Categorical / single-color density mode: groups rows sharing the same data-domain box and
 /// dimensions, blends category colors in Oklab weighted by positive cell values, and maps total
-/// density through the `opacity` scale.
+/// density through the `weight` scale.
 fn shade_categorical(
     rows: &LayerRows,
     transpose: bool,
     widths: &[Option<i64>],
     heights: &[Option<i64>],
     color_ch: Option<Channel>,
-    opacity_col: &ArrayRef,
+    weight_col: &ArrayRef,
 ) -> Result<Vec<CachedRaster>> {
     let len = rows.len();
-    let opacity_scale = rows.scale_for(Channel::Opacity);
+    let weight_scale = rows.scale_for(Channel::Weight);
     let key_colors: ScalarOrArray<ColorOrGradient> = match color_ch {
         Some(ch) => {
             let convert = |values: &ArrayRef, scale: Option<&ConfiguredScale>| -> Result<_> {
@@ -412,14 +1622,14 @@ fn shade_categorical(
             continue;
         }
         let (w_us, h_us) = (w as usize, h as usize);
-        let Some(slice) = raster::list_row(opacity_col, row) else {
+        let Some(slice) = raster::list_row(weight_col, row) else {
             continue;
         };
         if slice.len() != w_us * h_us {
             return Err(ChartError::Invalid {
                 path: rows.name.clone(),
                 reason: format!(
-                    "raster opacity array has {} elements, expected {w_us} x {h_us} = {}",
+                    "raster weight array has {} elements, expected {w_us} x {h_us} = {}",
                     slice.len(),
                     w_us * h_us
                 ),
@@ -451,7 +1661,7 @@ fn shade_categorical(
 
         for &row in row_indices {
             palette.push(at(&key_colors, row).color_or_transparent());
-            let slice = raster::list_row(opacity_col, row).expect("checked above");
+            let slice = raster::list_row(weight_col, row).expect("checked above");
             let mut plane = vec![0.0_f32; cells];
             for_each_numeric_cell(&slice, |idx, val| {
                 if val.is_finite() && val > 0.0 {
@@ -472,9 +1682,10 @@ fn shade_categorical(
         }
 
         let mut data = vec![0_u8; cells * 4];
+        let mut alphas_vec = Vec::with_capacity(active_indices.len());
         if !active_indices.is_empty() {
             let totals_arr: ArrayRef = Arc::new(Float64Array::from(active_totals));
-            let alphas: ScalarOrArray<f32> = match opacity_scale {
+            let alphas: ScalarOrArray<f32> = match weight_scale {
                 Some(scale) => scale.scale_to_numeric(&totals_arr)?,
                 None => Coercer::default().to_numeric(&totals_arr, None)?,
             };
@@ -484,10 +1695,11 @@ fn shade_categorical(
                 for (p, plane) in planes.iter().enumerate() {
                     weights[p] = plane[idx];
                 }
+                let alpha = at(&alphas, k);
+                alphas_vec.push(alpha);
                 let Some(rgb) = mixer.mix(&weights) else {
                     continue;
                 };
-                let alpha = at(&alphas, k);
                 if !alpha.is_finite() || alpha <= 0.0 {
                     continue;
                 }
@@ -512,6 +1724,16 @@ fn shade_categorical(
         } else {
             (width as u32, height as u32)
         };
+        let cat_group = (row_indices.len() > 1).then(|| CachedCatGroup {
+            row_indices: row_indices.clone(),
+            palette,
+            planes,
+            active_indices,
+            alphas: alphas_vec,
+            width,
+            height,
+            transpose,
+        });
         cached.push(CachedRaster {
             row: row_indices[0] as u32,
             image: Arc::new(RgbaImage {
@@ -519,6 +1741,8 @@ fn shade_categorical(
                 height: img_h,
                 data,
             }),
+            cat_group,
+            cat_reweight_cache: None,
         });
     }
     Ok(cached)
@@ -572,7 +1796,7 @@ fn build_color_lut(scale: &ConfiguredScale) -> Option<(ScaleConfig, Vec<([u8; 3]
     Some((numeric_config, entries))
 }
 
-/// Continuous / per-pixel `fill`/`color` mode, with optional scalar or per-pixel `opacity`.
+/// Continuous / per-pixel `fill`/`color` mode, with optional per-pixel `weight`.
 #[allow(clippy::too_many_arguments)]
 fn shade_continuous(
     rows: &LayerRows,
@@ -582,29 +1806,18 @@ fn shade_continuous(
     heights: &[Option<i64>],
     color_ch: Channel,
     color_col: &ArrayRef,
-    opacity_grid: Option<&ArrayRef>,
+    weight_grid: Option<&ArrayRef>,
 ) -> Result<Vec<CachedRaster>> {
     let len = rows.len();
     let zero_transparent = spec.zero_transparent == Some(true);
     let color_scale = rows.scale_for(color_ch);
     let is_log_color = color_scale.is_some_and(|s| s.scale_impl.scale_type() == "log");
-    let opacity_scale = rows.scale_for(Channel::Opacity);
-    let is_log_opacity = opacity_scale.is_some_and(|s| s.scale_impl.scale_type() == "log");
-    let scalar_opacity: Option<ScalarOrArray<f32>> = if opacity_grid.is_none() {
-        let convert = |values: &ArrayRef, scale: Option<&ConfiguredScale>| -> Result<_> {
-            match scale {
-                Some(scale) => Ok(scale.scale_to_numeric(values)?),
-                None => Ok(Coercer::default().to_numeric(values, None)?),
-            }
-        };
-        rows.resolve(Channel::Opacity, &convert)?
-    } else {
-        None
-    };
+    let weight_scale = rows.scale_for(Channel::Weight);
+    let is_log_weight = weight_scale.is_some_and(|s| s.scale_impl.scale_type() == "log");
 
     let color_lut = color_scale.and_then(build_color_lut);
 
-    // If both `fill`/`color` and `opacity` reference `Raster2D` columns, verify matching
+    // If both `fill`/`color` and `weight` reference `Raster2D` columns, verify matching
     // `(width, height)` dimensions per row (e.g., reject `2x4` combined with `4x2`).
     let channel_dims = |ch: Channel| {
         rows.encoding(ch)
@@ -613,7 +1826,7 @@ fn shade_continuous(
             .and_then(|col| raster::dimensions(&col))
     };
     if let (Some((cw, ch)), Some((ow, oh))) =
-        (channel_dims(color_ch), channel_dims(Channel::Opacity))
+        (channel_dims(color_ch), channel_dims(Channel::Weight))
     {
         for row in 0..len {
             if let (Some(w1), Some(h1), Some(w2), Some(h2)) = (cw[row], ch[row], ow[row], oh[row]) {
@@ -621,7 +1834,7 @@ fn shade_continuous(
                     return Err(ChartError::Invalid {
                         path: rows.name.clone(),
                         reason: format!(
-                            "raster color ({w1}x{h1}) and opacity ({w2}x{h2}) dimensions do not \
+                            "raster color ({w1}x{h1}) and weight ({w2}x{h2}) dimensions do not \
                              match"
                         ),
                     }
@@ -657,15 +1870,15 @@ fn shade_continuous(
             }
             .into());
         }
-        let op_arr = if let Some(op_col) = opacity_grid {
-            let Some(arr) = raster::list_row(op_col, row) else {
+        let weight_arr = if let Some(w_col) = weight_grid {
+            let Some(arr) = raster::list_row(w_col, row) else {
                 continue;
             };
             if arr.len() != cells {
                 return Err(ChartError::Invalid {
                     path: rows.name.clone(),
                     reason: format!(
-                        "raster opacity array has {} elements, expected {w_us} x {h_us} = {cells}",
+                        "raster weight array has {} elements, expected {w_us} x {h_us} = {cells}",
                         arr.len()
                     ),
                 }
@@ -680,23 +1893,23 @@ fn shade_continuous(
         if cell_arr.data_type().is_numeric() {
             let mut active_indices = Vec::new();
             let mut active_values = Vec::new();
-            let mut active_opacities = Vec::new();
+            let mut active_weights = Vec::new();
 
-            if let Some(op_arr) = &op_arr {
-                let mut op_vals = vec![f64::NAN; cells];
-                for_each_numeric_cell(op_arr, |idx, val| {
-                    op_vals[idx] = val;
+            if let Some(w_arr) = &weight_arr {
+                let mut w_vals = vec![f64::NAN; cells];
+                for_each_numeric_cell(w_arr, |idx, val| {
+                    w_vals[idx] = val;
                 })?;
                 for_each_numeric_cell(&cell_arr, |idx, val| {
                     if val.is_finite()
                         && !(zero_transparent && val == 0.0)
                         && !(is_log_color && val <= 0.0)
                     {
-                        let ov = op_vals[idx];
-                        if ov.is_finite() && !(is_log_opacity && ov <= 0.0) {
+                        let ov = w_vals[idx];
+                        if ov.is_finite() && !(is_log_weight && ov <= 0.0) {
                             active_indices.push(idx);
                             active_values.push(val);
-                            active_opacities.push(ov);
+                            active_weights.push(ov);
                         }
                     }
                 })?;
@@ -713,11 +1926,11 @@ fn shade_continuous(
             }
 
             if !active_indices.is_empty() {
-                let row_opacity: Option<ScalarOrArray<f32>> = if op_arr.is_some() {
-                    let op_input: ArrayRef = Arc::new(Float64Array::from(active_opacities));
-                    Some(match opacity_scale {
-                        Some(scale) => scale.scale_to_numeric(&op_input)?,
-                        None => Coercer::default().to_numeric(&op_input, None)?,
+                let row_weight: Option<ScalarOrArray<f32>> = if weight_arr.is_some() {
+                    let w_input: ArrayRef = Arc::new(Float64Array::from(active_weights));
+                    Some(match weight_scale {
+                        Some(scale) => scale.scale_to_numeric(&w_input)?,
+                        None => Coercer::default().to_numeric(&w_input, None)?,
                     })
                 } else {
                     None
@@ -738,9 +1951,7 @@ fn shade_continuous(
                             (t.clamp(0.0, 1.0) * LUT_LAST as f32).round() as usize
                         };
                         let ([r, g, b], a) = lut[lut_idx];
-                        let Some(a) =
-                            apply_opacity(a, row_opacity.as_ref(), scalar_opacity.as_ref(), k, row)
-                        else {
+                        let Some(a) = apply_weight_alpha(a, row_weight.as_ref(), k) else {
                             continue;
                         };
                         write_pixel(
@@ -759,13 +1970,7 @@ fn shade_continuous(
                     };
                     for (k, &idx) in active_indices.iter().enumerate() {
                         let rgba = at(&colors, k).color_or_transparent();
-                        let Some(a) = apply_opacity(
-                            rgba[3],
-                            row_opacity.as_ref(),
-                            scalar_opacity.as_ref(),
-                            k,
-                            row,
-                        ) else {
+                        let Some(a) = apply_weight_alpha(rgba[3], row_weight.as_ref(), k) else {
                             continue;
                         };
                         write_pixel(
@@ -790,42 +1995,38 @@ fn shade_continuous(
                 Some(scale) => scale.scale_to_color(&cell_arr)?,
                 None => Coercer::default().to_color(&cell_arr, None)?,
             };
-            let row_opacity: Option<(Vec<bool>, ScalarOrArray<f32>)> = if let Some(op_arr) = &op_arr
-            {
-                let mut op_valid = vec![false; cells];
-                let mut op_masked = vec![None; cells];
-                for_each_numeric_cell(op_arr, |idx, val| {
-                    if val.is_finite() && !(is_log_opacity && val <= 0.0) {
-                        op_valid[idx] = true;
-                        op_masked[idx] = Some(val);
-                    }
-                })?;
-                let op_input: ArrayRef = Arc::new(Float64Array::from(op_masked));
-                let scaled = match opacity_scale {
-                    Some(scale) => scale.scale_to_numeric(&op_input)?,
-                    None => Coercer::default().to_numeric(&op_input, None)?,
+            let row_weight: Option<(Vec<bool>, ScalarOrArray<f32>)> =
+                if let Some(w_arr) = &weight_arr {
+                    let mut w_valid = vec![false; cells];
+                    let mut w_masked = vec![None; cells];
+                    for_each_numeric_cell(w_arr, |idx, val| {
+                        if val.is_finite() && !(is_log_weight && val <= 0.0) {
+                            w_valid[idx] = true;
+                            w_masked[idx] = Some(val);
+                        }
+                    })?;
+                    let w_input: ArrayRef = Arc::new(Float64Array::from(w_masked));
+                    let scaled = match weight_scale {
+                        Some(scale) => scale.scale_to_numeric(&w_input)?,
+                        None => Coercer::default().to_numeric(&w_input, None)?,
+                    };
+                    Some((w_valid, scaled))
+                } else {
+                    None
                 };
-                Some((op_valid, scaled))
-            } else {
-                None
-            };
             for idx in 0..cells {
                 if !valid_mask[idx] {
                     continue;
                 }
-                if let Some((op_valid, _)) = &row_opacity {
-                    if !op_valid[idx] {
+                if let Some((w_valid, _)) = &row_weight {
+                    if !w_valid[idx] {
                         continue;
                     }
                 }
                 let rgba = at(&colors, idx).color_or_transparent();
-                let Some(a) = apply_opacity(
-                    rgba[3],
-                    row_opacity.as_ref().map(|(_, vals)| vals),
-                    scalar_opacity.as_ref(),
-                    idx,
-                    row,
-                ) else {
+                let Some(a) =
+                    apply_weight_alpha(rgba[3], row_weight.as_ref().map(|(_, vals)| vals), idx)
+                else {
                     continue;
                 };
                 write_pixel(
@@ -856,6 +2057,8 @@ fn shade_continuous(
                 height: img_h,
                 data,
             }),
+            cat_group: None,
+            cat_reweight_cache: None,
         });
     }
     Ok(cached)

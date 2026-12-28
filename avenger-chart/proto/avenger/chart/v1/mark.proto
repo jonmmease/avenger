@@ -274,14 +274,17 @@ message ImageMark {
 // A 2D pixel raster shaded through regular color and opacity scales.
 //
 // In continuous mode, `fill` (or `color`) holds a cell array (or `Raster2D` struct) and maps cell
-// values through its color scale with a colorbar legend by default; optional `opacity` scales cell
+// values through its color scale with a colorbar legend by default; optional `weight` scales cell
 // alpha for value-by-alpha plots.
 //
 // In categorical mode, `fill` (or `color`) holds a scalar category (or constant color) and
-// `opacity` holds each category's numeric weight array (or `Raster2D` struct); pixel RGB blends
+// `weight` holds each category's numeric weight array (or `Raster2D` struct); pixel RGB blends
 // category colors in Oklab weighted by positive values, pixel alpha maps total pixel density
-// through the `opacity` scale (defaulting to `[0.157, 1]` with no legend unless requested), and
+// through the `weight` scale (defaulting to `[0.157, 1]` with no legend unless requested), and
 // the categorical color scale draws a point-style symbol legend.
+//
+// `opacity` is always a multiplicative scalar (or selection-conditional) display opacity applied
+// after intrinsic pixel alpha, so empty cells remain transparent.
 message RasterMark {
   // How the raster image is filtered when scaled: `pixelated` keeps cells sharp and `smooth`
   // filters them. Defaults to `pixelated` for raster marks.
@@ -302,6 +305,7 @@ message RasterMark {
   Encoding color = 117;
   Encoding fill = 118;
   Encoding opacity = 120;
+  Encoding weight = 136;
   // The width of each raster in pixels, when not read from a `Raster2D` column.
   Encoding width = 131;
   // The height of each raster in pixels, when not read from a `Raster2D` column.

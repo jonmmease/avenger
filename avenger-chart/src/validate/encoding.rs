@@ -1462,7 +1462,7 @@ fn validate_raster(mark: &dyn MarkMessage, table: &RecordBatch, path: &str) -> R
             }
         }
     }
-    let has_grid_data = [Channel::Fill, Channel::Color, Channel::Opacity]
+    let has_grid_data = [Channel::Fill, Channel::Color, Channel::Weight]
         .into_iter()
         .any(|ch| {
             mark.encoding(ch)
@@ -1472,7 +1472,17 @@ fn validate_raster(mark: &dyn MarkMessage, table: &RecordBatch, path: &str) -> R
         return Err(fail(
             path,
             "a raster mark requires a grid column (a list or Raster2D) on `fill`, `color`, or \
-             `opacity`",
+             `weight`",
+        ));
+    }
+    if mark
+        .encoding(Channel::Opacity)
+        .is_some_and(|enc| raster::encoding_is_grid(enc, table))
+    {
+        return Err(fail(
+            &format!("{path}.opacity"),
+            "a raster mark's `opacity` is multiplicative scalar or conditional opacity; pass a \
+             grid column on `weight` instead",
         ));
     }
     Ok(())
@@ -1637,6 +1647,7 @@ fn raw_values(channel: Channel, data_type: &DataType, path: &str) -> Result<()> 
         | Channel::FontStyle => is_string(data_type),
         Channel::FontWeight => data_type.is_numeric() || is_string(data_type),
         Channel::Opacity
+        | Channel::Weight
         | Channel::FillOpacity
         | Channel::StrokeOpacity
         | Channel::StrokeWidth

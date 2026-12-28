@@ -72,9 +72,9 @@ pub(crate) fn guide_kind(group: &ScaleGroup, kind: FitKind, all_raster: bool) ->
             if channel == Channel::Angle && legend.is_none() {
                 return None;
             }
-            // A raster's opacity scale encodes density/alpha without cluttering the categorical
-            // color legend unless the user asks for an opacity legend explicitly.
-            if channel == Channel::Opacity && legend.is_none() && all_raster {
+            // A raster's weight scale encodes density/alpha without cluttering the categorical
+            // color legend unless the user asks for a weight legend explicitly.
+            if channel == Channel::Weight && legend.is_none() && all_raster {
                 return None;
             }
             let form = legend.map_or(LegendForm::Unspecified, |legend| {

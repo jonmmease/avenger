@@ -222,7 +222,7 @@ async fn sql_mark_raster_all_idioms() {
     // 4. Value-by-alpha across two aligned Raster2D columns
     let eval = eval_sql(
         batch.clone(),
-        "FROM t |> LIMIT 1 |> AGGREGATE mark_raster(fill => mean_temp, opacity => n) AS chart",
+        "FROM t |> LIMIT 1 |> AGGREGATE mark_raster(fill => mean_temp, weight => n) AS chart",
     )
     .await;
     assert_eq!(find_images(&eval.scene).len(), 1);

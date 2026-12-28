@@ -46,6 +46,8 @@ message Resolve {
   Sharing angle = 27;
   // The sharing of the scale of `pattern`.
   Sharing pattern = 28;
+  // The sharing of the scale of `weight`.
+  Sharing weight = 36;
   // The sharing of the projections of the geo plots below a concat or a wrap, among its children.
   // Unset on a plot, whose layers share one projection.
   Sharing projection = 40;

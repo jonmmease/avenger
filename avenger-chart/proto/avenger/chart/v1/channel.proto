@@ -176,6 +176,10 @@ enum Channel {
   CHANNEL_ORDER = 34;
   // A 2D pixel raster struct (such as `Raster2D` from `rasterize()`), supplying default grid
   // dimensions (`width`, `height`), axis domains and scale hints (`x_domain`, `x_scale`,
-  // `y_domain`, `y_scale`), and cell `values` when omitted from `fill`/`color` or `opacity`.
+  // `y_domain`, `y_scale`), and cell `values` when omitted from `fill`/`color` or `weight`.
   CHANNEL_RASTER = 35;
+  // Per-pixel density or weight array (or `Raster2D` struct) for a raster mark, mapped through
+  // its scale to intrinsic pixel alpha (in categorical and value-by-alpha modes) and used to
+  // weight Oklab blending in categorical mode.
+  CHANNEL_WEIGHT = 36 [(avenger.chart.v1.channel_scale) = CHANNEL_SCALE_OWN];
 }

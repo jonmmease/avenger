@@ -128,7 +128,7 @@ BEGIN
         |> AGGREGATE
             rasterize(AGG(agg), x => x, width => 2, x_domain => [0.0, 1.0], y => y, height => 2, y_domain => [0.0, 1.0]) AS r,
             rasterize(AGG(opacity), x => x, width => 2, x_domain => [0.0, 1.0], y => y, height => 2, y_domain => [0.0, 1.0]) AS op
-        |> AGGREGATE mark_raster(r, fill => r, opacity => op, zero_transparent => zt) AS chart
+        |> AGGREGATE mark_raster(r, fill => r, weight => op, zero_transparent => zt) AS chart
     ) ELSE (
         |> AGGREGATE
             rasterize(AGG(agg), x => x, width => 2, x_domain => [0.0, 1.0], y => y, height => 2, y_domain => [0.0, 1.0]) AS r

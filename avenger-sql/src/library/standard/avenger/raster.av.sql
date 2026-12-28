@@ -114,10 +114,12 @@ CREATE PUBLIC MARK mark_datashade<
     OPTIONS (excludes = ['color'], description = 'Per-pixel aggregate for continuous shading (defaults to `COUNT(*)` when `color` is omitted). Supports `fill(agg, scale => ..., legend => ...)` channel options.'),
   color ANY TYPE DEFAULT NULL
     OPTIONS (excludes = ['fill'], description = 'Categorical column; rows are grouped by `color` and blended per pixel in Oklab. Supports `color(col, scale => ..., legend => ...)` channel options.'),
-  opacity MEASURE<ANY TYPE> DEFAULT NULL
-    OPTIONS (description = 'Per-pixel density aggregate for value-by-alpha shading or weighted categorical shading (defaults to `COUNT(*)` when `color` is set). Supports `opacity(agg, scale => ...)` channel options.'),
+  weight MEASURE<ANY TYPE> DEFAULT NULL
+    OPTIONS (description = 'Per-pixel density aggregate for value-by-alpha shading or weighted categorical shading (defaults to `COUNT(*)` when `color` is set). Supports `weight(agg, scale => ...)` channel options.'),
+  opacity FLOAT64 DEFAULT NULL NOT AGGREGATE
+    OPTIONS (description = 'Multiplicative display opacity in `[0, 1]`, or a selection `CASE` / `IF` restyle (for example `CASE WHEN brush THEN value(1.0) ELSE value(0.2) END`) evaluated in memory without SQL re-queries. Defaults to `1.0` in raster mode and `0.75` in scatter mode.'),
   zero_transparent BOOL DEFAULT NULL NOT AGGREGATE
-    OPTIONS (description = 'Whether zero-valued cells render transparent. Defaults to `TRUE` when `opacity` is omitted, `FALSE` when `opacity` is set.'),
+    OPTIONS (description = 'Whether zero-valued cells render transparent. Defaults to `TRUE` when `weight` is omitted, `FALSE` when `weight` is set.'),
   image_rendering STRING DEFAULT 'pixelated' NOT AGGREGATE
     OPTIONS (description = "Canvas resampling mode: `'pixelated'`, `'smooth'`, or `'auto'`.", values = ['auto', 'smooth', 'pixelated']),
   resolution FLOAT64 DEFAULT 1.0 NOT AGGREGATE
@@ -284,12 +286,12 @@ BEGIN
   SET y_dom = snapped_y.dom;
   SET grid_w = snapped_x.bins;
   SET grid_h = snapped_y.bins;
-  SET zt = COALESCE(zero_transparent, opacity IS NULL);
+  SET zt = COALESCE(zero_transparent, weight IS NULL);
   SET scatter_limit = IF(
     COALESCE(scatter_threshold, 10000) > 0
       AND full_x IS NOT NULL
       AND full_y IS NOT NULL
-      AND opacity IS NULL,
+      AND weight IS NULL,
     IF(
       COALESCE(avenger.previous.in_scatter, FALSE),
       CAST(ROUND(COALESCE(scatter_threshold, 10000) * 1.2) AS INT64),
@@ -338,7 +340,7 @@ BEGIN
                           detail => detail,
                           tools => layer_tools(tools),
                           size => value(20),
-                          opacity => value(0.75)
+                          opacity => value(COALESCE(opacity, 0.75))
                         ) AS pts
                    ) CROSS JOIN (
                      FROM GROUP ROWS
@@ -363,10 +365,10 @@ BEGIN
             ELSE (
               |> SELECT (
                    FROM GROUP ROWS
-                   |> IF opacity IS NOT NULL THEN (
+                   |> IF weight IS NOT NULL THEN (
                         |> AGGREGATE
                              rasterize(
-                               AGG(opacity),
+                               AGG(weight),
                                x => x, width => grid_w, x_domain => _parse_domain(x_dom, CAST(NULL AS X)),
                                y => y, height => grid_h, y_domain => _parse_domain(y_dom, CAST(NULL AS Y))
                              ) AS r,
@@ -400,14 +402,15 @@ BEGIN
                           x => x(x, scale => scale(zero => FALSE)),
                           y => y(y, scale => scale(zero => FALSE)),
                           color => color,
-                          opacity => opacity(r, scale => scale(type => 'symlog')),
+                          weight => weight(r, scale => scale(type => 'symlog')),
+                          opacity => opacity,
                           image_rendering => image_rendering
                         )
                       )
                  ) AS chart
             )
           END
-     ) ELSEIF opacity IS NOT NULL THEN (
+     ) ELSEIF weight IS NOT NULL THEN (
        |> SELECT (
             FROM GROUP ROWS
             |> AGGREGATE
@@ -417,10 +420,10 @@ BEGIN
                    y => y, height => grid_h, y_domain => _parse_domain(y_dom, CAST(NULL AS Y))
                  ) AS r,
                  rasterize(
-                   AGG(opacity),
+                   AGG(weight),
                    x => x, width => grid_w, x_domain => _parse_domain(x_dom, CAST(NULL AS X)),
                    y => y, height => grid_h, y_domain => _parse_domain(y_dom, CAST(NULL AS Y))
-                 ) AS op,
+                 ) AS w,
                  MIN(x) AS x0, MAX(x) AS x1, MIN(y) AS y0, MAX(y) AS y1
             |> WHERE x0 IS NOT NULL
             |> EXTEND r.x_domain AS x, r.y_domain AS y
@@ -441,7 +444,8 @@ BEGIN
                         x => x(x, scale => scale(zero => FALSE)),
                         y => y(y, scale => scale(zero => FALSE)),
                         fill => r,
-                        opacity => opacity(op, scale => scale(type => 'symlog')),
+                        weight => weight(w, scale => scale(type => 'symlog')),
+                        opacity => opacity,
                         zero_transparent => zt,
                         image_rendering => image_rendering
                       )
@@ -463,7 +467,8 @@ BEGIN
                         x => x(x, scale => scale(zero => FALSE)),
                         y => y(y, scale => scale(zero => FALSE)),
                         fill => fill(r, scale => scale(type => 'symlog')),
-                        opacity => opacity(op, scale => scale(type => 'symlog')),
+                        weight => weight(w, scale => scale(type => 'symlog')),
+                        opacity => opacity,
                         zero_transparent => zt,
                         image_rendering => image_rendering
                       )
@@ -498,6 +503,7 @@ BEGIN
                    x => x(x, scale => scale(zero => FALSE)),
                    y => y(y, scale => scale(zero => FALSE)),
                    fill => r,
+                   opacity => opacity,
                    zero_transparent => zt,
                    image_rendering => image_rendering
                  )
@@ -542,7 +548,7 @@ BEGIN
                           detail => detail,
                           tools => layer_tools(tools),
                           size => value(20),
-                          opacity => value(0.75)
+                          opacity => value(COALESCE(opacity, 0.75))
                         ) AS pts
                    )
                    |> SELECT layer(anchor, pts)
@@ -576,6 +582,7 @@ BEGIN
                           x => x(x, scale => scale(zero => FALSE)),
                           y => y(y, scale => scale(zero => FALSE)),
                           fill => fill(r, scale => scale(type => 'symlog')),
+                          opacity => opacity,
                           zero_transparent => zt,
                           image_rendering => image_rendering
                         )

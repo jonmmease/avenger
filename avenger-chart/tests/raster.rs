@@ -152,6 +152,7 @@ fn structural_recognition_and_default_fill_inference() {
     assert!(spec.x.is_some() && spec.x2.is_some());
     assert!(spec.y.is_some() && spec.y2.is_some());
     assert!(spec.fill.is_some());
+    assert!(spec.weight.is_none());
     assert!(spec.opacity.is_none());
 
     match spec
@@ -294,7 +295,8 @@ fn categorical_mode_defaults_opacity_for_fill_and_color() {
         let layer = CartesianLayer::raster(batch.clone(), mark);
         let chart = Chart::builder(Plot::cartesian([layer])).build().unwrap();
         let spec = raster_mark_of(&chart);
-        assert!(spec.opacity.is_some());
+        assert!(spec.weight.is_some());
+        assert!(spec.opacity.is_none());
         let color_enc = if use_color {
             spec.color.as_ref().unwrap()
         } else {
@@ -305,7 +307,7 @@ fn categorical_mode_defaults_opacity_for_fill_and_color() {
             scale::Type::Ordinal(_)
         ));
         assert!(matches!(
-            spec.opacity
+            spec.weight
                 .as_ref()
                 .unwrap()
                 .scale

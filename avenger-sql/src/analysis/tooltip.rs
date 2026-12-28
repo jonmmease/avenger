@@ -303,6 +303,7 @@ impl Pass<'_> {
                 std::mem::take(&mut self.table_columns),
                 std::mem::take(&mut self.param_records),
                 std::mem::take(&mut self.bound_tools),
+                std::mem::take(&mut self.restyle_params),
             )
         });
         let result = f(self);
@@ -312,12 +313,13 @@ impl Pass<'_> {
         if let Some(locals) = saved_locals {
             self.locals = locals;
         }
-        if let Some((p, b, cols, records, btools)) = saved_comp {
+        if let Some((p, b, cols, records, btools, restyles)) = saved_comp {
             self.params = p;
             self.param_bounds = b;
             self.table_columns = cols;
             self.param_records = records;
             self.bound_tools = btools;
+            self.restyle_params = restyles;
         }
         result
     }

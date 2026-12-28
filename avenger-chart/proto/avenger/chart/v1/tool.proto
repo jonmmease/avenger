@@ -269,4 +269,11 @@ message LassoSelect {
   // `keyed`, the lasso selects the rows whose values of the plot's two continuous positional
   // channels, such as `x` and `y`, lie inside its path, as a polygon of those columns.
   bool keyed = 2;
+  // The width, in logical pixels, of the cells that a lasso of rows selects whole. When unset, 1,
+  // so a lasso selects the rows in the pixels whose centers lie inside its path, and a host that
+  // runs queries of the selection can aggregate their rows by those cells once and answer each
+  // move of the lasso from the cells. With 0, the lasso selects exact polygons and no cells. It is
+  // finite and not negative, and only a lasso of rows (neither `keyed` nor with `channels`) takes
+  // it.
+  optional double cell = 3;
 }

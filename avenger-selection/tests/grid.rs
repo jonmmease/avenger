@@ -390,3 +390,52 @@ fn a_focus_gives_the_ranges_of_its_owner_their_cells() {
         [Some((4, 11)), None]
     );
 }
+
+#[test]
+fn cover_values_and_focus_with_cells_restore_polygon_cells() {
+    use avenger_selection::{Clause, Focus, FocusDimension, Resolution, SelectionState};
+    let grids = [unit_grid(), unit_grid()];
+    let square_data = vec![[10.0, 10.0], [50.0, 10.0], [50.0, 50.0], [10.0, 50.0]];
+    let x_vals = values(&square_data.iter().map(|p| Some(p[0])).collect::<Vec<_>>());
+    let y_vals = values(&square_data.iter().map(|p| Some(p[1])).collect::<Vec<_>>());
+    let direct = PolygonCells::cover(grids.clone(), &[square_data]);
+    let via_values =
+        PolygonCells::cover_values(grids.clone(), &[(x_vals.clone(), y_vals.clone())]).unwrap();
+    assert_eq!(direct.first_row, via_values.first_row);
+    assert_eq!(direct.rows, via_values.rows);
+
+    let focus = Focus {
+        selection: "brush".into(),
+        owner: "scatter".into(),
+        dimensions: vec![
+            FocusDimension {
+                column: "x".into(),
+                grid: Some(grids[0].clone()),
+            },
+            FocusDimension {
+                column: "y".into(),
+                grid: Some(grids[1].clone()),
+            },
+        ],
+    };
+    let raw_clause = Clause::new("scatter").condition(Condition::Polygon {
+        x_column: "x".into(),
+        y_column: "y".into(),
+        polygons: vec![(x_vals, y_vals)],
+        cells: None,
+    });
+    assert!(!focus.serves(&SelectionState::new(
+        Resolution::Intersect,
+        vec![raw_clause.clone()],
+    )));
+    let restored = focus.with_cells(&[raw_clause]);
+    let state = SelectionState::new(Resolution::Intersect, restored);
+    assert!(focus.serves(&state));
+    let test_x = values(&[Some(30.0), Some(5.0)]);
+    let test_y = values(&[Some(30.0), Some(5.0)]);
+    let cond = &state.clauses[0].conditions[0];
+    let matched = cond.matches(&[test_x.clone(), test_y.clone()]).unwrap();
+    assert_eq!(matched, BooleanArray::from(vec![true, false]));
+    let expected = lasso(&direct).matches(&[test_x, test_y]).unwrap();
+    assert_eq!(matched, expected);
+}

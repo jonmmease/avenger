@@ -88,7 +88,7 @@ pub fn values_type(data_type: &DataType) -> Option<DataType> {
 
 /// The element type that `channel` reads from a column of `data_type` on a `RasterMark`:
 /// - For `x`/`x2`/`y`/`y2`: unwraps `x_domain`/`y_domain` of a `Raster2D` or a domain list.
-/// - For `fill`/`color`/`opacity`: unwraps cell elements of a `Raster2D` or a list.
+/// - For `fill`/`color`/`weight`: unwraps cell elements of a `Raster2D` or a list.
 /// - Otherwise returns `data_type` unchanged.
 pub fn channel_values_type(data_type: &DataType, channel: Channel) -> DataType {
     match channel {
@@ -113,7 +113,7 @@ pub fn channel_values_type(data_type: &DataType, channel: Channel) -> DataType {
             }
             data_type.clone()
         }
-        Channel::Fill | Channel::Color | Channel::Opacity => {
+        Channel::Fill | Channel::Color | Channel::Weight => {
             values_type(data_type).unwrap_or_else(|| data_type.clone())
         }
         _ => data_type.clone(),
@@ -340,13 +340,13 @@ pub fn encoding_is_grid(encoding: &proto::Encoding, table: &RecordBatch) -> bool
 }
 
 /// Finds the first `Raster2D` field backing a `RasterMark`, checking `raster`, `fill`, `color`,
-/// then `opacity`.
+/// then `weight`.
 pub fn grid_source_field(mark: &dyn MarkMessage, table: &RecordBatch) -> Option<String> {
     for channel in [
         Channel::Raster,
         Channel::Fill,
         Channel::Color,
-        Channel::Opacity,
+        Channel::Weight,
     ] {
         let Some(encoding) = mark.encoding(channel) else {
             continue;
@@ -367,15 +367,15 @@ pub fn grid_source_field(mark: &dyn MarkMessage, table: &RecordBatch) -> Option<
 }
 
 /// Whether a `RasterMark` is in categorical / single-color density mode: `fill`/`color` is scalar
-/// (or a constant value) and `opacity` carries a grid (`List` or `Raster2D`).
+/// (or a constant value) and `weight` carries a grid (`List` or `Raster2D`).
 pub fn is_categorical_mode(mark: &dyn MarkMessage, table: &RecordBatch) -> bool {
     let color_is_grid = color_channel(mark)
         .and_then(|ch| mark.encoding(ch))
         .is_some_and(|enc| encoding_is_grid(enc, table));
-    let opacity_is_grid = mark
-        .encoding(Channel::Opacity)
+    let weight_is_grid = mark
+        .encoding(Channel::Weight)
         .is_some_and(|enc| encoding_is_grid(enc, table));
-    !color_is_grid && opacity_is_grid
+    !color_is_grid && weight_is_grid
 }
 
 /// Flattens a list column (`List` or `LargeList`) across all non-null rows into one 1D array of
