@@ -19,7 +19,7 @@ use super::{
     composition::{aggregate_name, CompositionDeclaration},
     constructor::ConstructorFunction,
     declaration::MarkDeclaration,
-    kind::{ChannelUdf, KindFunction, RestyleFunction},
+    kind::{ChannelUdf, DetailColumnsFunction, KindFunction, RestyleFunction},
 };
 
 /// The kinds of the functions, the first byte of the bytes of each.
@@ -30,6 +30,7 @@ const CONSTRUCTOR: u8 = 4;
 const CHANNEL: u8 = 5;
 const KIND: u8 = 6;
 const RESTYLE: u8 = 7;
+const DETAIL_COLUMNS: u8 = 8;
 
 fn unknown(what: &str, name: &str) -> datafusion::common::DataFusionError {
     exec_datafusion_err!(
@@ -82,6 +83,8 @@ pub(crate) fn encode_udf(udf: &ScalarUDF) -> Option<Result<Vec<u8>>> {
         KIND
     } else if inner.is::<RestyleFunction>() {
         RESTYLE
+    } else if inner.is::<DetailColumnsFunction>() {
+        DETAIL_COLUMNS
     } else {
         return None;
     };
@@ -108,6 +111,7 @@ pub(crate) fn decode_udf(name: &str, bytes: &[u8]) -> Option<Result<Arc<ScalarUD
             .map(|kind| ScalarUDF::new_from_impl(KindFunction::new(kind)))
             .ok_or_else(|| unknown("the marker", name)),
         [RESTYLE] => Ok(ScalarUDF::new_from_impl(RestyleFunction::new())),
+        [DETAIL_COLUMNS] => Ok(ScalarUDF::new_from_impl(DetailColumnsFunction::new())),
         _ => return None,
     };
     Some(decoded.map(Arc::new))
@@ -159,6 +163,7 @@ mod tests {
             functions.push(ScalarUDF::new_from_impl(KindFunction::new(kind)));
         }
         functions.push(ScalarUDF::new_from_impl(RestyleFunction::new()));
+        functions.push(ScalarUDF::new_from_impl(DetailColumnsFunction::new()));
         assert!(functions.len() > 10);
         for function in functions {
             let bytes = encode_udf(&function).unwrap().unwrap();

@@ -468,6 +468,8 @@ pub enum Accept {
     Lambda { params: Vec<Ty>, result: Ty },
     /// A measure parameter (`MEASURE<T>`), evaluated with `AGG(m)` or passed to `rasterize`.
     Measure(Ty),
+    /// A column-list selector (`COLUMNS` or `COLUMNS<T>`).
+    Columns(Option<Ty>),
     /// A value of the type.
     Value(Ty),
     /// A literal of the type.
@@ -557,6 +559,8 @@ impl Signature {
                 format!("FUNCTION<{names}->{result}>")
             }
             Accept::Measure(ty) => format!("MEASURE<{}>", ty.substitute(&single)),
+            Accept::Columns(None) => "COLUMNS".to_string(),
+            Accept::Columns(Some(ty)) => format!("COLUMNS<{}>", ty.substitute(&single)),
             Accept::Value(ty) => ty.substitute(&single).to_string(),
             Accept::Const(ty) => format!("CONST {}", ty.substitute(&single)),
             Accept::OneOf(values) => {
@@ -755,6 +759,7 @@ impl Signature {
             }
             match (&self.args[*index].accept, observed) {
                 (Accept::Part(_), Observed::Part(_)) => {}
+                (Accept::Columns(_), Observed::Value(_)) => {}
                 (Accept::OneOf(_), Observed::Value(_)) => {}
                 (
                     Accept::Value(want) | Accept::Const(want) | Accept::Measure(want),
@@ -802,6 +807,7 @@ impl Signature {
                 Some(ty.substitute(&resolution.vars))
             }
             Accept::OneOf(_) => Some(Ty::String),
+            Accept::Columns(_) => Some(Ty::Any),
             Accept::Lambda { .. } | Accept::Part(_) => None,
         }
     }
@@ -933,6 +939,7 @@ impl<'a> Parser<'a> {
         let types = (signature.args.iter())
             .filter_map(|arg| match &arg.accept {
                 Accept::Value(ty) | Accept::Const(ty) | Accept::Measure(ty) => Some(ty),
+                Accept::Columns(Some(ty)) => Some(ty),
                 _ => None,
             })
             .chain([&signature.result])

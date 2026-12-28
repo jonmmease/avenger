@@ -246,7 +246,7 @@ impl Checker<'_> {
                 self.pattern(text.format, &data_type, &format!("{mark_path}.format"))?;
             }
         }
-        one_value_per_series(mark, table, &mark_path)
+        one_value_per_series(mark, layer.detail(), table, &mark_path)
     }
 
     /// Checks that each column of lumps that `encoding` reads goes through a band, a point, or an
@@ -552,11 +552,11 @@ impl Checker<'_> {
         }
         band_placement(encoding, channel, &value_type, path)?;
         if !encoding.conditional.is_empty()
-            && (is_position(channel) || matches!(channel, Channel::Detail | Channel::Order))
+            && (is_position(channel) || matches!(channel, Channel::Order))
         {
             return Err(fail(
                 path,
-                "the position channels, `detail`, and `order` have no conditional values",
+                "the position channels and `order` have no conditional values",
             ));
         }
         for (index, conditional) in encoding.conditional.iter().enumerate() {
@@ -1542,8 +1542,13 @@ fn polar_bar_spans(mark: &dyn MarkMessage, bar: &proto::PolarBarMark, path: &str
 }
 
 /// Checks that the channels of a line, a trail, or an area that take one value for each series
-/// hold one value in each series that the `detail` and the color channels split.
-fn one_value_per_series(mark: &dyn MarkMessage, table: &RecordBatch, path: &str) -> Result<()> {
+/// hold one value in each series that the layer's `detail` columns and the color channels split.
+fn one_value_per_series(
+    mark: &dyn MarkMessage,
+    detail: &[proto::DetailField],
+    table: &RecordBatch,
+    path: &str,
+) -> Result<()> {
     let per_series: &[Channel] = match mark.mark_type() {
         MarkType::Line => &[
             Channel::Opacity,
@@ -1574,15 +1579,15 @@ fn one_value_per_series(mark: &dyn MarkMessage, table: &RecordBatch, path: &str)
     if checked.is_empty() || table.num_rows() == 0 {
         return Ok(());
     }
-    let keys: Vec<ArrayRef> = [
-        Channel::Color,
-        Channel::Fill,
-        Channel::Stroke,
-        Channel::Detail,
-    ]
-    .into_iter()
-    .filter_map(column_of)
-    .collect();
+    let keys: Vec<ArrayRef> = [Channel::Color, Channel::Fill, Channel::Stroke]
+        .into_iter()
+        .filter_map(column_of)
+        .chain(
+            detail
+                .iter()
+                .filter_map(|entry| table.column_by_name(&entry.column).cloned()),
+        )
+        .collect();
     let rows = |columns: &[ArrayRef]| {
         let converter = RowConverter::new(
             (columns.iter())

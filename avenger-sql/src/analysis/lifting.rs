@@ -64,14 +64,7 @@ const MARK_WINDOW: &str = "__mark_window";
 
 /// The channels whose keys are positions, and whose keys are series.
 const POSITIONS: &[&str] = &["x", "y", "x2", "y2", "theta", "radius", "theta2", "radius2"];
-const SERIES: &[&str] = &[
-    "color",
-    "fill",
-    "stroke",
-    "stroke_dasharray",
-    "pattern",
-    "detail",
-];
+const SERIES: &[&str] = &["color", "fill", "stroke", "stroke_dasharray", "pattern"];
 
 /// The marks that draw paths, whose stacks fill the keys that a series lacks with zero.
 const PATHS: &[&str] = &[
@@ -557,6 +550,18 @@ pub(super) fn lifts(written: &[Written]) -> bool {
     (written.iter()).any(|value| aggregates(&value.value) || windows(&value.value))
 }
 
+fn detail_exprs(mark: &Expr) -> Vec<&Expr> {
+    let Expr::AggregateFunction(call) = mark else {
+        return Vec::new();
+    };
+    call.params
+        .args
+        .iter()
+        .filter_map(kind::unwrap_detail_columns)
+        .flat_map(|entries| entries.into_iter().map(|(expr, _, _)| expr))
+        .collect()
+}
+
 /// The name of the column of each channel value of `written` in the rows that a lifted call
 /// draws. A column takes its name, and a lifted value takes its text, or its complete text when
 /// another channel of the call takes the name. A column that meets a lifted value before it
@@ -659,10 +664,16 @@ impl Pass<'_> {
         // A key holds no aggregate and no window over `position` or `series`, which run on the
         // aggregated rows of a call that aggregates.
         let is_key = |value: &Expr| part(value) && !aggregates(value) && !names_late(value);
-        let keys: Vec<&Expr> = (written.iter())
+        let details = detail_exprs(mark);
+        let mut keys: Vec<&Expr> = (written.iter())
             .map(|value| &value.value)
             .filter(|value| is_key(value))
             .collect();
+        for detail in &details {
+            if !keys.contains(detail) {
+                keys.push(detail);
+            }
+        }
         let known: Vec<&Expr> = keys.iter().copied().chain(groups).collect();
         let mut ok = true;
         if aggregating {
@@ -706,7 +717,7 @@ impl Pass<'_> {
         if !ok {
             return false;
         }
-        let names = lifted_names(written);
+        let mut names = lifted_names(written);
         // The keys of the windows leave out each channel that names one of them.
         let mut partitions = Windows::default();
         for value in written.iter().filter(|value| is_key(&value.value)) {
@@ -720,6 +731,23 @@ impl Pass<'_> {
             };
             if !list.contains(&value.value) {
                 list.push(value.value.clone());
+            }
+        }
+        for detail in &details {
+            if !partitions.series.contains(detail) {
+                partitions.series.push((*detail).clone());
+            }
+            if !names.iter().any(|(expr, _)| expr == *detail) {
+                if let Expr::Column(column) = detail {
+                    let mut name = column.name.clone();
+                    let base = name.clone();
+                    let mut number = 2;
+                    while names.iter().any(|(_, existing)| existing == &name) {
+                        name = format!("{base}_{number}");
+                        number += 1;
+                    }
+                    names.push(((*detail).clone(), name));
+                }
             }
         }
         for value in written
@@ -895,12 +923,24 @@ pub(crate) fn branch(
     let Expr::AggregateFunction(mark) = &lifting.mark else {
         unreachable!("a lifting holds a mark aggregate");
     };
-    // The values of the channels and the keys of the call's `ORDER BY`, without constants, then
-    // the keys and measures of the windows, which each stage writes as its columns.
-    let values: Vec<&Expr> = (mark.params.args.iter())
-        .map(channel_value)
-        .filter(|value| part(value))
-        .collect();
+    // The values of the channels and `detail` columns, and the keys of the call's `ORDER BY`,
+    // without constants, then the keys and measures of the windows, which each stage writes as its
+    // columns.
+    let mut values: Vec<&Expr> = Vec::new();
+    for arg in &mark.params.args {
+        if let Some(entries) = kind::unwrap_detail_columns(arg) {
+            for (expr, _, _) in entries {
+                if part(expr) {
+                    values.push(expr);
+                }
+            }
+        } else {
+            let value = channel_value(arg);
+            if part(value) {
+                values.push(value);
+            }
+        }
+    }
     let order: Vec<&Expr> = mark.params.order_by.iter().map(|key| &key.expr).collect();
     let calls = &lifting.windows;
     let lengths = [

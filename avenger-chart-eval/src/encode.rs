@@ -665,22 +665,23 @@ impl<'a> LayerRows<'a> {
     }
 
     /// The rows of each series of a line, a trail, or an area, in the order of their first rows:
-    /// the rows with one value of each of `detail` and the color channels.
+    /// the rows with one value of each of the layer's `detail` columns and the color channels.
     pub(crate) fn series(&self) -> Result<Vec<Vec<u32>>> {
-        let keys: Vec<ArrayRef> = [
-            Channel::Color,
-            Channel::Fill,
-            Channel::Stroke,
-            Channel::Detail,
-        ]
-        .into_iter()
-        .filter_map(|channel| match &self.encoding(channel)?.kind {
-            Some(encoding::Kind::DirectField(name) | encoding::Kind::ScaledField(name)) => {
-                self.column(name)
-            }
-            _ => None,
-        })
-        .collect();
+        let keys: Vec<ArrayRef> = [Channel::Color, Channel::Fill, Channel::Stroke]
+            .into_iter()
+            .filter_map(|channel| match &self.encoding(channel)?.kind {
+                Some(encoding::Kind::DirectField(name) | encoding::Kind::ScaledField(name)) => {
+                    self.column(name)
+                }
+                _ => None,
+            })
+            .chain(
+                self.layer
+                    .detail()
+                    .iter()
+                    .filter_map(|entry| self.column(&entry.column)),
+            )
+            .collect();
         let len = self.len() as u32;
         if keys.is_empty() {
             return Ok(match len {

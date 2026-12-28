@@ -81,7 +81,7 @@ enum Title {
 }
 
 impl Record {
-    fn title_value(&self) -> Option<Expr> {
+    pub(super) fn title_value(&self) -> Option<Expr> {
         match &self.title {
             Title::Value(title) => Some(title.clone()),
             Title::Inherit | Title::Absent => None,
@@ -1082,7 +1082,7 @@ fn first_argument(call: &ast::CallExpr) -> Option<ast::Expr> {
 }
 
 /// The text of the string title `title`, or `None` for another value.
-fn title_text(title: &Expr) -> Option<String> {
+pub(super) fn title_text(title: &Expr) -> Option<String> {
     match title {
         Expr::Literal(value, _) => value.try_as_str().flatten().map(str::to_string),
         _ => None,

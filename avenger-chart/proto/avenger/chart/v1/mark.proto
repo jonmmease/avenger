@@ -77,10 +77,10 @@ message SymbolMark {
   Encoding pattern = 128;
 }
 
-// A line through the rows of each series. The `detail` and the color channels split the rows into
-// series. The channels other than the positions and `order` take one value for each series. Each
-// series connects its rows in ascending order of `order`, with `NULL` last and equal values in
-// row order, and without `order`, in the order of their positions along its key: `x` when
+// A line through the rows of each series. The layer's `detail` columns and the color channels split
+// the rows into series. The channels other than the positions and `order` take one value for each
+// series. Each series connects its rows in ascending order of `order`, with `NULL` last and equal
+// values in row order, and without `order`, in the order of their positions along its key: `x` when
 // vertical, and `y` when horizontal. `order` orders the path only: the first row of each series
 // orders the series, which draw in that order. A row without a position, such as a row of a `NULL`
 // `y`, breaks the line there.
@@ -96,13 +96,12 @@ message LineMark {
   Encoding stroke_opacity = 122;
   Encoding stroke_width = 123;
   Encoding stroke_dasharray = 124;
-  Encoding detail = 133;
   Encoding order = 134;
 }
 
 // A line through the rows of each series, in the order of the rows, whose width at each row is its
-// `size`, in pixels. The `detail` and the color channels split the rows into series, and `color`,
-// `stroke`, and `opacity` take one value for each series.
+// `size`, in pixels. The layer's `detail` columns and the color channels split the rows into
+// series, and `color`, `stroke`, and `opacity` take one value for each series.
 message TrailMark {
   Encoding x = 101;
   Encoding y = 102;
@@ -111,7 +110,6 @@ message TrailMark {
   Encoding opacity = 120;
   // The width of the trail at each row, in pixels.
   Encoding size = 125;
-  Encoding detail = 133;
 }
 
 // The region of each series between a line and a baseline: `y2`, or zero, along `x` for a vertical
@@ -139,7 +137,6 @@ message AreaMark {
   Encoding stroke_width = 123;
   Encoding stroke_dasharray = 124;
   Encoding pattern = 128;
-  Encoding detail = 133;
   Encoding order = 134;
 }
 
@@ -369,7 +366,6 @@ message PolarLineMark {
   Encoding stroke_opacity = 122;
   Encoding stroke_width = 123;
   Encoding stroke_dasharray = 124;
-  Encoding detail = 133;
   Encoding order = 134;
 }
 
@@ -386,7 +382,6 @@ message PolarTrailMark {
   Encoding opacity = 120;
   // The width of the trail at each row, in pixels.
   Encoding size = 125;
-  Encoding detail = 133;
 }
 
 // The region of each series of a polar plot between a line and a baseline, as for `AreaMark`, where
@@ -413,7 +408,6 @@ message PolarAreaMark {
   Encoding stroke_width = 123;
   Encoding stroke_dasharray = 124;
   Encoding pattern = 128;
-  Encoding detail = 133;
   Encoding order = 134;
 }
 
@@ -587,7 +581,6 @@ message GeoLineMark {
   Encoding stroke_opacity = 122;
   Encoding stroke_width = 123;
   Encoding stroke_dasharray = 124;
-  Encoding detail = 133;
 }
 
 // A trail through the rows of each series of a geo plot, as for `TrailMark`. Each segment between
@@ -603,7 +596,6 @@ message GeoTrailMark {
   Encoding opacity = 120;
   // The width of the trail at each row, in pixels.
   Encoding size = 125;
-  Encoding detail = 133;
 }
 
 // A line segment from (`longitude`, `latitude`) to (`longitude2`, `latitude2`), where a missing

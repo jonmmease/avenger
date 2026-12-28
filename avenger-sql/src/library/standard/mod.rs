@@ -136,6 +136,7 @@ pub const MODULES: &[StandardModule] = &[
         family: None,
         internal: false,
         text: include_str!("avenger/raster.av.sql"),
+        stylesheets: &[],
     },
     StandardModule {
         path: &["avenger", "internal", "widgets"],

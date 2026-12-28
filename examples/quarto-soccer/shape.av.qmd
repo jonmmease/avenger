@@ -158,7 +158,7 @@ FROM (
     |> CALL voronoi(x_m, y_m, 105.0, 68.0)
     |> AGGREGATE mark_line(
         x => vx, y => vy, order => vertex,
-        detail => CONCAT(CAST(frame_id AS STRING), ':', team, ':', CAST(player_id AS STRING)),
+        detail => [frame_id, team, player_id],
         stroke => '#83928e', stroke_width => 0.8, interactive => FALSE
     ) AS boundaries
 ) CROSS JOIN (

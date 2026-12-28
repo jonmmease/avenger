@@ -498,6 +498,22 @@ impl Checker<'_> {
                     ),
                 ));
             }
+            for (position, entry) in layer.detail().iter().enumerate() {
+                let path = format!("{path}.detail[{position}]");
+                if entry.column.is_empty() {
+                    return Err(fail(path, "a detail column name cannot be empty"));
+                }
+                if layer.detail()[..position]
+                    .iter()
+                    .any(|prev| prev.column == entry.column)
+                {
+                    return Err(fail(
+                        path,
+                        format!("duplicate detail column `{}`", entry.column),
+                    ));
+                }
+                let _ = column_type(&entry.column, &[table], &layer_scope, &path)?;
+            }
             for (position, tool) in layer.tools().iter().enumerate() {
                 let path = format!("{path}.tools[{position}]");
                 match tool.kind.as_ref() {

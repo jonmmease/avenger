@@ -255,13 +255,12 @@ const CONTENT: &[(&str, &[&str])] = &[
             "stroke_opacity",
             "stroke_width",
             "stroke_dasharray",
-            "detail",
             "order",
         ],
     ),
     (
         "TrailMark",
-        &["x", "y", "color", "stroke", "opacity", "size", "detail"],
+        &["x", "y", "color", "stroke", "opacity", "size"],
     ),
     (
         "AreaMark",
@@ -280,7 +279,6 @@ const CONTENT: &[(&str, &[&str])] = &[
             "stroke_width",
             "stroke_dasharray",
             "pattern",
-            "detail",
             "order",
         ],
     ),
@@ -421,6 +419,7 @@ const CONTENT: &[(&str, &[&str])] = &[
     ("CanvasPlot", &["options", "layers"]),
     ("CartesianPlot", &["options", "layers"]),
     ("GeoPlot", &["options", "layers"]),
+    ("DetailField", &["column", "field", "title"]),
     (
         "GeoLayer",
         &[
@@ -429,6 +428,7 @@ const CONTENT: &[(&str, &[&str])] = &[
             "tools",
             "partition",
             "keys",
+            "detail",
             "symbol",
             "line",
             "trail",
@@ -526,7 +526,6 @@ const CONTENT: &[(&str, &[&str])] = &[
             "stroke_opacity",
             "stroke_width",
             "stroke_dasharray",
-            "detail",
         ],
     ),
     (
@@ -539,7 +538,6 @@ const CONTENT: &[(&str, &[&str])] = &[
             "stroke",
             "opacity",
             "size",
-            "detail",
         ],
     ),
     (
@@ -606,6 +604,7 @@ const CONTENT: &[(&str, &[&str])] = &[
             "tools",
             "partition",
             "keys",
+            "detail",
             "symbol",
             "line",
             "trail",
@@ -654,14 +653,13 @@ const CONTENT: &[(&str, &[&str])] = &[
             "stroke_opacity",
             "stroke_width",
             "stroke_dasharray",
-            "detail",
             "order",
         ],
     ),
     (
         "PolarTrailMark",
         &[
-            "route", "theta", "radius", "color", "stroke", "opacity", "size", "detail",
+            "route", "theta", "radius", "color", "stroke", "opacity", "size",
         ],
     ),
     (
@@ -682,7 +680,6 @@ const CONTENT: &[(&str, &[&str])] = &[
             "stroke_width",
             "stroke_dasharray",
             "pattern",
-            "detail",
             "order",
         ],
     ),
@@ -764,6 +761,7 @@ const CONTENT: &[(&str, &[&str])] = &[
             "tools",
             "partition",
             "keys",
+            "detail",
             "symbol",
             "line",
             "rect",
@@ -788,6 +786,7 @@ const CONTENT: &[(&str, &[&str])] = &[
             "tools",
             "partition",
             "keys",
+            "detail",
             "symbol",
             "line",
             "trail",

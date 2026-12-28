@@ -701,7 +701,7 @@ impl Pass<'_> {
                 .iter()
                 .any(|c| c.eq_ignore_ascii_case(&key))
         });
-        let err = if component.is_tool {
+        let err = if component.is_tool() {
             Some(format!(
                 "Tool `{}` cannot be called inside a tooltip content expression",
                 component.name

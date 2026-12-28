@@ -331,6 +331,16 @@ impl<'a> LayerRef<'a> {
         }
     }
 
+    /// The level-of-detail columns of the layer.
+    pub fn detail(self) -> &'a [proto::DetailField] {
+        match self {
+            Self::Cartesian(layer) => &layer.detail,
+            Self::Canvas(layer) => &layer.detail,
+            Self::Polar(layer) => &layer.detail,
+            Self::Geo(layer) => &layer.detail,
+        }
+    }
+
     pub fn table(self) -> Option<&'a proto::TableRef> {
         match self {
             Self::Cartesian(layer) => layer.table.as_ref(),

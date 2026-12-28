@@ -12,7 +12,7 @@ import "avenger/chart/v1/annotation.proto";
 // form of values takes a `direct_field` or a `direct_value` in that form.
 //
 // The positions of each coordinate system come first, then the content of marks, then their style,
-// and then `detail`.
+// and then `order` and `raster`.
 enum Channel {
   // No channel: where a comment allows it, a column that a selection names directly.
   CHANNEL_UNSPECIFIED = 0;
@@ -171,8 +171,6 @@ enum Channel {
   CHANNEL_WIDTH = 31;
   // The height of an image, in pixels. Values: numbers, without a scale.
   CHANNEL_HEIGHT = 32;
-  // Splits the rows of a line, a trail, or an area into series, without a scale.
-  CHANNEL_DETAIL = 33;
   // The order of the rows of each series of a line or an area along its path, ascending, without
   // a scale. Values: numbers, strings, dates, or timestamps, with `NULL` last.
   CHANNEL_ORDER = 34;

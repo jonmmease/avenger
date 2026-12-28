@@ -88,6 +88,9 @@ message CartesianLayer {
   // share a tuple are selected together. A key is not a column of lumps or of spans, which a
   // selection reads through the channel that draws them.
   repeated string keys = 6;
+  // Level-of-detail columns for the layer: split path series, join lifted GROUP BY keys, and
+  // travel in the layer Arrow table for tooltips without affecting selection `keys`.
+  repeated DetailField detail = 24;
   // The role of the layer's mark: the part that it plays, as `outliers`, which a stylesheet
   // selects with `mark[role=...]` and the events report as the last role of `mark_role`. Unlike an
   // id, a role is not unique and identifies nothing. A role holds no whitespace and no dot, and an
@@ -115,6 +118,16 @@ message CartesianLayer {
   Cursor cursor = 22;
 }
 
+// One level-of-detail column on a layer.
+message DetailField {
+  // Arrow table column name in the layer table (may be hygienic when disambiguated).
+  string column = 1 [(avenger.chart.v1.required) = true];
+  // External caller column name when different from `column` (mirrors `Encoding.selection_field`).
+  string field = 2;
+  // Display title from SQL column `OPTIONS (title = '...')`, if set.
+  optional string title = 3;
+}
+
 // A canvas draws in logical units without position scales.
 message CanvasPlot {
   Canvas options = 1;
@@ -129,6 +142,7 @@ message CanvasLayer {
   repeated PartitionValue partition = 4;
   repeated string classes = 5;
   repeated string keys = 6;
+  repeated DetailField detail = 25;
   string role = 7;
   repeated string overlay_roles = 8;
   repeated Scope scopes = 9;
@@ -188,6 +202,8 @@ message PolarLayer {
   // share a tuple are selected together. A key is not a column of lumps or of spans, which a
   // selection reads through the channel that draws them.
   repeated string keys = 6;
+  // Level-of-detail columns for the layer, as for `CartesianLayer.detail`.
+  repeated DetailField detail = 21;
   // The role of the layer's mark: the part that it plays, as `outliers`, which a stylesheet
   // selects with `mark[role=...]` and the events report as the last role of `mark_role`. Unlike an
   // id, a role is not unique and identifies nothing. A role holds no whitespace and no dot, and an
@@ -254,6 +270,8 @@ message GeoLayer {
   // share a tuple are selected together. A key is not a column of lumps or of spans, which a
   // selection reads through the channel that draws them.
   repeated string keys = 6;
+  // Level-of-detail columns for the layer, as for `CartesianLayer.detail`.
+  repeated DetailField detail = 21;
   // The role of the layer's mark: the part that it plays, as `outliers`, which a stylesheet
   // selects with `mark[role=...]` and the events report as the last role of `mark_role`. Unlike an
   // id, a role is not unique and identifies nothing. A role holds no whitespace and no dot, and an

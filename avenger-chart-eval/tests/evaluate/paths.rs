@@ -171,13 +171,14 @@ fn the_first_rows_order_the_series_and_ties_keep_the_row_order() {
         &[5.0, 9.0, 1.0, 3.0, 4.0],
         &["b", "a", "b", "b", "a"],
     );
-    let evaluated = evaluate(
-        &line(
-            rows,
-            LineMark::builder().x("key").y("value").detail("series"),
-        ),
-        [320.0, 240.0],
-    );
+    let chart = Chart::builder(Plot::cartesian([CartesianLayer::line(
+        rows,
+        LineMark::builder().x("key").y("value"),
+    )
+    .detail(["series"])]))
+    .build()
+    .unwrap();
+    let evaluated = evaluate(&chart, [320.0, 240.0]);
     let paths = paths(&evaluated);
     assert_eq!(paths.len(), 2);
     // Series b first: its rows at keys 0, 1, and 2.
@@ -187,6 +188,51 @@ fn the_first_rows_order_the_series_and_ties_keep_the_row_order() {
     let (x, y) = &paths[1];
     assert_eq!(x[0], x[1]);
     assert!(y[0] < y[1], "9 draws above 4: {y:?}");
+}
+
+/// Multi-column `detail` splits paths by the tuple of column values, and overlapping a non-color
+/// channel (`x`) still splits series.
+#[test]
+fn multi_column_and_overlapping_detail_split_paths() {
+    let rows = RecordBatch::try_from_iter([
+        (
+            "key",
+            Arc::new(Float64Array::from(vec![0.0, 1.0, 0.0, 1.0, 0.0, 1.0])) as ArrayRef,
+        ),
+        (
+            "value",
+            Arc::new(Float64Array::from(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0])),
+        ),
+        (
+            "a",
+            Arc::new(StringArray::from(vec!["x", "x", "x", "x", "y", "y"])),
+        ),
+        (
+            "b",
+            Arc::new(StringArray::from(vec!["1", "1", "2", "2", "1", "1"])),
+        ),
+    ])
+    .unwrap();
+    let chart = Chart::builder(Plot::cartesian([CartesianLayer::line(
+        rows.clone(),
+        LineMark::builder().x("key").y("value"),
+    )
+    .detail(["a", "b"])]))
+    .build()
+    .unwrap();
+    let evaluated = evaluate(&chart, [320.0, 240.0]);
+    assert_eq!(paths(&evaluated).len(), 3);
+
+    // Overlapping `detail` with `x` (`key`) still splits into one series per distinct `key`.
+    let chart = Chart::builder(Plot::cartesian([CartesianLayer::line(
+        rows,
+        LineMark::builder().x("key").y("value"),
+    )
+    .detail(["key"])]))
+    .build()
+    .unwrap();
+    let evaluated = evaluate(&chart, [320.0, 240.0]);
+    assert_eq!(paths(&evaluated).len(), 2);
 }
 
 /// An area from a baseline of rows out of order, as a stack draws, draws the region of its sorted

@@ -99,6 +99,7 @@ impl Mark {
             plot: Builder::default(),
             layer_options: Builder::default(),
             columns: Vec::new(),
+            detail: Vec::new(),
             selections: Vec::new(),
         }
     }
@@ -117,6 +118,7 @@ pub struct MarkCall {
     /// The options of the call's layer: its id, classes, keys, role, and interactivity.
     layer_options: Builder<proto::CartesianLayer>,
     columns: Vec<String>,
+    detail: Vec<proto::DetailField>,
     selections: Vec<(String, proto::SelectionResolution)>,
 }
 
@@ -137,7 +139,7 @@ impl MarkCall {
     /// [`options`](super::ChannelFunction::options). A constant of the scaled kind, which
     /// [`DATUM`](super::DATUM) gives, needs a channel with a scale. The rows that a predicate of
     /// `conditions` selects draw its value instead, the first that selects them, as a restyle by
-    /// a selection draws them, which a position channel, `detail`, and `order` do not take.
+    /// a selection draws them, which a position channel and `order` do not take.
     pub fn channel(
         &mut self,
         name: &str,
@@ -172,7 +174,7 @@ impl MarkCall {
         if !conditions.is_empty() {
             if is_position(channel)
                 || self.layer.as_mark().canvas_extent(channel)
-                || matches!(channel, proto::Channel::Detail | proto::Channel::Order)
+                || matches!(channel, proto::Channel::Order)
             {
                 return Err(ArgError::mark(format!(
                     "`{name}` of {mark}() draws every row by its own value, so a selection can't \
@@ -302,6 +304,11 @@ impl MarkCall {
         self.layer_options.clone().into_parts().0.keys
     }
 
+    /// Sets the level-of-detail columns of the call's layer.
+    pub fn detail(&mut self, fields: Vec<proto::DetailField>) {
+        self.detail = fields;
+    }
+
     /// The columns captured by deferred `tooltip(content => ...)` tools declared on this mark.
     pub fn tooltip_captures(&self) -> Vec<String> {
         let mut columns = Vec::new();
@@ -407,6 +414,7 @@ impl MarkCall {
             cursor,
             ..
         } = layer_options;
+        let detail = self.detail;
         let parts = self.parts;
         let layer = match self.layer {
             LayerMark::Cartesian(mark) => to_fragment(builder(
@@ -415,6 +423,7 @@ impl MarkCall {
                     id,
                     classes,
                     keys,
+                    detail,
                     role,
                     interactive,
                     cursor,
@@ -429,6 +438,7 @@ impl MarkCall {
                     id,
                     classes,
                     keys,
+                    detail,
                     role,
                     interactive,
                     cursor,
@@ -443,6 +453,7 @@ impl MarkCall {
                     id,
                     classes,
                     keys,
+                    detail,
                     role,
                     interactive,
                     cursor,
@@ -457,6 +468,7 @@ impl MarkCall {
                     id,
                     classes,
                     keys,
+                    detail,
                     role,
                     interactive,
                     cursor,

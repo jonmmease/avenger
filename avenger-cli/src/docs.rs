@@ -590,6 +590,10 @@ fn filter<'a>(results: Vec<Match<'a>>, options: &Options) -> Vec<Match<'a>> {
                                 same(&t.to_string(), ty)
                             }
                             Accept::OneOf(_) => same("STRING", ty),
+                            Accept::Columns(Some(t)) => {
+                                same(&t.to_string(), ty) || same("COLUMNS", ty)
+                            }
+                            Accept::Columns(None) => same("COLUMNS", ty),
                             Accept::Lambda { .. } | Accept::Part(_) => false,
                         })
                     })
