@@ -5556,24 +5556,21 @@ impl super::Pass<'_> {
                         return Some(None);
                     }
                 };
-                let param_name = match super::selection_set::unparen(arg_expr) {
-                    Some(ast::Expr::PathExpr(p)) => match p.path().and_then(|p| p.names()) {
-                        Some(ns) if ns.len() == 1 => ns[0].clone(),
-                        _ => {
-                            self.error(
-                                call_range,
-                                format!("`{fname}` takes an `ARRAY<TOOL>` parameter name"),
-                            );
-                            return Some(None);
-                        }
-                    },
-                    _ => {
-                        self.error(
-                            call_range,
-                            format!("`{fname}` takes an `ARRAY<TOOL>` parameter name"),
-                        );
-                        return Some(None);
-                    }
+                let Some(param_name) =
+                    super::selection_set::unparen(arg_expr).and_then(|expr| match expr {
+                        ast::Expr::PathExpr(p) => p
+                            .path()
+                            .and_then(|p| p.names())
+                            .filter(|ns| ns.len() == 1)
+                            .map(|mut ns| ns.pop().unwrap()),
+                        _ => None,
+                    })
+                else {
+                    self.error(
+                        call_range,
+                        format!("`{fname}` takes an `ARRAY<TOOL>` parameter name"),
+                    );
+                    return Some(None);
                 };
                 let Some((_, bt)) = self
                     .bound_tools

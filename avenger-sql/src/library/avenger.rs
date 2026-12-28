@@ -176,7 +176,7 @@ pub(super) fn functions() -> Vec<Function> {
             "plot_tools",
             "Filters an `ARRAY<TOOL>` parameter to plot-level tools for forwarding in `tools => ...`.",
         )
-        .description("Keeps `navigate(...)` and scalar SQL `CREATE TOOL` overlays while dropping layer-level tools (`tooltip`, `select`).")
+        .description("Keeps `navigate(...)`, coordinate-based `select(...)` (`interval()`, default `select(&s)`, unkeyed `lasso()`), and scalar SQL `CREATE TOOL` overlays while dropping layer-level tools (`tooltip`, `point()`, keyed/channel `lasso()`).")
         .param("tools", "An `ARRAY<TOOL>` parameter declared by the enclosing mark or component.")
         .form("(tools: ARRAY<TOOL>) -> ARRAY<TOOL>", planned_by_the_pass),
     );
@@ -185,7 +185,7 @@ pub(super) fn functions() -> Vec<Function> {
             "layer_tools",
             "Filters an `ARRAY<TOOL>` parameter to layer-level tools for forwarding in `tools => ...`.",
         )
-        .description("Keeps `tooltip(...)` and `select(...)` while dropping plot-level tools (`navigate` and SQL `CREATE TOOL` overlays).")
+        .description("Keeps `tooltip(...)` and instance-based `select(...)` (`point()`, keyed `lasso()`, `lasso(channels => ...)`) while dropping plot-level tools (`navigate`, coordinate-based `select`, and SQL `CREATE TOOL` overlays).")
         .param("tools", "An `ARRAY<TOOL>` parameter declared by the enclosing mark or component.")
         .form("(tools: ARRAY<TOOL>) -> ARRAY<TOOL>", planned_by_the_pass),
     );

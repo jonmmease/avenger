@@ -312,6 +312,9 @@ impl MarkCall {
     /// Whether `name` matches a caller alias already carried by an encoding's `selection_field`
     /// or by a `DetailField.field` on this mark.
     pub fn has_column_alias(&mut self, name: &str) -> bool {
+        if name.is_empty() {
+            return false;
+        }
         let mark = self.layer.as_mark();
         let on_encoding = mark
             .encodings()
