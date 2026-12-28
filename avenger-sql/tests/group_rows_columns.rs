@@ -301,7 +301,7 @@ async fn aggregate_function_columns_expansion_in_pipe_operators() {
         .value(0);
     assert_eq!(n, 1);
 
-    // DROP COLUMNS(keys) and UNPIVOT IN (COLUMNS(cols))
+    // UNPIVOT IN (COLUMNS(cols))
     let sql2 = "
         CREATE AGGREGATE FUNCTION unpivot_first(vals COLUMNS<FLOAT64>) AS (
           (
@@ -316,6 +316,33 @@ async fn aggregate_function_columns_expansion_in_pipe_operators() {
     ";
     let batches = run_in(&ctx, &catalog, sql2).await.unwrap();
     assert_eq!(batches[0].num_rows(), 1);
+    let k = arrow::util::display::array_value_to_string(batches[0].column_by_name("k").unwrap(), 0)
+        .unwrap();
+    assert_eq!(k, "arr_delay");
+
+    // DROP COLUMNS(keys) removes the selector columns so the scalar subquery returns 1 column.
+    let drop_sql = "
+        CREATE AGGREGATE FUNCTION drop_keys_max(val FLOAT64, keys COLUMNS) AS (
+          (
+            FROM GROUP ROWS
+            |> SELECT COLUMNS(keys), val
+            |> DROP COLUMNS(keys)
+            |> ORDER BY val DESC
+            |> LIMIT 1
+          )
+        );
+        FROM t |> AGGREGATE drop_keys_max(arr_delay, [carrier, origin]) AS m;
+    ";
+    let batches = run_in(&ctx, &catalog, drop_sql).await.unwrap();
+    assert_eq!(batches[0].num_rows(), 1);
+    let m = batches[0]
+        .column_by_name("m")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<Float64Array>()
+        .unwrap()
+        .value(0);
+    assert_eq!(m, 12.0);
 
     // Empty-only COLUMNS parameter must not fail with an empty projection.
     let empty_sql = "
@@ -360,7 +387,22 @@ async fn component_and_tool_with_columns() {
         FROM t |> AGGREGATE mark_symbol(x => dep_time, y => arr_delay, tools => [tl(x => dep_time, y => arr_delay, extra => [carrier])]) AS chart;
     ";
     let chart = run_chart(flights_batch(), tool_sql).await;
-    assert_eq!(first_layer_info(&chart).2, 4);
+    let resolved = chart.resolve();
+    let tool_layer = resolved
+        .tree
+        .layers
+        .iter()
+        .find(|layer| layer.layer.detail().iter().any(|d| d.column == "carrier"))
+        .expect("tool layer with carrier detail");
+    let tool_table = chart.table(tool_layer.layer.table().expect("tool layer table"));
+    assert!(
+        tool_table
+            .schema()
+            .fields()
+            .iter()
+            .any(|f| f.name() == "carrier"),
+        "expected carrier column in tool layer table"
+    );
 }
 
 #[tokio::test]

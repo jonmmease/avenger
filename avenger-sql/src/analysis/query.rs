@@ -2028,12 +2028,12 @@ impl Pass<'_> {
                         Some(Vec::new()),
                     );
                 } else if let Some(alias) = item.column_alias() {
-                    let Some(resolved) = self.resolve_single_column_alias(&alias, &base_refs)
+                    let Some((position, resolved)) =
+                        self.resolve_single_column_alias(&alias, &base_refs)
                     else {
                         ok = false;
                         continue;
                     };
-                    let position = resolved.index;
                     if !replaced.insert(position) {
                         self.error(
                             alias.range(),
@@ -2156,11 +2156,12 @@ impl Pass<'_> {
                 (index, name, at, None, false)
             } else if let Some(alias) = assignment.column_alias() {
                 let at = alias.range();
-                let Some(resolved) = self.resolve_single_column_alias(&alias, &col_refs) else {
+                let Some((index, resolved)) = self.resolve_single_column_alias(&alias, &col_refs)
+                else {
                     ok = false;
                     continue;
                 };
-                (resolved.index, resolved.col.name, at, resolved.ty, true)
+                (index, resolved.col.name, at, resolved.ty, true)
             } else {
                 ok = false;
                 continue;
@@ -2379,11 +2380,13 @@ impl Pass<'_> {
                 }
                 ast::RenameSource::Selector(alias) => {
                     let at = alias.range();
-                    let Some(resolved) = self.resolve_single_column_alias(&alias, &col_refs) else {
+                    let Some((index, resolved)) =
+                        self.resolve_single_column_alias(&alias, &col_refs)
+                    else {
                         ok = false;
                         continue;
                     };
-                    (resolved.index, resolved.col.name, at)
+                    (index, resolved.col.name, at)
                 }
             };
             let (new, to_range, local_alias) = match target {
