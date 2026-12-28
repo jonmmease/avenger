@@ -225,6 +225,31 @@ pub struct PolygonCells {
 }
 
 impl PolygonCells {
+    /// The cells whose centers are inside one of `polygons`, where each polygon holds its data
+    /// coordinates `(x, y)` projected through `grids` into the units of their ranges.
+    pub fn cover_values(grids: [PixelGrid; 2], polygons: &[(ArrayRef, ArrayRef)]) -> Result<Self> {
+        let mut paths = Vec::with_capacity(polygons.len());
+        for (x_arr, y_arr) in polygons {
+            let px = cast(&grids[0].positions(x_arr)?, &DataType::Float64)?;
+            let py = cast(&grids[1].positions(y_arr)?, &DataType::Float64)?;
+            let px = px.as_primitive::<Float64Type>();
+            let py = py.as_primitive::<Float64Type>();
+            let len = px.len().min(py.len());
+            let mut vertices = Vec::with_capacity(len);
+            for i in 0..len {
+                if px.is_valid(i) && py.is_valid(i) {
+                    let x = px.value(i);
+                    let y = py.value(i);
+                    if x.is_finite() && y.is_finite() {
+                        vertices.push([x, y]);
+                    }
+                }
+            }
+            paths.push(vertices);
+        }
+        Ok(Self::cover(grids, &paths))
+    }
+
     /// The cells whose centers are inside one of `polygons`, by the even-odd rule for each
     /// polygon. Each polygon is its vertices `[x, y]` in order around it, in the units of the
     /// grids' ranges, which are logical pixels for a plot's positions.

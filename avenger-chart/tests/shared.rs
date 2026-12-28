@@ -387,6 +387,8 @@ fn a_click_and_a_lasso_select_through_channels_or_by_the_keys_of_their_layer() {
     chart(&["a"], click(Vec::new())).unwrap();
     chart(&[], lasso(LassoSelect::builder().channels([Channel::Y]))).unwrap();
     chart(&["a"], lasso(keyed())).unwrap();
+    chart(&[], lasso(LassoSelect::builder().cell(4.0))).unwrap();
+    chart(&[], lasso(LassoSelect::builder().cell(0.0))).unwrap();
     // A tool without channels needs the keys of its layer, which are columns of its table. A
     // channel is a first channel that the layer draws with a column, once.
     let failures = [
@@ -396,6 +398,21 @@ fn a_click_and_a_lasso_select_through_channels_or_by_the_keys_of_their_layer() {
         (
             chart(&["a"], lasso(keyed().channels([Channel::Y]))),
             "names no `channels`",
+        ),
+        (
+            chart(&[], lasso(LassoSelect::builder().cell(-1.0))),
+            "at least 0",
+        ),
+        (
+            chart(&["a"], lasso(keyed().cell(2.0))),
+            "only a lasso of rows takes `cell`",
+        ),
+        (
+            chart(
+                &[],
+                lasso(LassoSelect::builder().channels([Channel::X]).cell(2.0)),
+            ),
+            "only a lasso of rows takes `cell`",
         ),
         (
             chart(&[], click(vec![Channel::X2])),

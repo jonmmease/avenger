@@ -945,6 +945,13 @@ impl Checker<'_> {
                         "a keyed lasso selects by the `keys` of its layer, and names no `channels`",
                     ));
                 }
+                if lasso.cell.is_some() && (lasso.keyed || !lasso.channels.is_empty()) {
+                    return Err(fail(
+                        format!("{path}.cell"),
+                        "only a lasso of rows takes `cell`, not a keyed lasso or a lasso of `channels`",
+                    ));
+                }
+                non_negative(lasso.cell, &format!("{path}.cell"))?;
                 if lasso.keyed {
                     keyed(layers, &path)?;
                 }

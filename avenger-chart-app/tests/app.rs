@@ -1926,6 +1926,92 @@ async fn a_box_with_a_cell_of_0_selects_no_cells_and_reports_no_focus() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_lasso_of_rows_reports_focus_writes_cells_and_round_trips() {
+    let select = Select::lasso("brush", LassoSelect::builder());
+    let chart = scatter_of(vec![select.into()], Vec::new());
+    let (mut app, foci, _) = focus_app(chart, Reports::Every).await;
+    let [x, y, w, h] = app.state().plots()[0].rect;
+    let path = [
+        [x + w * 0.2, y + h * 0.2],
+        [x + w * 0.7, y + h * 0.2],
+        [x + w * 0.7, y + h * 0.8],
+        [x + w * 0.2, y + h * 0.8],
+    ];
+    let mut events = vec![moved(path[0]), mouse(ElementState::Pressed)];
+    for &pt in &path[1..] {
+        events.push(moved(pt));
+    }
+    events.push(moved(path[0]));
+    events.push(mouse(ElementState::Released));
+    send(&mut app, events).await;
+
+    let focus = foci.lock().unwrap()[0].clone().unwrap().focus().unwrap();
+    let clauses = brush(&app);
+    assert_eq!(clauses.len(), 1);
+    assert!(matches!(
+        &clauses[0].conditions[0],
+        Condition::Polygon { cells: Some(_), .. }
+    ));
+    let state = avenger_selection::SelectionState::new(Resolution::Intersect, clauses.clone());
+    assert!(focus.serves(&state));
+
+    // Round-trip through the wire format (which drops `cells`) and restore with `with_cells`.
+    let wire = avenger_chart_eval::change::clause_to_format(&clauses[0]).unwrap();
+    let msg = avenger_chart::ChangeMessage::new(
+        avenger_chart::proto::ChartChange::builder()
+            .selections([avenger_chart::proto::SelectionClauses::new("brush").clauses([wire])]),
+    )
+    .unwrap();
+    let bytes = msg.to_bytes().unwrap();
+    let decoded = avenger_chart::ChangeMessage::from_bytes(bytes).unwrap();
+    let lost = avenger_chart_eval::change::clause_from_format(
+        &decoded,
+        &decoded.message().selections[0].clauses[0],
+    )
+    .unwrap();
+    assert!(matches!(
+        &lost.conditions[0],
+        Condition::Polygon { cells: None, .. }
+    ));
+    let restored = focus.with_cells(&[lost]);
+    assert!(matches!(
+        &restored[0].conditions[0],
+        Condition::Polygon { cells: Some(_), .. }
+    ));
+    assert!(focus.serves(&avenger_selection::SelectionState::new(
+        Resolution::Intersect,
+        restored
+    )));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lasso_with_a_cell_of_0_selects_no_cells_and_reports_no_focus() {
+    let select = Select::lasso("brush", LassoSelect::builder().cell(0.0));
+    let chart = scatter_of(vec![select.into()], Vec::new());
+    let (mut app, foci, _) = focus_app(chart, Reports::Every).await;
+    let [x, y, w, h] = app.state().plots()[0].rect;
+    send(
+        &mut app,
+        [
+            moved([x + w * 0.2, y + h * 0.2]),
+            mouse(ElementState::Pressed),
+            moved([x + w * 0.7, y + h * 0.2]),
+            moved([x + w * 0.5, y + h * 0.8]),
+            mouse(ElementState::Released),
+        ],
+    )
+    .await;
+    rest(&mut app).await;
+    assert!(foci.lock().unwrap().iter().all(Option::is_none));
+    let clauses = brush(&app);
+    assert_eq!(clauses.len(), 1);
+    assert!(matches!(
+        &clauses[0].conditions[0],
+        Condition::Polygon { cells: None, .. }
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_point_selection_of_categories_reports_a_focus_that_serves_each_subset() {
     // A box does not select along an axis of categories. A point selection does, and with
     // `toggle`, it holds any subset of the categories.

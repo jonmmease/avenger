@@ -36,7 +36,7 @@ use avenger_eventstream::{
 };
 use avenger_layout::Rect;
 use avenger_scales::{categories::CategoryIndex, scalar::Scalar};
-use avenger_selection::{Condition, PixelGrid};
+use avenger_selection::{Condition, PixelGrid, PolygonCells};
 use avenger_style::ColorScheme;
 
 use crate::{
@@ -183,6 +183,9 @@ fn cell(declared: &Declared) -> Option<f64> {
         Some(select::Type::Interval(interval)) => {
             Some(interval.cell.unwrap_or(1.0)).filter(|cell| *cell > 0.0)
         }
+        Some(select::Type::Lasso(lasso)) if by(declared.select).is_none() => {
+            Some(lasso.cell.unwrap_or(1.0)).filter(|cell| *cell > 0.0)
+        }
         _ => None,
     }
 }
@@ -219,6 +222,11 @@ fn focus_at(state: &ChartAppState, at: [f32; 2], trees: &SceneTrees<'_>) -> Opti
             if rect.contains(at) && brush_hit(state, &area, at, trees) {
                 found = focus_of(state, &area, Form::Interval(covers)).or(found);
             }
+        }
+    }
+    for (area, rect) in areas(state, Form::Lasso, true) {
+        if rect.contains(at) && brush_hit(state, &area, at, trees) {
+            found = focus_of(state, &area, Form::Lasso).or(found);
         }
     }
     found
@@ -267,7 +275,25 @@ fn focus_of(state: &ChartAppState, area: &Area, kind: Form) -> Option<SelectionF
             }
             focused
         }
-        Form::Lasso | Form::KeyedLasso => return None,
+        Form::Lasso => {
+            let channels = dimensions(declared.plot);
+            let grids = grids(&declared, [true, true]);
+            let mut focused = Vec::new();
+            for dimension in 0..2 {
+                let channel = channels[dimension];
+                let column =
+                    state
+                        .evaluator
+                        .selection_column(declared.index, declared.layer, channel)?;
+                focused.push(FocusDimension {
+                    column,
+                    channel,
+                    grid: Some(grids[dimension].clone()?),
+                });
+            }
+            focused
+        }
+        Form::KeyedLasso => return None,
     };
     dimensions.extend(declared.select.scope.iter().map(|column| FocusDimension {
         column: column.clone(),
@@ -291,7 +317,7 @@ pub(crate) fn refocus(state: &mut ChartAppState) {
     let focus = [[true, false], [false, true], [true, true]]
         .map(Form::Interval)
         .into_iter()
-        .chain([Form::Points])
+        .chain([Form::Points, Form::Lasso])
         .find_map(|kind| focus_of(state, &area, kind));
     state.focus(focus);
 }
@@ -713,11 +739,33 @@ fn write_lasso(state: &mut ChartAppState, area: &Area, lasso: &Lasso<()>, settle
                 (coordinate(0), coordinate(1))
             })
             .collect();
+        let grids = grids(&declared, [true, true]);
+        let cells = match grids {
+            [Some(gx), Some(gy)] => {
+                let pixel_polygons: Option<Vec<Vec<[f64; 2]>>> = lasso
+                    .polygons
+                    .iter()
+                    .map(|polygon| {
+                        polygon
+                            .iter()
+                            .map(|vertex| {
+                                Some([
+                                    declared.coords.dimension(0).position(vertex[0]).ok()?,
+                                    declared.coords.dimension(1).position(vertex[1]).ok()?,
+                                ])
+                            })
+                            .collect()
+                    })
+                    .collect();
+                pixel_polygons.map(|paths| PolygonCells::cover([gx, gy], &paths))
+            }
+            _ => None,
+        };
         let mut conditions = vec![Condition::Polygon {
             x_column,
             y_column,
             polygons,
-            cells: None,
+            cells,
         }];
         conditions.extend(scope(&declared));
         Some(conditions)

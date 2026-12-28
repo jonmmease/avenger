@@ -388,6 +388,54 @@ FROM penguins
         errors.iter().any(|error| error.contains("at least 0")),
         "{errors:?}"
     );
+    // Lasso cell option mirrors interval, and is rejected for keyed or channel lassos.
+    let declared_lasso = |chart: &avenger_chart::Chart| -> Option<f64> {
+        let Some(avenger_chart::proto::node::Node::Plot(plot)) = &chart.root().node else {
+            panic!("a plot");
+        };
+        let Some(avenger_chart::proto::plot::Coord::Cartesian(cartesian)) = &plot.coord else {
+            panic!("a Cartesian plot");
+        };
+        let Some(Kind::Select(select)) = &cartesian.layers[0].tools[0].kind else {
+            panic!("a select tool");
+        };
+        let Some(select::Type::Lasso(lasso)) = &select.r#type else {
+            panic!("a lasso");
+        };
+        lasso.cell
+    };
+    for (lasso, expected) in [
+        ("lasso()", None),
+        ("lasso(cell => 4)", Some(4.0)),
+        ("lasso(cell => 0)", Some(0.0)),
+    ] {
+        let charts = imported::charts(&script(lasso)).await;
+        assert_eq!(declared_lasso(&charts[0]), expected, "{lasso}");
+    }
+    for (bad, needle) in [
+        ("lasso(cell => -1)", "at least 0"),
+        (
+            "lasso(channels => ['x'], cell => 2)",
+            "only a lasso of rows takes `cell`",
+        ),
+    ] {
+        let errors = imported::run(&script(bad)).await.unwrap_err();
+        assert!(
+            errors.iter().any(|error| error.contains(needle)),
+            "{bad}: {errors:?}"
+        );
+    }
+    let keyed_script = "DECLARE brush SELECTION;
+FROM penguins
+|> AGGREGATE mark_symbol(x => bill_length_mm, y => body_mass_g, keys => ['species'],
+     tools => [select(&brush, type => lasso(keyed => TRUE, cell => 2))]) AS chart";
+    let errors = imported::run(keyed_script).await.unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("only a lasso of rows takes `cell`")),
+        "keyed lasso cell: {errors:?}"
+    );
 }
 
 /// The id of the first layer of the plot of `chart`.

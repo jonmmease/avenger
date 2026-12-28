@@ -997,7 +997,7 @@ const CONTENT: &[(&str, &[&str])] = &[
     ),
     ("IntervalSelect", &["channels", "cell"]),
     ("PointSelect", &["channels", "toggle"]),
-    ("LassoSelect", &["channels", "keyed"]),
+    ("LassoSelect", &["channels", "keyed", "cell"]),
     ("ValueRef", &["index"]),
     ("TableRef", &["index"]),
 ];
