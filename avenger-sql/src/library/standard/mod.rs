@@ -136,7 +136,10 @@ pub const MODULES: &[StandardModule] = &[
         family: None,
         internal: false,
         text: include_str!("avenger/raster.av.sql"),
-        stylesheets: &[],
+        stylesheets: &[(
+            "raster/mark_datashade.css",
+            include_str!("avenger/raster/mark_datashade.css"),
+        )],
     },
     StandardModule {
         path: &["avenger", "internal", "widgets"],
@@ -468,6 +471,14 @@ fn reference(create: &ast::CreateFunctionStmt, family: Family, name: &str) -> Op
         function = function.in_marks(DefaultWindow::Position, options.mark_title.is_some());
     }
     let mut args = Vec::new();
+    let aliases = crate::aliases::Resolver::new(|_| None);
+    let generic_names: Vec<String> = create
+        .generic_list()
+        .iter()
+        .flat_map(|list| list.generic_params())
+        .filter_map(|param| param.name()?.text())
+        .collect();
+    let generic_refs: Vec<&String> = generic_names.iter().collect();
     for parameter in create
         .param_list()
         .iter()
@@ -490,7 +501,7 @@ fn reference(create: &ast::CreateFunctionStmt, family: Family, name: &str) -> Op
         let values = (parameter_options.as_ref())
             .map(crate::data::options_values)
             .unwrap_or_default();
-        let ty = param_type_text(&parameter.param_type()?);
+        let ty = param_type_text(&parameter.param_type()?, &aliases, &generic_refs);
         let accept = match values.is_empty() {
             true => ty,
             false => format!("ONEOF({})", values.join(", ")),
@@ -572,6 +583,14 @@ fn component_reference(create: &ast::CreateComponentStmt, name: &str) -> Option<
     let mut function = function.family(family).description(description);
     let mut args = Vec::new();
     let mut writes = Vec::new();
+    let aliases = crate::aliases::Resolver::new(|_| None);
+    let generic_names: Vec<String> = create
+        .generic_list()
+        .iter()
+        .flat_map(|list| list.generic_params())
+        .filter_map(|param| param.name()?.text())
+        .collect();
+    let generic_refs: Vec<&String> = generic_names.iter().collect();
     for parameter in create
         .param_list()
         .iter()
@@ -600,7 +619,7 @@ fn component_reference(create: &ast::CreateComponentStmt, name: &str) -> Option<
             .unwrap_or_default();
         let param_type = parameter.param_type()?;
         let is_any = matches!(param_type, ast::ParamType::AnyType(_));
-        let ty = param_type_text(&param_type);
+        let ty = param_type_text(&param_type, &aliases, &generic_refs);
         let accept = match values.is_empty() {
             true => ty,
             false => format!("ONEOF({})", values.join(", ")),
@@ -660,9 +679,17 @@ fn component_reference(create: &ast::CreateComponentStmt, name: &str) -> Option<
     Some(function)
 }
 
-fn param_type_text(param_type: &ast::ParamType) -> String {
+fn param_type_text(
+    param_type: &ast::ParamType,
+    aliases: &crate::aliases::Resolver<'_>,
+    generics: &[&String],
+) -> String {
     match param_type {
-        ast::ParamType::Type(ty) => type_text(ty.syntax()),
+        ast::ParamType::Type(ty) => aliases
+            .pattern(ty, generics)
+            .ok()
+            .map(|(t, _)| t.to_string())
+            .unwrap_or_else(|| type_text(ty.syntax())),
         ast::ParamType::MeasureType(measure) => match measure.ty() {
             Some(ty) => format!("MEASURE<{}>", type_text(ty.syntax())),
             None => "MEASURE<ANY>".to_string(),

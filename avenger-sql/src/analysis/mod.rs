@@ -171,7 +171,7 @@ pub struct ComponentStylesheet {
     pub module: Option<String>,
     /// Lowercase component or tool declaration name, or `None` for a module-level stylesheet.
     pub component: Option<String>,
-    /// Whether `component` is a `CREATE TOOL` definition.
+    /// Whether `component` is a layer-scoped `CREATE TOOL` or `CREATE MARK` definition.
     pub is_tool: bool,
     /// Path literal as written in `OPTIONS (stylesheet = '...')`, resolved relative to the
     /// declaring module or script file.
@@ -3996,15 +3996,15 @@ pub fn module_stylesheet(root: &SyntaxNode) -> Option<(String, TextRange)> {
     stylesheet_option(&options)
 }
 
-/// Extracts `(name, is_tool, path, range)` for every `CREATE COMPONENT` or `CREATE TOOL` in `root`
-/// that declares `OPTIONS (stylesheet = '...')`.
+/// Extracts `(name, is_tool, path, range)` for every `CREATE COMPONENT`, `CREATE TOOL`, or
+/// `CREATE MARK` in `root` that declares `OPTIONS (stylesheet = '...')`.
 pub fn declared_component_stylesheets(root: &SyntaxNode) -> Vec<(String, bool, String, TextRange)> {
     root.children()
         .filter_map(ast::CreateComponentStmt::cast)
         .filter_map(|create| {
             let name = create.path()?.names()?.join(".");
             let (path, range) = stylesheet_option(&create.options()?)?;
-            Some((name, create.is_tool(), path, range))
+            Some((name, create.is_tool() || create.is_mark(), path, range))
         })
         .collect()
 }

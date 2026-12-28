@@ -507,6 +507,22 @@ pub(super) fn declared_selections(
         .collect()
 }
 
+fn fold_constant(value: &Expr, schema: &DFSchema) -> Expr {
+    if matches!(value, Expr::Literal(..))
+        || !value.column_refs().is_empty()
+        || super::holds_variable(value)
+    {
+        return value.clone();
+    }
+    use datafusion::optimizer::simplify_expressions::{ExprSimplifier, SimplifyContext};
+    let ctx = SimplifyContext::builder()
+        .with_schema(Arc::new(schema.clone()))
+        .build();
+    ExprSimplifier::new(ctx)
+        .simplify(value.clone())
+        .unwrap_or_else(|_| value.clone())
+}
+
 /// The argument of the channel `channel` of the mark `name` that `value` gives, of the kind
 /// `explicit` when a call gives one: a value for a constant, or a field of a column of `data`,
 /// which `fields` names, for another expression. `None` for a bare `NULL`, which leaves the
@@ -527,8 +543,9 @@ fn channel_arg(
              function, and `{channel}` holds one inside an expression"
         );
     }
+    let folded = fold_constant(value, schema);
     // A bare value takes the default kind of its channel, which the mark call gives it.
-    Ok(Some(match value {
+    Ok(Some(match &folded {
         // A `NULL` in a channel function means what it means bare.
         Expr::Literal(value, _) if value.is_null() && explicit.is_none() => return Ok(None),
         Expr::Literal(value, _) if value.data_type() == DataType::Null => {
