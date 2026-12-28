@@ -258,7 +258,7 @@ fn literal(ty: &Ty, vars: &[(String, Vec<Ty>)]) -> String {
             Some((_, set)) if !set.is_empty() => literal(&set[0], vars),
             _ => "1".to_string(),
         },
-        Ty::Int64 | Ty::Any | Ty::Null | Ty::Table | Ty::Tool => "1".to_string(),
+        Ty::Int64 | Ty::Any | Ty::Null | Ty::Table | Ty::Tools => "1".to_string(),
     }
 }
 

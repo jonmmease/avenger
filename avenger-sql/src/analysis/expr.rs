@@ -4805,6 +4805,20 @@ impl Pass<'_> {
                         let mut needs_rows = false;
                         for elem in array.exprs() {
                             let elem_range = elem.syntax().text_range();
+                            if let Some(forwarded) = self.resolve_bound_tools_expr(&elem) {
+                                match forwarded {
+                                    Some(bound) => {
+                                        for expr in bound.all_builtin() {
+                                            builtin_tools.push(expr);
+                                            builtin_ranges.push(elem_range);
+                                        }
+                                        forwarded_selects.extend(bound.all_select_calls());
+                                        attached.extend(bound.attached);
+                                    }
+                                    None => ok = false,
+                                }
+                                continue;
+                            }
                             let tool = match &elem {
                                 ast::Expr::CallExpr(call) if self.is_component_call(call) => {
                                     Some(call)
@@ -4924,7 +4938,7 @@ impl Pass<'_> {
                                 }
                                 None => ok = false,
                             }
-                        } else if tools_printed.is_none() {
+                        } else if tools_printed.is_none() && attached.is_empty() {
                             args.push((named, Arg::Value(library::empty_array())));
                             ranges.push(arg_range);
                             strings.push(None);

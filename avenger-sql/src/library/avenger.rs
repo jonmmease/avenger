@@ -174,20 +174,20 @@ pub(super) fn functions() -> Vec<Function> {
     functions.push(
         Function::scalar(
             "plot_tools",
-            "Filters an `ARRAY<TOOL>` parameter to plot-level tools for forwarding in `tools => ...`.",
+            "Filters a `TOOLS` parameter to plot-level tools for forwarding in `tools => ...`.",
         )
         .description("Keeps `navigate(...)`, coordinate-based `select(...)` (`interval()`, default `select(&s)`, unkeyed `lasso()`), and scalar SQL `CREATE TOOL` overlays while dropping layer-level tools (`tooltip`, `point()`, keyed/channel `lasso()`).")
-        .param("tools", "An `ARRAY<TOOL>` parameter declared by the enclosing mark or component.")
-        .form("(tools: ARRAY<TOOL>) -> ARRAY<TOOL>", planned_by_the_pass),
+        .param("tools", "A `TOOLS` parameter declared by the enclosing mark or component.")
+        .form("(tools: TOOLS) -> TOOLS", planned_by_the_pass),
     );
     functions.push(
         Function::scalar(
             "layer_tools",
-            "Filters an `ARRAY<TOOL>` parameter to layer-level tools for forwarding in `tools => ...`.",
+            "Filters a `TOOLS` parameter to layer-level tools for forwarding in `tools => ...`.",
         )
         .description("Keeps `tooltip(...)` and instance-based `select(...)` (`point()`, keyed `lasso()`, `lasso(channels => ...)`) while dropping plot-level tools (`navigate`, coordinate-based `select`, and SQL `CREATE TOOL` overlays).")
-        .param("tools", "An `ARRAY<TOOL>` parameter declared by the enclosing mark or component.")
-        .form("(tools: ARRAY<TOOL>) -> ARRAY<TOOL>", planned_by_the_pass),
+        .param("tools", "A `TOOLS` parameter declared by the enclosing mark or component.")
+        .form("(tools: TOOLS) -> TOOLS", planned_by_the_pass),
     );
     functions.push(
         Function::scalar("ARGUMENT_TITLE", "Returns the caller’s title for a component or tool parameter.")
@@ -577,7 +577,7 @@ fn down(takes: &mut Takes, target: &str, array: bool) {
     }
 }
 
-/// What an `ARRAY<TOOL>` parameter accepts: the same constructors as `tools` on `layer(...)`
+/// What a `TOOLS` parameter accepts: the same constructors as `tools` on `layer(...)`
 /// (`navigate`, `tooltip`, `select`, and their nested option constructors).
 pub(crate) fn tools_takes() -> Takes {
     avenger_chart::functions::composition("layer")

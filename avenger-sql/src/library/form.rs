@@ -73,8 +73,8 @@ pub enum Ty {
     /// A chart of avenger's functions, the result of a mark or a composition: `BYTES` of the
     /// chart's message, in a field with the chart's extension.
     Chart,
-    /// A plot or layer tool fragment (`ARRAY<TOOL>` parameter element on `CREATE MARK` / `CREATE COMPONENT`).
-    Tool,
+    /// A plot or layer tool bundle (`TOOLS` parameter on `CREATE MARK` / `CREATE COMPONENT`).
+    Tools,
     /// A geometry: `BYTES` of its well-known binary, in a field with a GeoArrow extension.
     Geometry,
     Date,
@@ -286,7 +286,7 @@ impl Ty {
             Ty::Bool => DataType::Boolean,
             Ty::String => DataType::Utf8View,
             Ty::Bytes => DataType::Binary,
-            Ty::Chart | Ty::Tool | Ty::Geometry => DataType::BinaryView,
+            Ty::Chart | Ty::Tools | Ty::Geometry => DataType::BinaryView,
             Ty::Date => DataType::Date32,
             Ty::Time => DataType::Time64(TimeUnit::Microsecond),
             Ty::Datetime => types::datetime(),
@@ -368,7 +368,7 @@ impl fmt::Display for Ty {
             Ty::String => f.write_str("STRING"),
             Ty::Bytes => f.write_str("BYTES"),
             Ty::Chart => f.write_str("CHART"),
-            Ty::Tool => f.write_str("TOOL"),
+            Ty::Tools => f.write_str("TOOLS"),
             Ty::Geometry => f.write_str("GEOMETRY"),
             Ty::Date => f.write_str("DATE"),
             Ty::Time => f.write_str("TIME"),
@@ -1034,7 +1034,7 @@ impl<'a> Parser<'a> {
             "STRING" => Ty::String,
             "BYTES" => Ty::Bytes,
             "CHART" => Ty::Chart,
-            "TOOL" => Ty::Tool,
+            "TOOLS" => Ty::Tools,
             "GEOMETRY" => Ty::Geometry,
             "DATE" => Ty::Date,
             "TIME" => Ty::Time,

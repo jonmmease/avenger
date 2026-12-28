@@ -442,21 +442,24 @@ impl ParamType {
         matches!(self, ParamType::SelectorType(s) if s.columns_kw().is_some())
     }
 
-    /// Whether the type is `ARRAY<TOOL>` (case-insensitive, with no type args or params).
-    pub fn is_tool_array(&self) -> bool {
-        let ParamType::Type(Type::ArrayType(arr)) = self else {
-            return false;
-        };
-        arr.ty().is_some_and(|ty| is_tool_named(&ty))
+    /// Whether the type is `TOOLS` (case-insensitive, with no type args or params).
+    pub fn is_tools(&self) -> bool {
+        matches!(self, ParamType::Type(ty) if is_named_kw(ty, "TOOLS"))
     }
 
-    /// Whether the type is bare `TOOL` (case-insensitive, with no type args or params).
-    pub fn is_bare_tool(&self) -> bool {
-        matches!(self, ParamType::Type(ty) if is_tool_named(ty))
+    /// Whether the type is the deprecated/unsupported `TOOL` or `ARRAY<TOOL>` spelling.
+    pub fn is_legacy_tool_type(&self) -> bool {
+        match self {
+            ParamType::Type(Type::ArrayType(arr)) => {
+                arr.ty().is_some_and(|ty| is_named_kw(&ty, "TOOL"))
+            }
+            ParamType::Type(ty) => is_named_kw(ty, "TOOL"),
+            _ => false,
+        }
     }
 }
 
-fn is_tool_named(ty: &Type) -> bool {
+fn is_named_kw(ty: &Type, word: &str) -> bool {
     let Type::NamedType(named) = ty else {
         return false;
     };
@@ -465,7 +468,7 @@ fn is_tool_named(ty: &Type) -> bool {
         && named
             .name_ref()
             .and_then(|n| n.text())
-            .is_some_and(|t| t.eq_ignore_ascii_case("TOOL"))
+            .is_some_and(|t| t.eq_ignore_ascii_case(word))
 }
 
 impl Parameter {
@@ -479,14 +482,14 @@ impl Parameter {
         self.param_type().is_some_and(|ty| ty.is_columns())
     }
 
-    /// Whether this parameter is an `ARRAY<TOOL>` parameter.
-    pub fn is_tool_array_param(&self) -> bool {
-        self.param_type().is_some_and(|ty| ty.is_tool_array())
+    /// Whether this parameter is a `TOOLS` forwarding parameter.
+    pub fn is_tools_param(&self) -> bool {
+        self.param_type().is_some_and(|ty| ty.is_tools())
     }
 
     /// Whether this parameter of a component or tool reads values from the caller's rows: an `IN`
     /// parameter (with or without explicit `IN`), without `NOT AGGREGATE`, and not a `SELECTION`,
-    /// `STREAM`, `MEASURE<...>`, `ARRAY<TOOL>`, or selector (`COLUMN`/`COLUMNS`).
+    /// `STREAM`, `MEASURE<...>`, `TOOLS`, or selector (`COLUMN`/`COLUMNS`).
     pub fn reads_rows(&self) -> bool {
         let is_in = self.mode().is_none_or(|token| token.kind() == IN_KW);
         is_in
@@ -496,7 +499,7 @@ impl Parameter {
                     || ty.is_stream()
                     || ty.is_measure()
                     || ty.is_selector()
-                    || ty.is_tool_array()
+                    || ty.is_tools()
             })
     }
 }

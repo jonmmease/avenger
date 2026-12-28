@@ -1587,11 +1587,11 @@ IMPORT MODULE avenger.tools.*;
 CREATE COMPONENT card(lbl STRING NOT AGGREGATE) BEGIN
     FROM one_row |> SELECT text_box(lbl) AS chart;
 END;
-CREATE MARK inner_pts(x FLOAT64, y FLOAT64, detail COLUMNS DEFAULT [], tools ARRAY<TOOL> DEFAULT []) BEGIN
+CREATE MARK inner_pts(x FLOAT64, y FLOAT64, detail COLUMNS DEFAULT [], tools TOOLS DEFAULT []) BEGIN
     FROM GROUP ROWS
     |> AGGREGATE mark_symbol(x => x, y => y, detail => detail, tools => tools) AS chart;
 END;
-CREATE MARK outer_pts(x FLOAT64, y FLOAT64, detail COLUMNS DEFAULT [], tools ARRAY<TOOL> DEFAULT []) BEGIN
+CREATE MARK outer_pts(x FLOAT64, y FLOAT64, detail COLUMNS DEFAULT [], tools TOOLS DEFAULT []) BEGIN
     FROM GROUP ROWS
     |> AGGREGATE inner_pts(x => x, y => y, detail => detail, tools => tools) AS chart;
 END;
@@ -1626,7 +1626,7 @@ FROM pts |> AGGREGATE mark_datashade(x => x, y => y, tools => [bad_tool(x)]) AS 
 
     let bad_use_sql = "
 IMPORT MODULE avenger.tools.*;
-CREATE MARK m(x FLOAT64, tools ARRAY<TOOL> DEFAULT []) BEGIN
+CREATE MARK m(x FLOAT64, tools TOOLS DEFAULT []) BEGIN
     FROM GROUP ROWS |> AGGREGATE mark_symbol(x => x, y => x), tools AS bad;
 END;
 FROM pts |> AGGREGATE m(x => x) AS chart
@@ -1643,7 +1643,7 @@ FROM pts |> AGGREGATE m(x => x) AS chart
 
     let bad_helper_sql = "
 IMPORT MODULE avenger.tools.*;
-CREATE MARK m(x FLOAT64, tools ARRAY<TOOL> DEFAULT []) BEGIN
+CREATE MARK m(x FLOAT64, tools TOOLS DEFAULT []) BEGIN
     FROM GROUP ROWS |> SELECT plot_tools(tools) AS bad;
 END;
 FROM pts |> AGGREGATE m(x => x) AS chart
@@ -2428,5 +2428,98 @@ FROM pts |> AGGREGATE mark_datashade(
         restyle_analysis.diagnostics.is_empty(),
         "{:?}",
         restyle_analysis.diagnostics
+    );
+}
+
+#[tokio::test]
+async fn mark_tools_splat_in_arrays() {
+    let catalog = catalog_with("pts", points_batch());
+
+    // 1. Splat `plot_tools(tools)` and `layer_tools(tools)` inside `[...]` alongside component-own
+    //    built-in tools, scalar SQL `CREATE TOOL`, and selection write tracking.
+    let sql = "
+DECLARE brush SELECTION;
+IMPORT MODULE avenger.tools.*;
+CREATE TOOL note() BEGIN
+    FROM one_row |> AGGREGATE mark_text(text => 'ok') AS chart;
+END;
+CREATE MARK wrapped_pts(x FLOAT64, y FLOAT64, tools TOOLS DEFAULT []) BEGIN
+    FROM GROUP ROWS
+    |> AGGREGATE mark_symbol(
+         x => x,
+         y => y,
+         tools => [tooltip(), layer_tools(tools)]
+       ) AS pts
+    |> SELECT layer(pts, tools => [navigate(), plot_tools(tools)]) AS chart;
+END;
+FROM pts |> AGGREGATE wrapped_pts(
+    x => x,
+    y => y,
+    tools => [select(&brush, type => interval(channels => ['x'])), note()]
+) AS chart;
+";
+    let analysis = analysis_in(&catalog, sql);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let chart = first_chart(&analysis.run(&session()).await.unwrap()[0], "chart");
+    let resolved = chart.resolve();
+    let plot_tool_count = resolved.tree.plots[0].plot.tools.len();
+    assert!(
+        plot_tool_count >= 2,
+        "expected navigate + interval select on plot, got {plot_tool_count}"
+    );
+    let has_overlay = resolved
+        .tree
+        .layers
+        .iter()
+        .any(|l| {
+            l.layer
+                .mark()
+                .is_some_and(|m| m.mark_type() == avenger_chart::layer::MarkType::Text)
+        });
+    assert!(has_overlay, "expected splatted SQL CREATE TOOL overlay layer");
+    let has_layer_tooltip = resolved
+        .tree
+        .layers
+        .iter()
+        .any(|l| !l.layer.tools().is_empty());
+    assert!(has_layer_tooltip, "expected tooltip tool on inner symbol layer");
+
+    // 2. Nested `CREATE MARK` forwarding `tools => [navigate(), tools]` and `[plot_tools(tools)]`
+    //    with empty `[]` and SQL-tool-only inputs.
+    let nested_sql = "
+IMPORT MODULE avenger.tools.*;
+CREATE TOOL badge() BEGIN
+    FROM one_row |> AGGREGATE mark_text(text => 'b') AS chart;
+END;
+CREATE MARK inner_mark(x FLOAT64, y FLOAT64, tools TOOLS DEFAULT []) BEGIN
+    FROM GROUP ROWS
+    |> AGGREGATE mark_symbol(x => x, y => y) AS pts
+    |> SELECT layer(pts, tools => [plot_tools(tools)]) AS chart;
+END;
+CREATE MARK outer_mark(x FLOAT64, y FLOAT64, tools TOOLS DEFAULT []) BEGIN
+    FROM GROUP ROWS
+    |> AGGREGATE inner_mark(x => x, y => y, tools => [navigate(), tools]) AS chart;
+END;
+FROM pts |> AGGREGATE outer_mark(x => x, y => y, tools => [badge()]) AS chart;
+";
+    let nested = analysis_in(&catalog, nested_sql);
+    assert!(nested.diagnostics.is_empty(), "{:?}", nested.diagnostics);
+    let nested_chart = first_chart(&nested.run(&session()).await.unwrap()[0], "chart");
+    let nested_resolved = nested_chart.resolve();
+    assert!(
+        !nested_resolved.tree.plots[0].plot.tools.is_empty(),
+        "expected splatted navigate() on nested plot"
+    );
+    assert!(
+        nested_resolved.tree.layers.iter().any(|l| {
+            l.layer
+                .mark()
+                .is_some_and(|m| m.mark_type() == avenger_chart::layer::MarkType::Text)
+        }),
+        "expected splatted SQL badge() overlay on nested plot"
     );
 }
