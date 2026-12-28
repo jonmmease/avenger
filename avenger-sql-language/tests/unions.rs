@@ -699,3 +699,57 @@ fn struct_defaults_lsp_edge_regressions() {
         "expected no foreign braced_shapes in script without braced literals, got: {shapes:?}"
     );
 }
+
+#[test]
+fn datashade_scatter_completions_and_hover() {
+    let c = complete(
+        "IMPORT MODULE avenger.raster.mark_datashade;
+         FROM UNNEST([1.0]) AS x
+         |> AGGREGATE mark_datashade(x => x, y => x, scatter => { $0 }) AS chart",
+    );
+    let fields: Vec<_> = c
+        .items
+        .iter()
+        .filter(|i| i.kind == CompletionKind::Field)
+        .collect();
+    assert_eq!(
+        fields.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
+        vec!["filled", "opacity", "shape", "size", "stroke", "stroke_width"],
+        "{fields:?}"
+    );
+    let size_item = fields.iter().find(|i| i.label == "size").unwrap();
+    assert_eq!(size_item.detail.as_deref(), Some("FLOAT64 = NULL"));
+    assert_eq!(
+        size_item.documentation.as_deref(),
+        Some("Symbol area in square pixels.")
+    );
+    let shape_item = fields.iter().find(|i| i.label == "shape").unwrap();
+    assert!(
+        shape_item
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.contains("'circle'") && d.ends_with("= NULL")),
+        "unexpected shape detail: {:?}",
+        shape_item.detail
+    );
+    assert_eq!(
+        shape_item.documentation.as_deref(),
+        Some("Symbol shape name, such as `circle` or `square`.")
+    );
+
+    let sql = "IMPORT MODULE avenger.raster.mark_datashade;
+         FROM UNNEST([1.0]) AS x
+         |> AGGREGATE mark_datashade(x => x, y => x, scatter => { size: 40 }) AS chart";
+    let doc = document(sql);
+    let h_size = doc
+        .hover(avenger_sql_syntax::Offset::from(
+            sql.find("size: 40").unwrap() as u32,
+        ))
+        .expect("scatter size hover")
+        .markdown;
+    assert!(
+        h_size.contains("size: FLOAT64 DEFAULT NULL")
+            && h_size.contains("Symbol area in square pixels."),
+        "unexpected scatter size hover:\n{h_size}"
+    );
+}

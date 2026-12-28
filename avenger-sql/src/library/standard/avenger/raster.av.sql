@@ -1,5 +1,7 @@
 MODULE avenger.raster OPTIONS (description = 'Types and interactive Datashader mark for 1D and 2D pixel rasters produced by rasterize().');
 
+IMPORT MODULE avenger.distribution.SymbolShape;
+
 CREATE PUBLIC TYPE RasterScale AS STRUCT<
   type     STRING,
   base     FLOAT64,
@@ -8,13 +10,13 @@ CREATE PUBLIC TYPE RasterScale AS STRUCT<
 >;
 
 CREATE PUBLIC TYPE DatashadeScatter AS STRUCT<
-  size         FLOAT64,
-  shape        STRING,
-  stroke       STRING,
-  stroke_width FLOAT64,
-  filled       BOOL,
-  opacity      FLOAT64
-> OPTIONS (description = 'Styling overrides for the zoomed-in `mark_symbol` scatter layer of `mark_datashade`. Pass `NULL` for any field to keep its stylesheet default.');
+  size         FLOAT64 DEFAULT NULL OPTIONS (description = 'Symbol area in square pixels.'),
+  shape        SymbolShape DEFAULT NULL OPTIONS (description = 'Symbol shape name, such as `circle` or `square`.'),
+  stroke       STRING DEFAULT NULL OPTIONS (description = 'CSS color string for the symbol stroke.'),
+  stroke_width FLOAT64 DEFAULT NULL OPTIONS (description = 'Stroke width in pixels.'),
+  filled       BOOL DEFAULT NULL OPTIONS (description = 'Whether the symbol interior is filled.'),
+  opacity      FLOAT64 DEFAULT NULL OPTIONS (description = 'Multiplicative symbol opacity in `[0, 1]` when top-level `opacity` is omitted.')
+> OPTIONS (description = 'Styling overrides for the zoomed-in `mark_symbol` scatter layer of `mark_datashade`. Omitted or `NULL` fields fall back to stylesheet defaults.');
 
 CREATE PUBLIC TYPE Raster1D<T = FLOAT64, X = FLOAT64> AS STRUCT<
   width    INT64,
@@ -140,7 +142,7 @@ CREATE PUBLIC MARK mark_datashade<
   scatter_threshold INT64 DEFAULT 10000 NOT AGGREGATE
     OPTIONS (description = 'Switch to an interactive `mark_symbol` scatterplot when the number of points in the active region drops to or below this threshold (`<= 0` disables switching).'),
   scatter DatashadeScatter DEFAULT NULL NOT AGGREGATE
-    OPTIONS (description = 'Styling overrides for the zoomed-in `mark_symbol` scatter layer (pass `NEW DatashadeScatter { ... }`; `NULL` fields fall back to stylesheet defaults for `mark[roles~=datashade][role=scatter]`).'),
+    OPTIONS (description = 'Styling overrides for the zoomed-in `mark_symbol` scatter layer (for example `{ size: 40 }`; omitted or `NULL` fields fall back to stylesheet defaults for `mark[roles~=datashade][role=scatter]`).'),
   detail COLUMNS DEFAULT []
     OPTIONS (description = 'Additional columns carried onto scatter points (for tooltips) when zoomed below `scatter_threshold`.'),
   tools TOOLS DEFAULT []

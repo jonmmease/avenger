@@ -2339,22 +2339,14 @@ FROM pts |> AGGREGATE mark_datashade(
         assert!((fill_alpha(sym) - 0.5).abs() < 1e-2);
     }
 
-    // 4. Partial override sets size while NULL fields fall back to mark_datashade.css.
+    // 4. Partial bare override sets size while omitted fields default to NULL and fall back to mark_datashade.css.
     let partial_sql = "
 IMPORT MODULE avenger.raster.mark_datashade;
-IMPORT MODULE avenger.raster.DatashadeScatter;
 FROM pts |> AGGREGATE mark_datashade(
     x => x,
     y => y,
     scatter_threshold => 10,
-    scatter => NEW DatashadeScatter {
-        size: 48,
-        shape: NULL,
-        stroke: NULL,
-        stroke_width: NULL,
-        filled: NULL,
-        opacity: NULL
-    }
+    scatter => { size: 48 }
 ) AS chart;
 ";
     let partial_analysis = analysis_in(&catalog, partial_sql);
@@ -2373,20 +2365,12 @@ FROM pts |> AGGREGATE mark_datashade(
     // 5. Top-level opacity and selection CASE restyle still take precedence over scatter.opacity.
     let top_opacity_sql = "
 IMPORT MODULE avenger.raster.mark_datashade;
-IMPORT MODULE avenger.raster.DatashadeScatter;
 FROM pts |> AGGREGATE mark_datashade(
     x => x,
     y => y,
     opacity => 0.3,
     scatter_threshold => 10,
-    scatter => NEW DatashadeScatter {
-        size: 40,
-        shape: NULL,
-        stroke: NULL,
-        stroke_width: NULL,
-        filled: NULL,
-        opacity: 0.9
-    }
+    scatter => { size: 40, opacity: 0.9 }
 ) AS chart;
 ";
     let top_analysis = analysis_in(&catalog, top_opacity_sql);
@@ -2405,21 +2389,13 @@ FROM pts |> AGGREGATE mark_datashade(
     let restyle_sql = "
 DECLARE brush SELECTION;
 IMPORT MODULE avenger.raster.mark_datashade;
-IMPORT MODULE avenger.raster.DatashadeScatter;
 IMPORT MODULE avenger.tools.*;
 FROM pts |> AGGREGATE mark_datashade(
     x => xi,
     y => yi,
     opacity => CASE WHEN brush THEN value(1.0) ELSE value(0.2) END,
     scatter_threshold => 10,
-    scatter => NEW DatashadeScatter {
-        size: 40,
-        shape: NULL,
-        stroke: NULL,
-        stroke_width: NULL,
-        filled: NULL,
-        opacity: 0.8
-    },
+    scatter => { size: 40, opacity: 0.8 },
     tools => [select(&brush, type => interval(channels => ['x']))]
 ) AS chart;
 ";
@@ -2428,6 +2404,46 @@ FROM pts |> AGGREGATE mark_datashade(
         restyle_analysis.diagnostics.is_empty(),
         "{:?}",
         restyle_analysis.diagnostics
+    );
+
+    // 6. Bare valid overrides (`{ shape: 'square' }`, `{}`) succeed; invalid shape is rejected statically by SymbolShape.
+    for valid_scatter in ["{ shape: 'square' }", "{}"] {
+        let valid_sql = format!(
+            "
+IMPORT MODULE avenger.raster.mark_datashade;
+FROM pts |> AGGREGATE mark_datashade(
+    x => x,
+    y => y,
+    scatter_threshold => 10,
+    scatter => {valid_scatter}
+) AS chart;
+"
+        );
+        let valid = analysis_in(&catalog, &valid_sql);
+        assert!(
+            valid.diagnostics.is_empty(),
+            "expected {valid_scatter} to succeed, got: {:?}",
+            valid.diagnostics
+        );
+    }
+
+    let bad_shape_sql = "
+IMPORT MODULE avenger.raster.mark_datashade;
+FROM pts |> AGGREGATE mark_datashade(
+    x => x,
+    y => y,
+    scatter_threshold => 10,
+    scatter => { shape: 'not_a_shape' }
+) AS chart;
+";
+    let bad_shape = analysis_in(&catalog, bad_shape_sql);
+    assert!(
+        bad_shape.diagnostics.iter().any(|d| {
+            let msg = d.message.to_ascii_lowercase();
+            msg.contains("shape") && (msg.contains("circle") || msg.contains("not_a_shape"))
+        }),
+        "expected SymbolShape error for invalid scatter shape, got: {:?}",
+        bad_shape.diagnostics
     );
 }
 
