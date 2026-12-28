@@ -2,15 +2,41 @@
 //! replaces each slot once, even when caller and callee use the same names.
 use super::*;
 use crate::library::Ty;
-use avenger_sql_syntax::TextRange;
+use avenger_sql_syntax::{SyntaxKind, TextRange};
 use std::{collections::BTreeMap, rc::Rc};
+
+/// Normalize a default-value AST node to a single-line display string, skipping comments
+/// and collapsing inter-token whitespace while preserving literal token contents verbatim.
+pub fn normalize_default_text(node: &SyntaxNode) -> String {
+    let mut out = String::new();
+    let mut pending_space = false;
+    for elem in node.descendants_with_tokens() {
+        let Some(token) = elem.into_token() else {
+            continue;
+        };
+        match token.kind() {
+            SyntaxKind::COMMENT | SyntaxKind::WHITESPACE => {
+                if !out.is_empty() {
+                    pending_space = true;
+                }
+            }
+            _ => {
+                if pending_space {
+                    out.push(' ');
+                    pending_space = false;
+                }
+                out.push_str(token.text());
+            }
+        }
+    }
+    out
+}
 
 /// Compile-time metadata attached to a named `STRUCT<...>` field (`DEFAULT`, `OPTIONS`).
 #[derive(Clone, Debug)]
 pub(crate) struct FieldMeta {
     pub default: Option<ast::Expr>,
     pub options: Option<ast::Options>,
-    #[allow(dead_code)]
     pub description: Option<String>,
     pub module: Option<Vec<String>>,
 }
@@ -72,6 +98,58 @@ impl StructDefaults {
         self.struct_fields()
             .and_then(|fs| fs.get(idx))
             .is_some_and(|(_, meta, _)| meta.as_ref().is_some_and(|m| m.default.is_some()))
+    }
+
+    pub(crate) fn to_braced_defaults(&self) -> crate::analysis::BracedDefaults {
+        use crate::analysis::{BracedDefaults, BracedFieldDoc};
+        match self {
+            Self::None => BracedDefaults::None,
+            Self::Array(inner) => {
+                let el = inner.to_braced_defaults();
+                if el.is_none() {
+                    BracedDefaults::None
+                } else {
+                    BracedDefaults::Array(Box::new(el))
+                }
+            }
+            Self::Union(vs) => {
+                let mapped: Vec<_> = vs.iter().map(Self::to_braced_defaults).collect();
+                if mapped.iter().all(BracedDefaults::is_none) {
+                    BracedDefaults::None
+                } else {
+                    BracedDefaults::Union(mapped)
+                }
+            }
+            Self::Struct(fs) => {
+                let mut any = false;
+                let out = fs
+                    .iter()
+                    .map(|(name, meta, child)| {
+                        let doc = meta.as_ref().and_then(|m| {
+                            let default = m
+                                .default
+                                .as_ref()
+                                .map(|e| normalize_default_text(e.syntax()));
+                            let description = m.description.clone();
+                            (default.is_some() || description.is_some()).then_some(BracedFieldDoc {
+                                default,
+                                description,
+                            })
+                        });
+                        let child_defs = child.to_braced_defaults();
+                        if doc.is_some() || !child_defs.is_none() {
+                            any = true;
+                        }
+                        (name.clone(), doc, child_defs)
+                    })
+                    .collect();
+                if any {
+                    BracedDefaults::Struct(out)
+                } else {
+                    BracedDefaults::None
+                }
+            }
+        }
     }
 }
 
@@ -964,6 +1042,13 @@ impl Resolver<'_> {
 
     // Only declarations usable by their bare name have a concrete default shape.
     pub fn declaration(&self, decl: &ast::CreateTypeStmt) -> Option<Field> {
+        self.declaration_with_defaults(decl).map(|(f, _)| f)
+    }
+
+    pub(super) fn declaration_with_defaults(
+        &self,
+        decl: &ast::CreateTypeStmt,
+    ) -> Option<(Field, StructDefaults)> {
         let t = self.compiler().template(decl).ok()?;
         if t.required != 0 {
             return None;
@@ -971,7 +1056,7 @@ impl Resolver<'_> {
         let shape = t
             .instantiate(vec![], decl.range(), &mut Expansion::default())
             .ok()?;
-        Some(shape.lower(&[]).field(""))
+        Some((shape.lower(&[]).field(""), shape.defaults()))
     }
 
     pub(crate) fn template_body_with_defaults(
@@ -1018,6 +1103,7 @@ impl Resolver<'_> {
         Some(crate::analysis::AliasTemplate {
             parameters: format!("<{}>", params.join(", ")),
             body: template.body.lower(&names.iter().collect::<Vec<_>>()),
+            defaults: template.body.defaults().to_braced_defaults(),
         })
     }
 

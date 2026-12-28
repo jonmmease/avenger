@@ -6,7 +6,8 @@ use std::collections::HashSet;
 use avenger_sql::library::Ty;
 use avenger_sql::{
     analysis::{
-        match_recognize_part, Column, Definition, OperatorScope, Place, PlaceKind, RangeVariable,
+        match_recognize_part, BracedDefaults, BracedFieldDoc, Column, Definition, OperatorScope,
+        Place, PlaceKind, RangeVariable,
     },
     data::{
         options_description, Compression, DefinitionKind, FileOption, Format, OptionType,
@@ -336,7 +337,7 @@ impl Document {
         if let Some(token) = before.as_ref() {
             if matches!(token.kind(), SyntaxKind::L_BRACE | SyntaxKind::COMMA) {
                 if let Some(fields) = token.parent().and_then(ast::BracedFields::cast) {
-                    if let Some(shape) = constructor_shape(&fields, model, start) {
+                    if let Some(shape) = constructor_shape(&fields, model, Some(start)) {
                         let used: HashSet<_> = fields
                             .braced_fields()
                             .filter_map(|f| f.name())
@@ -346,7 +347,7 @@ impl Document {
                         push_constructor_fields(
                             shape
                                 .into_iter()
-                                .filter(|(name, _, _)| !used.contains(&name.to_ascii_lowercase()))
+                                .filter(|f| !used.contains(&f.name.to_ascii_lowercase()))
                                 .collect(),
                             &mut items,
                         );
@@ -2691,10 +2692,16 @@ impl Document {
         if order.is_empty() {
             return false;
         }
-        let shape: Vec<(String, String, bool)> = order
+        let shape: Vec<ConstructorField> = order
             .into_iter()
             .zip(types_by_field)
-            .map(|(name, tys)| (name, tys.join(" | "), false))
+            .map(|(name, tys)| ConstructorField {
+                name,
+                ty: tys.join(" | "),
+                default: None,
+                description: None,
+                auto_filled: false,
+            })
             .collect();
         push_constructor_fields(shape, items);
         true
@@ -3461,26 +3468,35 @@ fn push_fields(fields: Vec<(String, String)>, items: &mut Items) {
     }
 }
 
-fn push_constructor_fields(fields: Vec<(String, String, bool)>, items: &mut Items) {
-    for (name, ty, auto_filled) in fields {
-        let rank_prefix = if auto_filled { 1 } else { 0 };
-        let detail = if auto_filled {
-            format!("{ty} (auto-filled)")
+pub(crate) struct ConstructorField {
+    pub(crate) name: String,
+    pub(crate) ty: String,
+    pub(crate) default: Option<String>,
+    pub(crate) description: Option<String>,
+    pub(crate) auto_filled: bool,
+}
+
+fn push_constructor_fields(fields: Vec<ConstructorField>, items: &mut Items) {
+    for field in fields {
+        let (rank_prefix, detail) = if field.auto_filled {
+            (2, format!("{} (auto-filled)", field.ty))
+        } else if let Some(default) = &field.default {
+            (1, format!("{} = {default}", field.ty))
         } else {
-            ty
+            (0, field.ty)
         };
         items.push(CompletionItem {
             filter: None,
             sort: format!(
                 "{}{rank_prefix}{}",
                 rank::COLUMN,
-                name.to_ascii_lowercase()
+                field.name.to_ascii_lowercase()
             ),
-            insert: quote(&name),
-            label: name,
+            insert: quote(&field.name),
+            label: field.name,
             kind: CompletionKind::Field,
             detail: Some(detail),
-            documentation: None,
+            documentation: field.description,
         });
     }
 }
@@ -4225,15 +4241,16 @@ fn valid_fields<'a>(names: impl Iterator<Item = &'a String>) -> bool {
     !seen.is_empty()
 }
 
-fn filter_union_struct_variants<'a>(
-    variants: &'a [Ty],
+fn filter_union_struct_variant_indices(
+    variants: &[Ty],
     fields: &ast::BracedFields,
     exclude_offset: Option<Offset>,
-) -> Vec<&'a [(String, Ty)]> {
-    let structs: Vec<&[(String, Ty)]> = variants
+) -> Vec<usize> {
+    let structs: Vec<(usize, &[(String, Ty)])> = variants
         .iter()
-        .filter_map(|v| match v {
-            Ty::Struct(fs) if valid_fields(fs.iter().map(|(k, _)| k)) => Some(fs.as_slice()),
+        .enumerate()
+        .filter_map(|(i, v)| match v {
+            Ty::Struct(fs) if valid_fields(fs.iter().map(|(k, _)| k)) => Some((i, fs.as_slice())),
             _ => None,
         })
         .collect();
@@ -4248,20 +4265,24 @@ fn filter_union_struct_variants<'a>(
                 return None;
             }
             let name = key.text()?.to_ascii_lowercase();
-            let lit = f.expr().and_then(|e| match e {
-                ast::Expr::Literal(l) => Some(l.decoded_string()?.text),
-                _ => None,
+            let lit = f.expr().and_then(|mut e| {
+                while let ast::Expr::ParenExpr(p) = e {
+                    e = p.expr()?;
+                }
+                match e {
+                    ast::Expr::Literal(l) => Some(l.decoded_string()?.text),
+                    _ => None,
+                }
             });
             Some((name, lit))
         })
         .collect();
     if written.is_empty() {
-        return structs;
+        return structs.into_iter().map(|(i, _)| i).collect();
     }
-    let matching: Vec<&[(String, Ty)]> = structs
+    let matching: Vec<usize> = structs
         .iter()
-        .copied()
-        .filter(|fs| {
+        .filter(|(_, fs)| {
             written.iter().all(|(wname, wlit)| {
                 let Some((_, fty)) = fs.iter().find(|(k, _)| k.eq_ignore_ascii_case(wname)) else {
                     return false;
@@ -4272,45 +4293,182 @@ fn filter_union_struct_variants<'a>(
                 }
             })
         })
+        .map(|(i, _)| *i)
         .collect();
     if matching.is_empty() {
-        structs
+        structs.into_iter().map(|(i, _)| i).collect()
     } else {
         matching
     }
 }
 
+fn union_field_doc<'a>(
+    defaults: &'a BracedDefaults,
+    variant_idx: usize,
+    field_idx: usize,
+) -> Option<&'a BracedFieldDoc> {
+    let vdef = match defaults {
+        BracedDefaults::Union(vs) => vs.get(variant_idx)?,
+        _ => return None,
+    };
+    match vdef {
+        BracedDefaults::Struct(fs) => fs.get(field_idx)?.1.as_ref(),
+        _ => None,
+    }
+}
+
+fn struct_child_defaults(defaults: &BracedDefaults, field_idx: usize) -> BracedDefaults {
+    match defaults {
+        BracedDefaults::Struct(fds) => fds
+            .get(field_idx)
+            .map(|(_, _, cd)| cd.clone())
+            .unwrap_or_default(),
+        _ => BracedDefaults::None,
+    }
+}
+
+fn union_child_shape(
+    variants: &[Ty],
+    defaults: &BracedDefaults,
+    outer_fields: &ast::BracedFields,
+    name: &str,
+) -> Option<(Ty, BracedDefaults)> {
+    let matching = filter_union_struct_variant_indices(variants, outer_fields, None);
+    let pairs: Vec<(Ty, BracedDefaults)> = matching
+        .into_iter()
+        .filter_map(|vi| {
+            let Ty::Struct(fs) = &variants[vi] else {
+                return None;
+            };
+            let (fi, (_, t)) = fs
+                .iter()
+                .enumerate()
+                .find(|(_, (key, _))| key.eq_ignore_ascii_case(name))?;
+            let vdef = match defaults {
+                BracedDefaults::Union(vds) => vds.get(vi),
+                _ => None,
+            };
+            let cdef = vdef
+                .map(|vd| struct_child_defaults(vd, fi))
+                .unwrap_or_default();
+            Some((t.clone(), cdef))
+        })
+        .collect();
+    match pairs.len() {
+        0 => None,
+        1 => pairs.into_iter().next(),
+        _ => {
+            let (ty, metas) = Ty::union_with_meta(pairs, |d, len| match d {
+                BracedDefaults::Union(v) if v.len() == len => v,
+                _ => vec![BracedDefaults::None; len],
+            })
+            .ok()?;
+            let defs = if metas.iter().all(BracedDefaults::is_none) {
+                BracedDefaults::None
+            } else if matches!(ty, Ty::Union(_)) {
+                BracedDefaults::Union(metas)
+            } else {
+                metas.into_iter().next().unwrap_or_default()
+            };
+            Some((ty, defs))
+        }
+    }
+}
+
 fn union_constructor_fields(
     variants: &[Ty],
+    defaults: &BracedDefaults,
     fields: &ast::BracedFields,
-    start: Offset,
-) -> Option<Vec<(String, String, bool)>> {
-    let matching = filter_union_struct_variants(variants, fields, Some(start));
+    exclude_offset: Option<Offset>,
+) -> Option<Vec<ConstructorField>> {
+    let matching = filter_union_struct_variant_indices(variants, fields, exclude_offset);
     if matching.is_empty() {
         return None;
     }
-    let mut order: Vec<String> = Vec::new();
-    let mut types_by_field: Vec<Vec<String>> = Vec::new();
-    for fs in matching {
-        for (name, ty) in fs {
+    struct MergedField {
+        name: String,
+        tys: Vec<String>,
+        default: Option<Option<String>>,
+        description: Option<Option<String>>,
+    }
+    let mut merged: Vec<MergedField> = Vec::new();
+    for vi in matching {
+        let Ty::Struct(fs) = &variants[vi] else {
+            continue;
+        };
+        for (fi, (name, ty)) in fs.iter().enumerate() {
             let ty_str = ty.to_string();
-            if let Some(pos) = order.iter().position(|n| n.eq_ignore_ascii_case(name)) {
-                if !types_by_field[pos].contains(&ty_str) {
-                    types_by_field[pos].push(ty_str);
+            let doc = union_field_doc(defaults, vi, fi);
+            let def = doc.and_then(|d| d.default.clone());
+            let desc = doc.and_then(|d| d.description.clone());
+            if let Some(entry) = merged.iter_mut().find(|m| m.name.eq_ignore_ascii_case(name)) {
+                if !entry.tys.contains(&ty_str) {
+                    entry.tys.push(ty_str);
+                }
+                if entry.default.as_ref() != Some(&def) {
+                    entry.default = Some(None);
+                }
+                if entry.description.as_ref() != Some(&desc) {
+                    entry.description = Some(None);
                 }
             } else {
-                order.push(name.clone());
-                types_by_field.push(vec![ty_str]);
+                merged.push(MergedField {
+                    name: name.clone(),
+                    tys: vec![ty_str],
+                    default: Some(def),
+                    description: Some(desc),
+                });
             }
         }
     }
     Some(
-        order
+        merged
             .into_iter()
-            .zip(types_by_field)
-            .map(|(name, tys)| (name, tys.join(" | "), false))
+            .map(|m| ConstructorField {
+                name: m.name,
+                ty: m.tys.join(" | "),
+                default: m.default.flatten(),
+                description: m.description.flatten(),
+                auto_filled: false,
+            })
             .collect(),
     )
+}
+
+fn braced_fields_from_ty(
+    ty: &Ty,
+    defaults: &BracedDefaults,
+    fields: &ast::BracedFields,
+    exclude_offset: Option<Offset>,
+) -> Option<Vec<ConstructorField>> {
+    match ty {
+        Ty::Struct(fs) => {
+            if !valid_fields(fs.iter().map(|(k, _)| k)) {
+                return None;
+            }
+            let fdefs = match defaults {
+                BracedDefaults::Struct(ds) => Some(ds.as_slice()),
+                _ => None,
+            };
+            Some(
+                fs.iter()
+                    .enumerate()
+                    .map(|(i, (k, t))| {
+                        let doc = fdefs.and_then(|ds| ds.get(i)).and_then(|(_, d, _)| d.as_ref());
+                        ConstructorField {
+                            name: k.clone(),
+                            ty: t.to_string(),
+                            default: doc.and_then(|d| d.default.clone()),
+                            description: doc.and_then(|d| d.description.clone()),
+                            auto_filled: matches!(t, Ty::StringLiteral(_)),
+                        }
+                    })
+                    .collect(),
+            )
+        }
+        Ty::Union(vs) => union_constructor_fields(vs, defaults, fields, exclude_offset),
+        _ => None,
+    }
 }
 
 fn collect_pattern_binding_names(pat: &ast::Pattern, out: &mut Vec<ast::Name>) {
@@ -4355,26 +4513,41 @@ fn collect_pattern_binding_names(pat: &ast::Pattern, out: &mut Vec<ast::Name>) {
     }
 }
 
-fn constructor_shape(
+pub(crate) fn constructor_shape(
     fields: &ast::BracedFields,
     model: &avenger_sql::analysis::Model,
-    start: Offset,
-) -> Option<Vec<(String, String, bool)>> {
+    exclude_offset: Option<Offset>,
+) -> Option<Vec<ConstructorField>> {
+    if let Some(recorded) = model.braced_shape_at(fields.range()) {
+        if let Some(out) =
+            braced_fields_from_ty(&recorded.ty, &recorded.defaults, fields, exclude_offset)
+        {
+            return Some(out);
+        }
+    }
     enum Shape {
         Fields(Vec<ast::StructEntry>),
-        Data(Field),
-        Pattern(Ty),
+        Data(Field, BracedDefaults),
+        Pattern(Ty, BracedDefaults),
     }
     let from_type = |ty: ast::Type| match ty {
         ast::Type::StructType(s) => Some(Shape::Fields(s.struct_entries().collect())),
         ast::Type::NamedType(n) => {
             let at = n.name_refs().last()?.range();
             model.names.iter().find_map(|u| match &u.definition {
-                Definition::TypeAlias { ty, expansion, .. } if u.range == at => expansion
-                    .as_deref()
-                    .cloned()
-                    .map(Shape::Pattern)
-                    .or_else(|| ty.clone().map(Shape::Data)),
+                Definition::TypeAlias {
+                    ty,
+                    expansion,
+                    defaults,
+                    ..
+                } if u.range == at => {
+                    let defs = defaults.as_deref().cloned().unwrap_or_default();
+                    expansion
+                        .as_deref()
+                        .cloned()
+                        .map(|t| Shape::Pattern(t, defs.clone()))
+                        .or_else(|| ty.clone().map(|f| Shape::Data(f, defs)))
+                }
                 _ => None,
             })
         }
@@ -4406,42 +4579,33 @@ fn constructor_shape(
         }
     };
     for (name, outer_fields) in path.into_iter().rev() {
-        let union_field_shape = |vs: &[Ty]| -> Option<Shape> {
-            let matching = filter_union_struct_variants(vs, &outer_fields, None);
-            let field_tys: Vec<Ty> = matching
-                .into_iter()
-                .filter_map(|fs| {
-                    fs.iter()
-                        .find(|(key, _)| key.eq_ignore_ascii_case(&name))
-                        .map(|(_, t)| t.clone())
-                })
-                .collect();
-            match field_tys.len() {
-                0 => None,
-                1 => Some(Shape::Pattern(field_tys.into_iter().next()?)),
-                _ => Ty::union(field_tys).ok().map(Shape::Pattern),
-            }
-        };
         shape = match shape {
-            Shape::Data(field) if avenger_sql::types::is_union(&field) => {
+            Shape::Data(field, defs) if avenger_sql::types::is_union(&field) => {
                 let Ty::Union(vs) = Ty::of_field(&field)? else {
                     return None;
                 };
-                union_field_shape(&vs)?
+                let (inner, inner_defs) = union_child_shape(&vs, &defs, &outer_fields, &name)?;
+                Shape::Pattern(inner, inner_defs)
             }
-            Shape::Pattern(Ty::Union(vs)) => union_field_shape(&vs)?,
-            Shape::Pattern(Ty::Struct(fs)) => Shape::Pattern(
-                fs.into_iter()
-                    .find(|(key, _)| key.eq_ignore_ascii_case(&name))?
-                    .1,
-            ),
-            Shape::Data(field) => Shape::Data(
-                struct_field_list(&field)?
+            Shape::Pattern(Ty::Union(vs), defs) => {
+                let (inner, inner_defs) = union_child_shape(&vs, &defs, &outer_fields, &name)?;
+                Shape::Pattern(inner, inner_defs)
+            }
+            Shape::Pattern(Ty::Struct(fs), defs) => {
+                let (fi, (_, t)) = fs
+                    .into_iter()
+                    .enumerate()
+                    .find(|(_, (key, _))| key.eq_ignore_ascii_case(&name))?;
+                Shape::Pattern(t, struct_child_defaults(&defs, fi))
+            }
+            Shape::Data(field, defs) => {
+                let list = struct_field_list(&field)?;
+                let (fi, f) = list
                     .iter()
-                    .find(|f| f.name().eq_ignore_ascii_case(&name))?
-                    .as_ref()
-                    .clone(),
-            ),
+                    .enumerate()
+                    .find(|(_, f)| f.name().eq_ignore_ascii_case(&name))?;
+                Shape::Data(f.as_ref().clone(), struct_child_defaults(&defs, fi))
+            }
             Shape::Fields(fs) => {
                 let mut matched = None;
                 for entry in fs {
@@ -4467,17 +4631,27 @@ fn constructor_shape(
                             }
                             if let Some(s) = spread.ty().and_then(&from_type) {
                                 matched = match s {
-                                    Shape::Pattern(Ty::Struct(inner)) => inner
+                                    Shape::Pattern(Ty::Struct(inner), inner_defs) => inner
                                         .into_iter()
-                                        .find(|(k, _)| k.eq_ignore_ascii_case(&name))
-                                        .map(|(_, t)| Shape::Pattern(t)),
-                                    Shape::Data(ref inner_field) => struct_field_list(inner_field)
-                                        .and_then(|inner| {
+                                        .enumerate()
+                                        .find(|(_, (k, _))| k.eq_ignore_ascii_case(&name))
+                                        .map(|(fi, (_, t))| {
+                                            Shape::Pattern(t, struct_child_defaults(&inner_defs, fi))
+                                        }),
+                                    Shape::Data(ref inner_field, inner_defs) => {
+                                        struct_field_list(inner_field).and_then(|inner| {
                                             inner
                                                 .iter()
-                                                .find(|f| f.name().eq_ignore_ascii_case(&name))
-                                                .map(|f| Shape::Data(f.as_ref().clone()))
-                                        }),
+                                                .enumerate()
+                                                .find(|(_, f)| f.name().eq_ignore_ascii_case(&name))
+                                                .map(|(fi, f)| {
+                                                    Shape::Data(
+                                                        f.as_ref().clone(),
+                                                        struct_child_defaults(&inner_defs, fi),
+                                                    )
+                                                })
+                                        })
+                                    }
                                     _ => None,
                                 };
                                 if matched.is_some() {
@@ -4492,31 +4666,35 @@ fn constructor_shape(
             _ => return None,
         };
     }
-    let data_constructor_fields = |field: &Field| -> Option<Vec<(String, String, bool)>> {
-        if avenger_sql::types::is_union(field) {
-            let Ty::Union(vs) = Ty::of_field(field)? else {
-                return None;
+    let data_constructor_fields =
+        |field: &Field, defs: &BracedDefaults| -> Option<Vec<ConstructorField>> {
+            if avenger_sql::types::is_union(field) {
+                let Ty::Union(vs) = Ty::of_field(field)? else {
+                    return None;
+                };
+                return union_constructor_fields(&vs, defs, fields, exclude_offset);
+            }
+            let fs = struct_field_list(field)?;
+            let fdefs = match defs {
+                BracedDefaults::Struct(ds) => Some(ds.as_slice()),
+                _ => None,
             };
-            return union_constructor_fields(&vs, fields, start);
-        }
-        let fs = struct_field_list(field)?;
-        valid_fields(fs.iter().map(|f| f.name())).then(|| {
-            fs.iter()
-                .map(|f| {
-                    let auto_filled = avenger_sql::types::is_literal(f);
-                    (f.name().clone(), field_name(f), auto_filled)
-                })
-                .collect()
-        })
-    };
-    let pattern_constructor_fields = |fs: Vec<(String, Ty)>| -> Vec<(String, String, bool)> {
-        fs.into_iter()
-            .map(|(k, t)| {
-                let auto = matches!(t, Ty::StringLiteral(_));
-                (k, t.to_string(), auto)
+            valid_fields(fs.iter().map(|f| f.name())).then(|| {
+                fs.iter()
+                    .enumerate()
+                    .map(|(i, f)| {
+                        let doc = fdefs.and_then(|ds| ds.get(i)).and_then(|(_, d, _)| d.as_ref());
+                        ConstructorField {
+                            name: f.name().clone(),
+                            ty: field_name(f),
+                            default: doc.and_then(|d| d.default.clone()),
+                            description: doc.and_then(|d| d.description.clone()),
+                            auto_filled: avenger_sql::types::is_literal(f),
+                        }
+                    })
+                    .collect()
             })
-            .collect()
-    };
+        };
     match shape {
         Shape::Fields(fs) => {
             let mut out = Vec::new();
@@ -4525,7 +4703,17 @@ fn constructor_shape(
                     ast::StructEntry::StructField(f) => {
                         if let (Some(name), Some(ty)) = (f.name().and_then(|n| n.text()), f.ty()) {
                             let auto_filled = matches!(ty, ast::Type::LiteralType(_));
-                            out.push((name, ty.syntax().to_string(), auto_filled));
+                            let default = f
+                                .expr()
+                                .map(|e| avenger_sql::analysis::normalize_default_text(e.syntax()));
+                            let description = f.options().as_ref().and_then(options_description);
+                            out.push(ConstructorField {
+                                name,
+                                ty: ty.syntax().to_string(),
+                                default,
+                                description,
+                                auto_filled,
+                            });
                         } else if let Some(ast::Type::NamedType(n)) = f.ty() {
                             if let Some(name) = n
                                 .field_path()
@@ -4536,7 +4724,13 @@ fn constructor_shape(
                                         .flatten()
                                 })
                             {
-                                out.push((name, n.syntax().to_string(), false));
+                                out.push(ConstructorField {
+                                    name,
+                                    ty: n.syntax().to_string(),
+                                    default: None,
+                                    description: None,
+                                    auto_filled: false,
+                                });
                             }
                         }
                     }
@@ -4549,15 +4743,18 @@ fn constructor_shape(
                             .collect();
                         if let Some(s) = spread.ty().and_then(&from_type) {
                             let expanded = match s {
-                                Shape::Pattern(Ty::Struct(inner)) => {
-                                    pattern_constructor_fields(inner)
+                                Shape::Pattern(t, inner_defs) => {
+                                    braced_fields_from_ty(&t, &inner_defs, fields, exclude_offset)
+                                        .unwrap_or_default()
                                 }
-                                Shape::Data(ty) => data_constructor_fields(&ty).unwrap_or_default(),
+                                Shape::Data(ty, inner_defs) => {
+                                    data_constructor_fields(&ty, &inner_defs).unwrap_or_default()
+                                }
                                 _ => Vec::new(),
                             };
-                            for (k, t, auto) in expanded {
-                                if !except.iter().any(|e| e.eq_ignore_ascii_case(&k)) {
-                                    out.push((k, t, auto));
+                            for field in expanded {
+                                if !except.iter().any(|e| e.eq_ignore_ascii_case(&field.name)) {
+                                    out.push(field);
                                 }
                             }
                         }
@@ -4566,12 +4763,8 @@ fn constructor_shape(
             }
             Some(out)
         }
-        Shape::Pattern(Ty::Struct(fs)) => {
-            valid_fields(fs.iter().map(|(k, _)| k)).then(|| pattern_constructor_fields(fs))
-        }
-        Shape::Pattern(Ty::Union(vs)) => union_constructor_fields(&vs, fields, start),
-        Shape::Pattern(_) => None,
-        Shape::Data(ty) => data_constructor_fields(&ty),
+        Shape::Pattern(ty, defs) => braced_fields_from_ty(&ty, &defs, fields, exclude_offset),
+        Shape::Data(ty, defs) => data_constructor_fields(&ty, &defs),
     }
 }
 
@@ -4583,7 +4776,12 @@ fn pattern(doc: &Document, ty: &ast::Type) -> Option<Ty> {
                 .types()
                 .map(|member| pattern(doc, &member))
                 .collect::<Option<Vec<_>>>()?;
-            return Ty::union(members).ok();
+            return Ty::union_with_meta(
+                members.into_iter().map(|t| (t, ())).collect(),
+                |(), len| vec![(); len],
+            )
+            .ok()
+            .map(|(ty, _)| ty);
         }
         ast::Type::ArrayType(a) => return Some(Ty::Array(Box::new(pattern(doc, &a.ty()?)?))),
         ast::Type::StructType(s) => {

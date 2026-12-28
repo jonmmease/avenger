@@ -6002,6 +6002,7 @@ impl Pass<'_> {
                 self.pending[index].state = State::Resolving;
                 self.resolving.push(index);
                 let field_bases = self.model.field_bases.len();
+                let braced_shapes = self.model.braced_shapes.len();
                 let (names, operators, calls, places, errors, reads) = (
                     self.model.names.len(),
                     self.model.operators.len(),
@@ -6017,6 +6018,7 @@ impl Pass<'_> {
                     // the read, as `In stack: `, and the model keeps none of its names.
                     self.model.names.truncate(names);
                     self.model.field_bases.truncate(field_bases);
+                    self.model.braced_shapes.truncate(braced_shapes);
                     self.model.operators.truncate(operators);
                     self.model.calls.truncate(calls);
                     self.model.places.truncate(places);
@@ -6027,6 +6029,7 @@ impl Pass<'_> {
                         diagnostic.range = at;
                     }
                 } else {
+                    self.model.braced_shapes.truncate(braced_shapes);
                     self.guard_errors.retain(|(index, _)| *index < errors);
                     let set_aside = &mut self.resolved;
                     set_aside.names.extend(self.model.names.drain(names..));
@@ -6225,6 +6228,7 @@ impl Pass<'_> {
         plan: impl FnOnce(&mut Self) -> R,
     ) -> R {
         let field_bases = self.model.field_bases.len();
+        let braced_shapes = self.model.braced_shapes.len();
         let (names, operators, calls, places, errors, reads) = (
             self.model.names.len(),
             self.model.operators.len(),
@@ -6260,6 +6264,7 @@ impl Pass<'_> {
             }
         }
         self.model.field_bases.truncate(field_bases);
+        self.model.braced_shapes.truncate(braced_shapes);
         self.model.operators.truncate(operators);
         self.model.calls.truncate(calls);
         self.model.places.truncate(places);

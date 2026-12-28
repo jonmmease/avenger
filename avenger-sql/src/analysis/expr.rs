@@ -4521,6 +4521,7 @@ impl Pass<'_> {
         let const_scope = Scope::constant(&empty, "a struct field default");
         let foreign = meta.module.is_some();
         let diag_before = self.diagnostics.len();
+        let braced_shapes_before = self.model.braced_shapes.len();
         let err_at = if foreign {
             call_range
         } else {
@@ -4560,6 +4561,9 @@ impl Pass<'_> {
             self.contextual_literal(default_ast.clone(), &found, target, &mut value, err_at)?;
             self.coerce_to(value, target, const_scope)
         })();
+        if foreign {
+            self.model.braced_shapes.truncate(braced_shapes_before);
+        }
         if result.is_none() && foreign {
             self.diagnostics.truncate(diag_before);
             self.error(
@@ -4661,6 +4665,15 @@ impl Pass<'_> {
         expected: Option<Expected<'_>>,
         scope: Scope,
     ) -> Option<Expr> {
+        if let Some(exp) = expected {
+            if matches!(exp.ty, Ty::Struct(_) | Ty::Union(_)) {
+                self.model.braced_shapes.push(super::model::BracedShape {
+                    range: fields.range(),
+                    ty: exp.ty.clone(),
+                    defaults: exp.defaults.to_braced_defaults(),
+                });
+            }
+        }
         let mut seen = std::collections::HashSet::new();
         let mut inputs = Vec::new();
         for field in fields.braced_fields() {

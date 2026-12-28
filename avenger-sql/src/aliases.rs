@@ -1,6 +1,7 @@
 //! Resolve structural type aliases against their declaration sites. This is independent
 //! of query planning so discovery can form the same file keys and scheduled schemas.
 mod template;
+pub use template::normalize_default_text;
 pub(crate) use template::{FieldMeta, StructDefaults};
 use crate::{
     catalog,
@@ -442,7 +443,10 @@ impl<'a> Resolver<'a> {
 impl Resolver<'_> {
     // A lexical use can outlive any one specialization. Recover names
     // from syntax so hover is independent of call order and branch selection.
-    fn application(&self, n: &ast::NamedType) -> Option<crate::library::Ty> {
+    fn application(
+        &self,
+        n: &ast::NamedType,
+    ) -> Option<(crate::library::Ty, crate::analysis::BracedDefaults)> {
         let args = n.type_args()?;
         args.gt()?;
         let commas = args
@@ -478,13 +482,13 @@ impl Resolver<'_> {
                 }
             })
             .unwrap_or_default();
-        let (ty, _) = self
-            .pattern(
+        let (ty, defaults, _) = self
+            .pattern_with_defaults(
                 &ast::Type::NamedType(n.clone()),
                 &vars.iter().collect::<Vec<_>>(),
             )
             .ok()?;
-        Some(ty)
+        Some((ty, defaults.to_braced_defaults()))
     }
 
     pub(crate) fn record_names(&self, root: &SyntaxNode, model: &mut crate::analysis::Model) {
@@ -499,16 +503,27 @@ impl Resolver<'_> {
                 None
             };
             let description = b.description();
-            let (template, default) = templates
+            let (template, default, default_docs) = templates
                 .entry(b.decl.syntax().clone())
                 .or_insert_with(|| {
-                    (
-                        self.description(&b.decl).map(Arc::new),
-                        self.declaration(&b.decl),
-                    )
+                    let (ty, docs) = match self.declaration_with_defaults(&b.decl) {
+                        Some((f, defs)) => {
+                            let bd = defs.to_braced_defaults();
+                            (Some(f), (!bd.is_none()).then(|| Arc::new(bd)))
+                        }
+                        None => (None, None),
+                    };
+                    (self.description(&b.decl).map(Arc::new), ty, docs)
                 })
                 .clone();
-            let expansion = application.and_then(|n| self.application(n)).map(Arc::new);
+            let app_info = application.and_then(|n| self.application(n));
+            let (expansion, defaults) = match app_info {
+                Some((t, bd)) => (
+                    Some(Arc::new(t)),
+                    (!bd.is_none()).then(|| Arc::new(bd)),
+                ),
+                None => (None, default_docs),
+            };
             let ty = if application.is_some_and(|n| n.type_args().is_some()) {
                 expansion
                     .as_ref()
@@ -530,6 +545,7 @@ impl Resolver<'_> {
                     description,
                     template,
                     expansion,
+                    defaults,
                     ty,
                 },
             });

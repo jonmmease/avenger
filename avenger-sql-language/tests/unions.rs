@@ -413,3 +413,289 @@ fn avenger_events_completions_and_narrowing() {
     assert!(type_vals.contains(&"'click'"), "{type_vals:?}");
     assert!(type_vals.contains(&"'viewport'"), "{type_vals:?}");
 }
+
+#[test]
+fn struct_defaults_and_docs_in_braced_completions() {
+    let header = "
+        CREATE TYPE Opts AS STRUCT<
+            kind 'opts',
+            id INT64 OPTIONS (description = 'Required identifier.'),
+            size FLOAT64 DEFAULT 10.0 OPTIONS (description = 'Symbol size.'),
+            label STRING DEFAULT 'none'
+        >;
+        CREATE TYPE HoverEvent AS STRUCT<
+            kind 'hover',
+            target STRING OPTIONS (description = 'Hovered mark id.'),
+            delay INT64 DEFAULT 150 OPTIONS (description = 'Hover delay in ms.')
+        >;
+        CREATE TYPE DragEvent AS STRUCT<
+            kind 'drag',
+            dx FLOAT64
+        >;
+        CREATE TYPE UiEvent AS HoverEvent | DragEvent;
+        CREATE FUNCTION fmt_opts(o Opts) RETURNS STRING AS (o.label);
+    ";
+
+    // 3-tier ranking: required (id) < defaulted (label, size) < auto-filled singleton (kind).
+    let c = complete(&format!("{header} FROM one_row |> SELECT NEW Opts {{ $0 }}"));
+    let fields: Vec<_> = c
+        .items
+        .iter()
+        .filter(|i| i.kind == CompletionKind::Field)
+        .collect();
+    assert_eq!(
+        fields.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
+        vec!["id", "label", "size", "kind"],
+        "{fields:?}"
+    );
+    assert_eq!(fields[0].detail.as_deref(), Some("INT64"));
+    assert_eq!(fields[0].documentation.as_deref(), Some("Required identifier."));
+    assert_eq!(fields[1].detail.as_deref(), Some("STRING = 'none'"));
+    assert_eq!(fields[1].documentation, None);
+    assert_eq!(fields[2].detail.as_deref(), Some("FLOAT64 = 10.0"));
+    assert_eq!(fields[2].documentation.as_deref(), Some("Symbol size."));
+    assert!(
+        fields[3]
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.contains("auto-filled")),
+        "expected auto-filled detail on kind: {:?}",
+        fields[3]
+    );
+
+    // Incomplete edits exclude already-written fields.
+    let c = complete(&format!(
+        "{header} FROM one_row |> SELECT NEW Opts {{ size: 10.0, $0 }}"
+    ));
+    let names = labels(&c, CompletionKind::Field);
+    assert_eq!(names, vec!["id", "label", "kind"]);
+
+    // Target-typed bare `{ $0 }` in DECLARE default and function call arg.
+    for q in [
+        "DECLARE o Opts DEFAULT { $0 }; FROM one_row |> SELECT 1",
+        "FROM one_row |> SELECT fmt_opts({ $0 })",
+    ] {
+        let c = complete(&format!("{header} {q}"));
+        let names = labels(&c, CompletionKind::Field);
+        assert_eq!(names, vec!["id", "label", "size", "kind"], "{q}");
+    }
+
+    // Union narrowing + defaults: `{ kind: 'hover', $0 }` narrows to HoverEvent
+    // and ranks required `target` before defaulted `delay` with default text and docs.
+    let c = complete(&format!(
+        "{header} FROM one_row |> SELECT NEW UiEvent {{ kind: 'hover', $0 }}"
+    ));
+    let fields: Vec<_> = c
+        .items
+        .iter()
+        .filter(|i| i.kind == CompletionKind::Field)
+        .collect();
+    assert_eq!(
+        fields.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
+        vec!["target", "delay"],
+        "{fields:?}"
+    );
+    assert_eq!(fields[0].detail.as_deref(), Some("STRING"));
+    assert_eq!(fields[0].documentation.as_deref(), Some("Hovered mark id."));
+    assert_eq!(fields[1].detail.as_deref(), Some("INT64 = 150"));
+    assert_eq!(fields[1].documentation.as_deref(), Some("Hover delay in ms."));
+}
+
+#[test]
+fn struct_defaults_and_docs_in_hover() {
+    let sql = "
+        CREATE TYPE Opts AS STRUCT<
+            kind 'opts',
+            id INT64 OPTIONS (description = 'Required identifier.'),
+            size FLOAT64 DEFAULT 10.0 OPTIONS (description = 'Symbol size.'),
+            label STRING DEFAULT 'none'
+        >;
+        CREATE TYPE HoverEvent AS STRUCT<
+            kind 'hover',
+            target STRING OPTIONS (description = 'Hovered mark id.'),
+            delay INT64 DEFAULT 150 OPTIONS (description = 'Hover delay in ms.')
+        >;
+        CREATE TYPE DragEvent AS STRUCT<
+            kind 'drag',
+            dx FLOAT64
+        >;
+        CREATE TYPE UiEvent AS HoverEvent | DragEvent;
+        CREATE TYPE Box<T> AS STRUCT<
+            val T DEFAULT NULL OPTIONS (description = 'Boxed value.')
+        >;
+        CREATE FUNCTION fmt_opts(o Opts) RETURNS STRING AS (o.label);
+        FROM one_row |> SELECT
+            NEW Opts { kind: 'opts', id: 1, size: 20.0, label: 'ok' } AS full_opts,
+            fmt_opts({ id: 2, size: 12.0 }) AS bare_opts,
+            NEW UiEvent { kind: 'hover', target: 'bars', delay: 200 } AS hover_ev,
+            NEW Box<INT64> {} AS boxed;
+    ";
+    let doc = document(sql);
+    let hover = |needle: &str| {
+        let offset = avenger_sql_syntax::Offset::from(
+            sql.find(needle).unwrap_or_else(|| panic!("missing `{needle}`")) as u32,
+        );
+        doc.hover(offset)
+            .unwrap_or_else(|| panic!("missing hover at `{needle}`"))
+            .markdown
+    };
+
+    // Braced field key hover on required, defaulted+documented, defaulted-only, and auto-filled.
+    let h_id = hover("id: 1");
+    assert!(
+        h_id.contains("id: INT64") && h_id.contains("Required identifier."),
+        "unexpected id hover:\n{h_id}"
+    );
+    let h_size = hover("size: 20.0");
+    assert!(
+        h_size.contains("size: FLOAT64 DEFAULT 10.0") && h_size.contains("Symbol size."),
+        "unexpected size hover:\n{h_size}"
+    );
+    let h_label = hover("label: 'ok'");
+    assert!(
+        h_label.contains("label: STRING DEFAULT 'none'"),
+        "unexpected label hover:\n{h_label}"
+    );
+    let h_kind = hover("kind: 'opts'");
+    assert!(
+        h_kind.contains("kind: 'opts' (auto-filled)"),
+        "unexpected kind hover:\n{h_kind}"
+    );
+
+    // Target-typed bare `{ ... }` field hover in function call argument.
+    let h_bare_size = hover("size: 12.0");
+    assert!(
+        h_bare_size.contains("size: FLOAT64 DEFAULT 10.0") && h_bare_size.contains("Symbol size."),
+        "unexpected bare size hover:\n{h_bare_size}"
+    );
+
+    // Narrowed union braced field hover.
+    let h_delay = hover("delay: 200");
+    assert!(
+        h_delay.contains("delay: INT64 DEFAULT 150") && h_delay.contains("Hover delay in ms."),
+        "unexpected delay hover:\n{h_delay}"
+    );
+
+    // TypeAlias hover on concrete struct, union, and generic template aliases.
+    let h_opts_ty = hover("Opts AS STRUCT");
+    assert!(
+        h_opts_ty.contains("+ `id`: Required identifier.")
+            && h_opts_ty.contains("+ `size` (default `10.0`): Symbol size.")
+            && h_opts_ty.contains("+ `label` (default `'none'`)"),
+        "unexpected Opts alias hover:\n{h_opts_ty}"
+    );
+    let h_ui_ty = hover("UiEvent AS HoverEvent");
+    assert!(
+        h_ui_ty.contains("+ `target`: Hovered mark id.")
+            && h_ui_ty.contains("+ `delay` (default `150`): Hover delay in ms."),
+        "unexpected UiEvent alias hover:\n{h_ui_ty}"
+    );
+    let h_box_ty = hover("Box<T> AS STRUCT");
+    assert!(
+        h_box_ty.contains("+ `val` (default `NULL`): Boxed value."),
+        "unexpected Box alias hover:\n{h_box_ty}"
+    );
+}
+
+#[test]
+fn struct_defaults_lsp_edge_regressions() {
+    // 1. Hovering a union discriminant key narrows to the active variant instead of merging all.
+    let sql = "
+        CREATE TYPE HoverEvent AS STRUCT<kind 'hover', target STRING>;
+        CREATE TYPE DragEvent AS STRUCT<kind 'drag', dx FLOAT64>;
+        CREATE TYPE UiEvent AS HoverEvent | DragEvent;
+        FROM one_row |> SELECT NEW UiEvent { kind: 'hover', target: 'bars' };
+    ";
+    let doc = document(sql);
+    let kind_offset = avenger_sql_syntax::Offset::from(sql.find("kind: 'hover'").unwrap() as u32);
+    let h_kind = doc.hover(kind_offset).expect("kind hover").markdown;
+    assert!(
+        h_kind.contains("kind: 'hover'") && !h_kind.contains("'drag'"),
+        "expected narrowed discriminant hover, got:\n{h_kind}"
+    );
+
+    // 2. Default formatting preserves repeated spaces inside string literals while stripping comments,
+    //    and alias hover wraps defaults containing backticks in a wider code span.
+    let sql = "
+        CREATE TYPE Spaced AS STRUCT<
+            s STRING DEFAULT /* note */ 'a  b' -- trailing
+        >;
+        CREATE TYPE Tick AS STRUCT<
+            t STRING DEFAULT 'a`b'
+        >;
+        FROM one_row |> SELECT NEW Spaced { s: 'x' }, NEW Tick { t: 'y' };
+    ";
+    let doc = document(sql);
+    let s_off = avenger_sql_syntax::Offset::from(sql.find("s: 'x'").unwrap() as u32);
+    let h_s = doc.hover(s_off).expect("s hover").markdown;
+    assert!(
+        h_s.contains("s: STRING DEFAULT 'a  b'") && !h_s.contains("note"),
+        "expected verbatim spaced default without comment, got:\n{h_s}"
+    );
+    let tick_off = avenger_sql_syntax::Offset::from(sql.find("Tick AS STRUCT").unwrap() as u32);
+    let h_tick = doc.hover(tick_off).expect("Tick hover").markdown;
+    assert!(
+        h_tick.contains("``'a`b'``"),
+        "expected double-backtick fence in hover, got:\n{h_tick}"
+    );
+    let c_spaced = complete(
+        "CREATE TYPE Spaced AS STRUCT<s STRING DEFAULT /* c */ 'a  b' -- t\n>; FROM one_row |> SELECT NEW Spaced { $0 }",
+    );
+    let s_item = c_spaced
+        .items
+        .iter()
+        .find(|i| i.label == "s")
+        .expect("s completion");
+    assert_eq!(s_item.detail.as_deref(), Some("STRING = 'a  b'"));
+
+    // 3. Conflicting defaults across union variants clear rather than showing an arbitrary variant's default.
+    let c_conflict = complete(
+        "
+        CREATE TYPE A AS STRUCT<kind 'a', x INT64 DEFAULT 1>;
+        CREATE TYPE B AS STRUCT<kind 'b', x INT64 DEFAULT 2>;
+        CREATE TYPE AB AS A | B;
+        FROM one_row |> SELECT NEW AB { $0 }
+        ",
+    );
+    let x_item = c_conflict
+        .items
+        .iter()
+        .find(|i| i.label == "x")
+        .expect("x completion");
+    assert_eq!(x_item.detail.as_deref(), Some("INT64"));
+
+    // 4. Nested struct default/doc notes include the dotted field path.
+    let nested_sql = "
+        CREATE TYPE Child AS STRUCT<
+            x INT64 DEFAULT 1 OPTIONS (description = 'Child x.')
+        >;
+        CREATE TYPE Wrapper AS STRUCT<child Child>;
+        FROM one_row |> SELECT NEW Wrapper { child: {} };
+    ";
+    let nested_doc = document(nested_sql);
+    let wrapper_off =
+        avenger_sql_syntax::Offset::from(nested_sql.find("Wrapper AS STRUCT").unwrap() as u32);
+    let h_wrapper = nested_doc.hover(wrapper_off).expect("Wrapper hover").markdown;
+    assert!(
+        h_wrapper.contains("+ `child.x` (default `1`): Child x."),
+        "expected dotted path in nested hover, got:\n{h_wrapper}"
+    );
+
+    // 5. Calling a standard component that uses braced constructors does not leak
+    //    foreign `braced_shapes` into the script model.
+    let std_sql = "
+        DECLARE bins INT64 DEFAULT 20 WITH STREAM;
+        IMPORT MODULE avenger.controls.*;
+        FROM one_row |> AGGREGATE slider(bins, &bins, domain => [5, 50]) AS chart;
+    ";
+    let std_doc = document(std_sql);
+    let shapes = &std_doc
+        .analysis()
+        .expect("analysis")
+        .model
+        .braced_shapes;
+    assert!(
+        shapes.is_empty(),
+        "expected no foreign braced_shapes in script without braced literals, got: {shapes:?}"
+    );
+}

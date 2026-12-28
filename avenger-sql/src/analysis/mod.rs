@@ -79,10 +79,12 @@ pub use held::{
     reads_new_events, reads_origin, replace_held, scheduled_reads, stream_of, Held, NewEvents,
     ScheduledRows, Tick, PREVIOUS,
 };
+pub use crate::aliases::normalize_default_text;
 pub use model::{
-    match_recognize_part, AliasTemplate, CallArgument, CallForm, CallSignature, Column,
-    ConstructorUse, Definition, EnumValue, FieldBase, MatchRecognizePart, Model, ModuleItem,
-    NameUse, OperatorScope, Place, PlaceKind, RangeVariable,
+    match_recognize_part, AliasTemplate, BracedDefaults, BracedFieldDoc, BracedShape,
+    CallArgument, CallForm, CallSignature, Column, ConstructorUse, Definition, EnumValue,
+    FieldBase, MatchRecognizePart, Model, ModuleItem, NameUse, OperatorScope, Place, PlaceKind,
+    RangeVariable,
 };
 pub(crate) use module::analyze_standard;
 pub use module::{analyze_module, Member, MemberKind, ModuleAnalysis};
