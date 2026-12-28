@@ -173,7 +173,8 @@ impl Document {
     }
 
     /// The library descriptor of a Rust-implemented standard-module built-in (`avenger.tools` or
-    /// `avenger.controls`) imported under `names` in this document, if any.
+    /// `avenger.controls`) or SQL-defined standard-module entry (such as
+    /// `avenger.raster.mark_datashade`) imported under `names` in this document, if any.
     fn imported_builtin(&self, names: &[String]) -> Option<&avenger_sql::library::Function> {
         use avenger_sql::catalog::{import_exports, module_exports};
         use avenger_sql::library::standard;
@@ -186,6 +187,16 @@ impl Document {
                 self.catalog.module(path)
             }
         };
+        let lookup = |module: &[String], item_name: &str| {
+            self.library.standard_builtin(module, item_name).or_else(|| {
+                let path = module.join(".");
+                let full = format!("{path}.{item_name}");
+                self.library.module(&path)?.functions.iter().find(|f| {
+                    f.family == avenger_sql::library::Family::Mark
+                        && f.name.eq_ignore_ascii_case(&full)
+                })
+            })
+        };
         let root = self.root();
         let imports: Vec<ast::ImportStmt> = root
             .descendants()
@@ -196,10 +207,7 @@ impl Document {
                 for import in &imports {
                     for export in import_exports(import, &modules) {
                         if export.name.eq_ignore_ascii_case(name) {
-                            if let Some(function) = self
-                                .library
-                                .standard_builtin(&export.item.module, &export.item.name)
-                            {
+                            if let Some(function) = lookup(&export.item.module, &export.item.name) {
                                 return Some(function);
                             }
                         }
@@ -230,10 +238,7 @@ impl Document {
                     }
                     for export in module_exports(&path, &modules) {
                         if export.name.eq_ignore_ascii_case(member) {
-                            if let Some(function) = self
-                                .library
-                                .standard_builtin(&export.item.module, &export.item.name)
-                            {
+                            if let Some(function) = lookup(&export.item.module, &export.item.name) {
                                 return Some(function);
                             }
                         }

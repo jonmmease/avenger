@@ -1,0 +1,2 @@
+/* The zoomed-in scatter layer of a datashade mark. */
+mark[role=scatter] { size: 20; opacity: 0.75; }

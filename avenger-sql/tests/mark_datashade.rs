@@ -2156,3 +2156,277 @@ FROM pts |> AGGREGATE bad_wrap(xi, yi, opacity => CASE WHEN brush THEN value(1.0
         misuse.diagnostics
     );
 }
+
+#[tokio::test]
+async fn mark_datashade_scatter_config_and_css_defaults() {
+    use avenger_color::ColorOrGradient;
+    use avenger_style::{chart_cascade, Stylesheet, StylesheetScope};
+
+    let eval_with_css = |chart: avenger_chart::Chart,
+                         analysis: &avenger_sql::analysis::Analysis,
+                         author_css: Option<&str>| {
+        let component_sheets: Vec<Sheet> = analysis
+            .component_stylesheets
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                let module_name = entry
+                    .module
+                    .as_deref()
+                    .expect("standard module stylesheet");
+                let names: Vec<String> = module_name.split('.').map(str::to_string).collect();
+                let css = avenger_sql::library::standard::stylesheet(&names, &entry.path)
+                    .unwrap_or_else(|| {
+                        panic!("missing embedded stylesheet {} in {module_name}", entry.path)
+                    });
+                let scope = match &entry.component {
+                    None => StylesheetScope::Module {
+                        module: module_name.to_string(),
+                    },
+                    Some(type_name) => StylesheetScope::Component {
+                        is_tool: entry.is_tool,
+                        module: entry.module.clone(),
+                        type_name: type_name.clone(),
+                    },
+                };
+                let (sheet, diagnostics) = Stylesheet::parse(
+                    css,
+                    SourceId(100 + index as u32),
+                    ParseOptions {
+                        allow_import: true,
+                        scope: Some(scope),
+                        ..Default::default()
+                    },
+                );
+                assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+                Sheet::from(sheet)
+            })
+            .collect();
+        let author_sheets: Vec<Sheet> = author_css
+            .into_iter()
+            .map(|css| {
+                let (sheet, diagnostics) =
+                    Stylesheet::parse(css, SourceId(1), ParseOptions::default());
+                assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+                Sheet::from(sheet)
+            })
+            .collect();
+        let cascade = chart_cascade("white", false, &component_sheets, &author_sheets);
+        ChartEvaluator::new(chart, cascade, engine(), Registry::new())
+            .unwrap()
+            .evaluate(&HostInputs::sized(400.0, 300.0))
+            .unwrap()
+    };
+    let fill_alpha = |sym: &SceneSymbolMark| -> f32 {
+        match &sym.fill.as_vec(sym.len as usize, None)[0] {
+            ColorOrGradient::Color(rgba) => rgba[3],
+            other => panic!("expected color fill, got {other:?}"),
+        }
+    };
+    let stroke_rgb = |sym: &SceneSymbolMark| -> [f32; 4] {
+        match &sym.stroke.as_vec(sym.len as usize, None)[0] {
+            ColorOrGradient::Color(rgba) => *rgba,
+            other => panic!("expected color stroke, got {other:?}"),
+        }
+    };
+    let catalog = catalog_with("pts", points_batch());
+
+    // 1. Default scatter mode inherits size 20 and opacity 0.75 from mark_datashade.css (Origin::Component).
+    let default_sql = "
+IMPORT MODULE avenger.raster.mark_datashade;
+FROM pts |> AGGREGATE mark_datashade(x => x, y => y, scatter_threshold => 10) AS chart;
+";
+    let default_analysis = analysis_in(&catalog, default_sql);
+    assert!(
+        default_analysis.diagnostics.is_empty(),
+        "{:?}",
+        default_analysis.diagnostics
+    );
+    assert!(
+        default_analysis.component_stylesheets.iter().any(|s| {
+            s.module.as_deref() == Some("avenger.raster")
+                && s.component.as_deref() == Some("mark_datashade")
+                && s.is_tool
+                && s.path == "./raster/mark_datashade.css"
+        }),
+        "expected mark_datashade.css in component_stylesheets, got {:?}",
+        default_analysis.component_stylesheets
+    );
+    let default_chart = first_chart(&default_analysis.run(&session()).await.unwrap()[0], "chart");
+    let default_eval = eval_with_css(default_chart.clone(), &default_analysis, None);
+    let default_syms = find_symbols(&default_eval.scene);
+    assert_eq!(default_syms.len(), 1);
+    assert!((default_syms[0].size.as_vec(1, None)[0] - 20.0).abs() < 1e-4);
+    assert!((fill_alpha(default_syms[0]) - 0.75).abs() < 1e-2);
+    assert_eq!(format!("{:?}", default_syms[0].shapes[0]), "Circle");
+
+    // 2. Author CSS overrides Origin::Component defaults at both high and lower selector specificity.
+    for (css, expected_size, expected_opacity) in [
+        (
+            "mark[roles~=datashade][role=scatter] { size: 36; opacity: 0.9; }",
+            36.0,
+            0.9,
+        ),
+        ("mark[role=scatter] { size: 32; opacity: 0.85; }", 32.0, 0.85),
+    ] {
+        let css_eval = eval_with_css(default_chart.clone(), &default_analysis, Some(css));
+        let css_syms = find_symbols(&css_eval.scene);
+        assert_eq!(css_syms.len(), 1, "{css}");
+        assert!(
+            (css_syms[0].size.as_vec(1, None)[0] - expected_size).abs() < 1e-4,
+            "{css}"
+        );
+        assert!((fill_alpha(css_syms[0]) - expected_opacity).abs() < 1e-2, "{css}");
+    }
+
+    // 3. Full DatashadeScatter override in both continuous and categorical scatter modes.
+    for extra in ["", "color => grp,"] {
+        let full_sql = format!(
+            "
+IMPORT MODULE avenger.raster.mark_datashade;
+IMPORT MODULE avenger.raster.DatashadeScatter;
+FROM pts |> AGGREGATE mark_datashade(
+    x => x,
+    y => y,
+    {extra}
+    scatter_threshold => 10,
+    scatter => NEW DatashadeScatter {{
+        size: 64,
+        shape: 'square',
+        stroke: '#ffffff',
+        stroke_width: 1.5,
+        filled: TRUE,
+        opacity: 0.5
+    }}
+) AS chart;
+"
+        );
+        let analysis = analysis_in(&catalog, &full_sql);
+        assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
+        let chart = first_chart(&analysis.run(&session()).await.unwrap()[0], "chart");
+        let eval = eval_chart(chart);
+        let plot_names: std::collections::HashSet<&str> =
+            eval.plots.iter().map(|p| p.name.as_str()).collect();
+        let mut syms = Vec::new();
+        for mark in &eval.scene.marks {
+            if let SceneMark::Group(group) = mark {
+                if plot_names.contains(group.name.as_str()) {
+                    for child in &group.marks {
+                        if let SceneMark::Symbol(sym) = child {
+                            syms.push(sym);
+                        } else if let SceneMark::Group(inner) = child {
+                            for leaf in &inner.marks {
+                                if let SceneMark::Symbol(sym) = leaf {
+                                    syms.push(sym);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(syms.len(), 1, "extra={extra}");
+        let sym = syms[0];
+        assert!((sym.size.as_vec(1, None)[0] - 64.0).abs() < 1e-4);
+        assert!(
+            format!("{:?}", sym.shapes[0]).starts_with("Path("),
+            "expected square path shape, got {:?}",
+            sym.shapes[0]
+        );
+        assert!((sym.stroke_width.as_vec(1, None)[0] - 1.5).abs() < 1e-4);
+        let s = stroke_rgb(sym);
+        assert!(s[0] > 0.99 && s[1] > 0.99 && s[2] > 0.99, "stroke={s:?}");
+        assert!((fill_alpha(sym) - 0.5).abs() < 1e-2);
+    }
+
+    // 4. Partial override sets size while NULL fields fall back to mark_datashade.css.
+    let partial_sql = "
+IMPORT MODULE avenger.raster.mark_datashade;
+IMPORT MODULE avenger.raster.DatashadeScatter;
+FROM pts |> AGGREGATE mark_datashade(
+    x => x,
+    y => y,
+    scatter_threshold => 10,
+    scatter => NEW DatashadeScatter {
+        size: 48,
+        shape: NULL,
+        stroke: NULL,
+        stroke_width: NULL,
+        filled: NULL,
+        opacity: NULL
+    }
+) AS chart;
+";
+    let partial_analysis = analysis_in(&catalog, partial_sql);
+    assert!(
+        partial_analysis.diagnostics.is_empty(),
+        "{:?}",
+        partial_analysis.diagnostics
+    );
+    let partial_chart = first_chart(&partial_analysis.run(&session()).await.unwrap()[0], "chart");
+    let partial_eval = eval_with_css(partial_chart, &partial_analysis, None);
+    let partial_syms = find_symbols(&partial_eval.scene);
+    assert_eq!(partial_syms.len(), 1);
+    assert!((partial_syms[0].size.as_vec(1, None)[0] - 48.0).abs() < 1e-4);
+    assert!((fill_alpha(partial_syms[0]) - 0.75).abs() < 1e-2);
+
+    // 5. Top-level opacity and selection CASE restyle still take precedence over scatter.opacity.
+    let top_opacity_sql = "
+IMPORT MODULE avenger.raster.mark_datashade;
+IMPORT MODULE avenger.raster.DatashadeScatter;
+FROM pts |> AGGREGATE mark_datashade(
+    x => x,
+    y => y,
+    opacity => 0.3,
+    scatter_threshold => 10,
+    scatter => NEW DatashadeScatter {
+        size: 40,
+        shape: NULL,
+        stroke: NULL,
+        stroke_width: NULL,
+        filled: NULL,
+        opacity: 0.9
+    }
+) AS chart;
+";
+    let top_analysis = analysis_in(&catalog, top_opacity_sql);
+    assert!(
+        top_analysis.diagnostics.is_empty(),
+        "{:?}",
+        top_analysis.diagnostics
+    );
+    let top_chart = first_chart(&top_analysis.run(&session()).await.unwrap()[0], "chart");
+    let top_eval = eval_chart(top_chart);
+    let top_syms = find_symbols(&top_eval.scene);
+    assert_eq!(top_syms.len(), 1);
+    assert!((top_syms[0].size.as_vec(1, None)[0] - 40.0).abs() < 1e-4);
+    assert!((fill_alpha(top_syms[0]) - 0.3).abs() < 1e-2);
+
+    let restyle_sql = "
+DECLARE brush SELECTION;
+IMPORT MODULE avenger.raster.mark_datashade;
+IMPORT MODULE avenger.raster.DatashadeScatter;
+IMPORT MODULE avenger.tools.*;
+FROM pts |> AGGREGATE mark_datashade(
+    x => xi,
+    y => yi,
+    opacity => CASE WHEN brush THEN value(1.0) ELSE value(0.2) END,
+    scatter_threshold => 10,
+    scatter => NEW DatashadeScatter {
+        size: 40,
+        shape: NULL,
+        stroke: NULL,
+        stroke_width: NULL,
+        filled: NULL,
+        opacity: 0.8
+    },
+    tools => [select(&brush, type => interval(channels => ['x']))]
+) AS chart;
+";
+    let restyle_analysis = analysis_in(&catalog, restyle_sql);
+    assert!(
+        restyle_analysis.diagnostics.is_empty(),
+        "{:?}",
+        restyle_analysis.diagnostics
+    );
+}

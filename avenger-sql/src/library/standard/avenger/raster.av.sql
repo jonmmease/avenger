@@ -7,6 +7,15 @@ CREATE PUBLIC TYPE RasterScale AS STRUCT<
   constant FLOAT64
 >;
 
+CREATE PUBLIC TYPE DatashadeScatter AS STRUCT<
+  size         FLOAT64,
+  shape        STRING,
+  stroke       STRING,
+  stroke_width FLOAT64,
+  filled       BOOL,
+  opacity      FLOAT64
+> OPTIONS (description = 'Styling overrides for the zoomed-in `mark_symbol` scatter layer of `mark_datashade`. Pass `NULL` for any field to keep its stylesheet default.');
+
 CREATE PUBLIC TYPE Raster1D<T = FLOAT64, X = FLOAT64> AS STRUCT<
   width    INT64,
   x_domain ARRAY<X>,
@@ -130,12 +139,15 @@ CREATE PUBLIC MARK mark_datashade<
     OPTIONS (description = 'Maximum raster grid height in pixels.'),
   scatter_threshold INT64 DEFAULT 10000 NOT AGGREGATE
     OPTIONS (description = 'Switch to an interactive `mark_symbol` scatterplot when the number of points in the active region drops to or below this threshold (`<= 0` disables switching).'),
+  scatter DatashadeScatter DEFAULT NULL NOT AGGREGATE
+    OPTIONS (description = 'Styling overrides for the zoomed-in `mark_symbol` scatter layer (pass `NEW DatashadeScatter { ... }`; `NULL` fields fall back to stylesheet defaults for `mark[roles~=datashade][role=scatter]`).'),
   detail COLUMNS DEFAULT []
     OPTIONS (description = 'Additional columns carried onto scatter points (for tooltips) when zoomed below `scatter_threshold`.'),
   tools ARRAY<TOOL> DEFAULT []
     OPTIONS (description = 'Plot and scatter-layer tools attached to this mark. Pass `navigate()` for interactive pan/zoom, `tooltip(...)` for hover tooltips when zoomed below `scatter_threshold`, or SQL `CREATE TOOL` overlays.')
 )
 OPTIONS (
+  stylesheet = './raster/mark_datashade.css',
   description = 'Interactive Datashader mark that bins rows on a viewport-reactive pixel grid and updates automatically on pan, zoom, and resize.'
 )
 BEGIN
@@ -339,8 +351,13 @@ BEGIN
                           color => color,
                           detail => detail,
                           tools => layer_tools(tools),
-                          size => value(20),
-                          opacity => value(COALESCE(opacity, 0.75))
+                          size => scatter.size,
+                          shape => scatter.shape,
+                          stroke => scatter.stroke,
+                          stroke_width => scatter.stroke_width,
+                          filled => scatter.filled,
+                          opacity => COALESCE(opacity, scatter.opacity),
+                          role => 'scatter'
                         ) AS pts
                    ) CROSS JOIN (
                      FROM GROUP ROWS
@@ -547,8 +564,13 @@ BEGIN
                           fill => fill(datum(1.0), scale => scale(type => 'linear', domain => [1.0, 2.0]), legend => FALSE),
                           detail => detail,
                           tools => layer_tools(tools),
-                          size => value(20),
-                          opacity => value(COALESCE(opacity, 0.75))
+                          size => scatter.size,
+                          shape => scatter.shape,
+                          stroke => scatter.stroke,
+                          stroke_width => scatter.stroke_width,
+                          filled => scatter.filled,
+                          opacity => COALESCE(opacity, scatter.opacity),
+                          role => 'scatter'
                         ) AS pts
                    )
                    |> SELECT layer(anchor, pts)
@@ -591,5 +613,5 @@ BEGIN
             )
           END
      )
-  |> SELECT IF(chart IS NULL, chart, layer(chart, tools => plot_tools(tools))) AS chart;
+  |> SELECT IF(chart IS NULL, chart, layer(chart, tools => plot_tools(tools), role => 'datashade')) AS chart;
 END;

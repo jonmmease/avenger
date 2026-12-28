@@ -867,6 +867,27 @@ fn an_element_of_an_array_completes_the_constructors_of_its_elements() {
 }
 
 #[test]
+fn mark_datashade_scatter_param_and_struct_fields_complete() {
+    let (params, _) = complete(
+        "IMPORT MODULE avenger.raster.mark_datashade;\n\
+         FROM penguins |> AGGREGATE mark_datashade(x => bill_length_mm, y => body_mass_g, $0) AS chart",
+    );
+    assert!(
+        item(&params, "scatter").is_some(),
+        "expected `scatter` parameter completion in mark_datashade: {:?}",
+        params.items
+    );
+    let (fields, _) = complete(
+        "IMPORT MODULE avenger.raster.DatashadeScatter;\n\
+         FROM one_row |> SELECT NEW DatashadeScatter { $0",
+    );
+    assert_eq!(
+        labels(&fields, CompletionKind::Field),
+        ["filled", "opacity", "shape", "size", "stroke", "stroke_width"]
+    );
+}
+
+#[test]
 fn the_items_of_each_kind_come_together() {
     for text in [
         "FROM penguins |> WHERE $0",
