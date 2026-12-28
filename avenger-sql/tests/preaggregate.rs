@@ -536,6 +536,36 @@ async fn preaggregates_filter(
 
 #[tokio::test]
 async fn aggregate_where_marks_pre_aggregate() {
+    // Direct filter-in-measure inside mark channels.
+    let direct_bar = "DECLARE brush SELECTION;\n\
+                      FROM penguins |> AGGREGATE mark_bar(x => species, y => COUNT(* WHERE brush)) AS chart";
+    preaggregates_filter(direct_bar, &islands(), &island_states(), 1).await;
+    preaggregates_filter(direct_bar, &masses(), &mass_states(), 1).await;
+
+    let direct_hist = "DECLARE brush SELECTION;\n\
+                       FROM penguins |> AGGREGATE mark_bar(\
+                         x => bin(bill_length_mm, maxbins => 20),\
+                         y => COUNT(* WHERE brush)\
+                       ) AS chart";
+    preaggregates_filter(direct_hist, &islands(), &island_states(), 1).await;
+    preaggregates_filter(direct_hist, &masses(), &mass_states(), 1).await;
+
+    let direct_ratio = "DECLARE brush SELECTION;\n\
+                        FROM penguins |> AGGREGATE mark_bar(\
+                          x => species,\
+                          y => COUNT(* WHERE brush) / COUNT(*)\
+                        ) AS chart";
+    preaggregates_filter(direct_ratio, &islands(), &island_states(), 1).await;
+    preaggregates_filter(direct_ratio, &masses(), &mass_states(), 1).await;
+
+    let direct_layered = "DECLARE brush SELECTION;\n\
+                          FROM penguins |> AGGREGATE layer(\
+                            mark_bar(x => species, y => COUNT(*)),\
+                            mark_bar(x => species, y => COUNT(* WHERE brush))\
+                          ) AS chart";
+    preaggregates_filter(direct_layered, &islands(), &island_states(), 1).await;
+    preaggregates_filter(direct_layered, &masses(), &mass_states(), 1).await;
+
     // Plain pipe AGGREGATE with WHERE modifier (COUNT(* WHERE brush)) preserving empty groups.
     let agg_where = "DECLARE brush SELECTION;\n\
                      FROM penguins |> AGGREGATE COUNT(* WHERE brush) AS picked, COUNT(*) AS total \

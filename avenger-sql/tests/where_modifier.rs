@@ -7,7 +7,7 @@ mod pass;
 
 use std::sync::Arc;
 
-use avenger_chart::{charts_from_arrow, Chart, Decode};
+use avenger_chart::{Chart, Decode, charts_from_arrow};
 use avenger_chart_datafusion::codec::{Hosts, PlanCodec};
 use avenger_selection::{Clause, Condition, Resolution, SelectionState};
 use avenger_sql::{
@@ -346,4 +346,34 @@ async fn by_only_considers_rows_in_the_selection() {
             format!("'{species}'")
         );
     }
+}
+
+#[test]
+fn channel_restyle_rejects_selection_inside_arm_or_aggregate_arg() {
+    let nested_in_arm = pass::errors(
+        "DECLARE brush SELECTION;
+         FROM penguins |> AGGREGATE mark_bar(
+           x => species,
+           y => CASE WHEN brush THEN COUNT(* WHERE brush) ELSE COUNT(*) END
+         ) AS chart",
+    );
+    assert!(
+        nested_in_arm.iter().any(|(msg, _)| msg.contains(
+            "the values of a restyle are values of the channel, which read no selection"
+        )),
+        "{nested_in_arm:?}"
+    );
+
+    let in_agg_arg = pass::errors(
+        "DECLARE brush SELECTION;
+         FROM penguins |> AGGREGATE mark_bar(
+           x => species,
+           y => SUM(CASE WHEN brush THEN 1 ELSE 0 END)
+         ) AS chart",
+    );
+    assert!(
+        in_agg_arg.iter().any(|(msg, _)| msg
+            .contains("a channel reads a selection through a CASE WHEN or an IF of selections")),
+        "{in_agg_arg:?}"
+    );
 }
