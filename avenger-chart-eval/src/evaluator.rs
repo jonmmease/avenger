@@ -1980,7 +1980,7 @@ impl ChartEvaluator {
             Some(position) => std::slice::from_ref(layers.get(position)?),
             None => layers,
         };
-        layers.iter().find_map(|layer| {
+        let column_of = |layer: &avenger_chart::resolve::Layer<'_>| {
             let encoding = layer.mark.encoding(channel)?;
             let column = match encoding.kind.as_ref()? {
                 encoding::Kind::DirectField(column) | encoding::Kind::ScaledField(column) => {
@@ -1993,7 +1993,17 @@ impl ChartEvaluator {
                 field => field.to_string(),
             };
             Some((column, recorded))
-        })
+        };
+        if layer.is_none() {
+            if let Some(found) = layers
+                .iter()
+                .filter(|layer| layer.layer.interactive())
+                .find_map(column_of)
+            {
+                return Some(found);
+            }
+        }
+        layers.iter().find_map(column_of)
     }
 
     /// The keys of the instances that a tool selects, for a tool of the plot at index `plot`, or

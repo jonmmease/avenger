@@ -441,6 +441,15 @@ fn a_tool_of_a_plot_selects_through_a_channel_that_its_layers_record_as_one_colu
         // A selection field gives the two layers one column.
         chart(Encoding::scaled_field("b").selection_field("a"), tool()).unwrap();
     }
+    // A non-interactive anchor layer does not conflict with an interactive layer's column.
+    let layers = [
+        CartesianLayer::symbol(points(), SymbolMark::builder().x("b").y("b")).interactive(false),
+        CartesianLayer::symbol(points(), SymbolMark::builder().x("a").y("b")),
+    ];
+    Chart::builder(Plot::cartesian(layers).id("plot").tools([boxed()]))
+        .selections([Selection::new("brush", SelectionResolution::Union)])
+        .build()
+        .unwrap();
 }
 
 #[test]

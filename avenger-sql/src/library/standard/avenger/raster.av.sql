@@ -1,7 +1,5 @@
 MODULE avenger.raster OPTIONS (description = 'Types and interactive Datashader mark for 1D and 2D pixel rasters produced by rasterize().');
 
-IMPORT MODULE avenger.tools.navigate;
-
 CREATE PUBLIC TYPE RasterScale AS STRUCT<
   type     STRING,
   base     FLOAT64,
@@ -46,7 +44,6 @@ CREATE PRIVATE FUNCTION _snap_axis(
   full_dom ARRAY<STRING>,
   max_bins INT64,
   raw_bins INT64,
-  nav_on BOOL,
   prev_in_scatter BOOL
 ) RETURNS STRUCT<dom ARRAY<STRING>, bins INT64> AS (
   (
@@ -58,11 +55,11 @@ CREATE PRIVATE FUNCTION _snap_axis(
          IF(full_dom IS NULL, CAST(NULL AS FLOAT64), SAFE_CAST(full_dom[OFFSET(1)] AS FLOAT64)) AS f1,
          IF(prev_dom IS NULL, CAST(NULL AS FLOAT64), SAFE_CAST(prev_dom[OFFSET(0)] AS FLOAT64)) AS p0,
          IF(prev_dom IS NULL, CAST(NULL AS FLOAT64), SAFE_CAST(prev_dom[OFFSET(1)] AS FLOAT64)) AS p1
-    |> EXTEND v1 - v0 AS span, GREATEST(v0, f0) AS vis_lo, LEAST(v1, f1) AS vis_hi, v0 > f0 OR v1 < f1 AS is_zoomed, COALESCE(nav_on, TRUE) AS nav_enabled
+    |> EXTEND v1 - v0 AS span, GREATEST(v0, f0) AS vis_lo, LEAST(v1, f1) AS vis_hi, v0 > f0 OR v1 < f1 AS is_zoomed
     |> EXTEND
-         IF(nav_enabled AND is_zoomed, 0.15 * span, 0.0) AS pad,
+         IF(is_zoomed, 0.15 * span, 0.0) AS pad,
          IF(
-           nav_enabled AND is_zoomed AND step > 0.0 AND span * 1.35 / step <= CAST(max_bins - 2 AS FLOAT64),
+           is_zoomed AND step > 0.0 AND span * 1.35 / step <= CAST(max_bins - 2 AS FLOAT64),
            0.05 * span,
            0.0
          ) AS refill_margin
@@ -129,12 +126,12 @@ CREATE PUBLIC MARK mark_datashade<
     OPTIONS (description = 'Maximum raster grid width in pixels.'),
   max_height INT64 DEFAULT 2048 NOT AGGREGATE
     OPTIONS (description = 'Maximum raster grid height in pixels.'),
-  navigate BOOL DEFAULT TRUE NOT AGGREGATE
-    OPTIONS (description = 'Enable interactive pan, zoom, and double-click reset.'),
   scatter_threshold INT64 DEFAULT 10000 NOT AGGREGATE
     OPTIONS (description = 'Switch to an interactive `mark_symbol` scatterplot when the number of points in the active region drops to or below this threshold (`<= 0` disables switching).'),
   detail COLUMNS DEFAULT []
-    OPTIONS (description = 'Additional columns carried onto scatter points (for tooltips) when zoomed below `scatter_threshold`.')
+    OPTIONS (description = 'Additional columns carried onto scatter points (for tooltips) when zoomed below `scatter_threshold`.'),
+  tools ARRAY<TOOL> DEFAULT []
+    OPTIONS (description = 'Plot and scatter-layer tools attached to this mark. Pass `navigate()` for interactive pan/zoom, `tooltip(...)` for hover tooltips when zoomed below `scatter_threshold`, or SQL `CREATE TOOL` overlays.')
 )
 OPTIONS (
   description = 'Interactive Datashader mark that bins rows on a viewport-reactive pixel grid and updates automatically on pan, zoom, and resize.'
@@ -276,11 +273,11 @@ BEGIN
   SET snap_dy = snap_steps.dy;
   SET snapped_x = _snap_axis(
     snap_dx, avenger.previous.snap_dx, avenger.previous.x_dom, avenger.previous.grid_w,
-    vp_x, full_x, max_width, raw_w, navigate, avenger.previous.in_scatter
+    vp_x, full_x, max_width, raw_w, avenger.previous.in_scatter
   );
   SET snapped_y = _snap_axis(
     snap_dy, avenger.previous.snap_dy, avenger.previous.y_dom, avenger.previous.grid_h,
-    vp_y, full_y, max_height, raw_h, navigate, avenger.previous.in_scatter
+    vp_y, full_y, max_height, raw_h, avenger.previous.in_scatter
   );
   SET prev_res = COALESCE(resolution, 1.0);
   SET x_dom = snapped_x.dom;
@@ -339,6 +336,7 @@ BEGIN
                           y => y(y, scale => scale(zero => FALSE)),
                           color => color,
                           detail => detail,
+                          tools => layer_tools(tools),
                           size => value(20),
                           opacity => value(0.75)
                         ) AS pts
@@ -542,6 +540,7 @@ BEGIN
                           y => y(y, scale => scale(zero => FALSE)),
                           fill => fill(datum(1.0), scale => scale(type => 'linear', domain => [1.0, 2.0]), legend => FALSE),
                           detail => detail,
+                          tools => layer_tools(tools),
                           size => value(20),
                           opacity => value(0.75)
                         ) AS pts
@@ -585,9 +584,5 @@ BEGIN
             )
           END
      )
-  |> IF navigate THEN (
-       |> SELECT IF(chart IS NULL, chart, layer(chart, tools => [navigate()])) AS chart
-     ) ELSE (
-       |> SELECT chart
-     );
+  |> SELECT IF(chart IS NULL, chart, layer(chart, tools => plot_tools(tools))) AS chart;
 END;

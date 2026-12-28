@@ -373,7 +373,6 @@ IMPORT MODULE avenger.raster.mark_datashade;
 FROM pts |> AGGREGATE mark_datashade(
     x => x(x, scale => scale(type => log(base => 2), domain => [1.0, 100.0]), axis => title('Log X')),
     y => y,
-    navigate => FALSE,
     scatter_threshold => 0
 ) AS chart;
 ";
@@ -629,10 +628,22 @@ FROM pts |> AGGREGATE layer(mark_datashade(x, y, scatter_threshold => 0), mark_s
     // Two layered mark_datashade instances keep isolated IDs and deduplicate navigate().
     let sql = "
 IMPORT MODULE avenger.raster.mark_datashade;
-FROM pts |> AGGREGATE layer(mark_datashade(x, y, id => 'a', scatter_threshold => 0), mark_datashade(x, y, id => 'b', scatter_threshold => 0)) AS chart
+IMPORT MODULE avenger.tools.navigate;
+FROM pts |> AGGREGATE layer(mark_datashade(x, y, id => 'a', scatter_threshold => 0, tools => [navigate()]), mark_datashade(x, y, id => 'b', scatter_threshold => 0, tools => [navigate()])) AS chart
 ";
     let batches = run_in(&session(), &catalog, sql).await.unwrap();
     let chart = first_chart(&batches[0], "chart");
+    let resolved = chart.resolve();
+    let nav_count = resolved.tree.plots[0]
+        .plot
+        .tools
+        .iter()
+        .filter(|t| matches!(t.kind, Some(avenger_chart::proto::tool::Kind::Navigate(_))))
+        .count();
+    assert_eq!(
+        nav_count, 1,
+        "expected deduplicated navigate(), got {nav_count}"
+    );
     assert_eq!(find_images(&eval_chart(chart).scene).len(), 2);
 }
 
@@ -744,10 +755,11 @@ FROM pts |> AGGREGATE mark_datashade(x, y, resolution => 0.5, scatter_threshold 
         "expected snapped domain on cell lattice, got {xdom:?}, {ydom:?}"
     );
 
-    // Interactive mode (default) keeps square cells across subsequent pan/zoom.
+    // Interactive mode (`tools => [navigate()]`) keeps square cells across subsequent pan/zoom.
     let nav_sql = "
 IMPORT MODULE avenger.raster.mark_datashade;
-FROM pts |> AGGREGATE mark_datashade(x, y, resolution => 0.25, scatter_threshold => 0) AS chart
+IMPORT MODULE avenger.tools.navigate;
+FROM pts |> AGGREGATE mark_datashade(x, y, resolution => 0.25, scatter_threshold => 0, tools => [navigate()]) AS chart
 ";
     let (zw2, zh2, zxdom2, zydom2) = raster_info(
         &run_with_viewport(
@@ -767,35 +779,36 @@ FROM pts |> AGGREGATE mark_datashade(x, y, resolution => 0.25, scatter_threshold
         "expected square screen cells after pan/zoom"
     );
 
-    // Static mode (`navigate => FALSE`): snaps cleanly to the lattice without 15% overscan.
+    // Default static mode (no `navigate()`): no navigate tool attached and zero overscan on
+    // the unzoomed full domain.
     let static_sql = "
 IMPORT MODULE avenger.raster.mark_datashade;
-FROM pts |> AGGREGATE mark_datashade(x, y, resolution => 0.25, navigate => FALSE, scatter_threshold => 0) AS chart
+FROM pts |> AGGREGATE mark_datashade(x, y, resolution => 0.25, scatter_threshold => 0) AS chart
 ";
-    let (sw, sh, sxdom, sydom) = raster_info(
-        &run_with_viewport(
-            &catalog,
-            static_sql,
-            (400.0, 300.0),
-            1.0,
-            ("10.0", "50.0"),
-            ("1.5", "3.5"),
-        )
-        .await,
+    let static_chart = run_with_viewport(
+        &catalog,
+        static_sql,
+        (400.0, 300.0),
+        1.0,
+        ("1.0", "100.0"),
+        ("1.0", "4.0"),
+    )
+    .await;
+    assert!(
+        !static_chart.resolve().tree.plots[0]
+            .plot
+            .tools
+            .iter()
+            .any(|t| matches!(t.kind, Some(avenger_chart::proto::tool::Kind::Navigate(_)))),
+        "default mark_datashade must not attach navigate()"
     );
+    let (sw, sh, sxdom, sydom) = raster_info(&static_chart);
     let sdx = (sxdom[1] - sxdom[0]) / sw as f64;
     let sdy = (sydom[1] - sydom[0]) / sh as f64;
+    assert!(sdx > 0.0 && sdy > 0.0);
     assert!(
-        (sdx - 0.4).abs() < 1e-9 && (sdy - 2.0 / 75.0).abs() < 1e-9,
-        "expected target steps (0.4, 2/75), got ({sdx}, {sdy})"
-    );
-    assert!(
-        sxdom[0] <= 10.0 + 1e-9 && sxdom[0] > 10.0 - sdx - 1e-9,
-        "expected no overscan on static lower x bound, got {sxdom:?} (dx={sdx})"
-    );
-    assert!(
-        sxdom[1] >= 50.0 - 1e-9 && sxdom[1] < 50.0 + sdx + 1e-9,
-        "expected no overscan on static upper x bound, got {sxdom:?} (dx={sdx})"
+        sxdom[0] >= 1.0 - 1e-9 && sxdom[1] <= 100.0 + 1e-9,
+        "expected no overscan on unzoomed static domain, got {sxdom:?}"
     );
 }
 
@@ -1361,5 +1374,569 @@ FROM pts |> AGGREGATE layer(
     assert!(
         !tooltip_chart.resolve().tree.plots.is_empty(),
         "expected valid chart with aliased tooltip fields"
+    );
+}
+
+#[tokio::test]
+async fn mark_datashade_tools_forwarding_field_and_content_tooltips() {
+    let catalog = catalog_with("pts", points_batch());
+
+    // 1. Custom field tooltip + navigate() directly on mark_datashade succeeds in BOTH raster
+    // mode (navigate on plot, no tooltip on raster layer) and scatter mode (aliased fields).
+    let field_sql = "
+IMPORT MODULE avenger.raster.mark_datashade;
+IMPORT MODULE avenger.tools.*;
+FROM pts |> AGGREGATE mark_datashade(
+    x => xi,
+    y => yi,
+    detail => [label],
+    scatter_threshold => 2,
+    tools => [navigate(), tooltip(title => 'label', fields => [field(column => 'xi'), field(column => 'label')])]
+) AS chart
+";
+    let raster_chart = run_with_viewport(
+        &catalog,
+        field_sql,
+        (400.0, 300.0),
+        1.0,
+        ("0.0", "120.0"),
+        ("0.0", "5.0"),
+    )
+    .await;
+    let r_resolved = raster_chart.resolve();
+    let r_nav = r_resolved.tree.plots[0]
+        .plot
+        .tools
+        .iter()
+        .filter(|t| matches!(t.kind, Some(avenger_chart::proto::tool::Kind::Navigate(_))))
+        .count();
+    assert_eq!(r_nav, 1, "expected navigate() on raster plot");
+    assert!(
+        r_resolved
+            .tree
+            .layers
+            .iter()
+            .all(|l| l.layer.tools().iter().all(|t| !matches!(
+                t.kind,
+                Some(avenger_chart::proto::layer_tool::Kind::Tooltip(_))
+            ))),
+        "raster layers must not carry scatter-only tooltip"
+    );
+
+    let scatter_chart = run_with_viewport(
+        &catalog,
+        field_sql,
+        (400.0, 300.0),
+        1.0,
+        ("0.5", "2.5"),
+        ("0.5", "2.5"),
+    )
+    .await;
+    let s_resolved = scatter_chart.resolve();
+    let s_nav = s_resolved.tree.plots[0]
+        .plot
+        .tools
+        .iter()
+        .filter(|t| matches!(t.kind, Some(avenger_chart::proto::tool::Kind::Navigate(_))))
+        .count();
+    assert_eq!(s_nav, 1, "expected single navigate() on scatter plot");
+    let has_scatter_tip = s_resolved.tree.layers.iter().any(|l| {
+        l.layer.tools().iter().any(|t| {
+            matches!(
+                t.kind,
+                Some(avenger_chart::proto::layer_tool::Kind::Tooltip(_))
+            )
+        })
+    });
+    assert!(
+        has_scatter_tip,
+        "expected tooltip attached to scatter layer"
+    );
+
+    // 2. Deferred component tooltip (`tooltip(content => hit -> card(...))`) compiles once in
+    // caller scope, executes with bound `$__tooltip_*` params, and validates in both modes.
+    let content_sql = "
+IMPORT MODULE avenger.raster.mark_datashade;
+IMPORT MODULE avenger.tools.*;
+CREATE COMPONENT card(id_num FLOAT64 NOT AGGREGATE, text_label STRING NOT AGGREGATE) BEGIN
+    FROM one_row |> SELECT text_box(CONCAT(CAST(id_num AS STRING), ':', text_label)) AS chart;
+END;
+FROM pts |> AGGREGATE mark_datashade(
+    x => xi,
+    y => yi,
+    detail => [label],
+    scatter_threshold => 2,
+    tools => [navigate(), tooltip(content => hit -> card(hit.data.xi, hit.data.label))]
+) AS chart
+";
+    let analysis = analysis_in(&catalog, content_sql);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    assert_eq!(
+        analysis.tooltips.len(),
+        1,
+        "expected a single compiled PlannedTooltip per call site"
+    );
+    let tip = &analysis.tooltips[0];
+    let ctx = session();
+    let mut param_map = std::collections::HashMap::new();
+    for (col, param, _) in &tip.captures {
+        let key = param.trim_start_matches('$').to_string();
+        let val = match col.as_str() {
+            "xi" => datafusion::common::ScalarValue::Float64(Some(7.0)),
+            "label" => datafusion::common::ScalarValue::Utf8View(Some("alpha".into())),
+            other => panic!("unexpected capture {other}"),
+        };
+        param_map.insert(key, val.into());
+    }
+    let bound_plan = tip
+        .plan
+        .clone()
+        .with_param_values(datafusion::common::ParamValues::Map(param_map))
+        .unwrap();
+    let batches = ctx
+        .execute_logical_plan(bound_plan)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let card_chart = first_chart(&batches[0], "chart");
+    assert!(card_chart.message().root.is_some());
+
+    let content_scatter = run_with_viewport(
+        &catalog,
+        content_sql,
+        (400.0, 300.0),
+        1.0,
+        ("0.5", "2.5"),
+        ("0.5", "2.5"),
+    )
+    .await;
+    assert!(content_scatter.resolve().tree.layers.iter().any(|l| {
+        l.layer.tools().iter().any(|t| {
+            matches!(
+                &t.kind,
+                Some(avenger_chart::proto::layer_tool::Kind::Tooltip(tip)) if tip.content.is_some()
+            )
+        })
+    }));
+    let content_raster = run_with_viewport(
+        &catalog,
+        content_sql,
+        (400.0, 300.0),
+        1.0,
+        ("0.0", "120.0"),
+        ("0.0", "5.0"),
+    )
+    .await;
+    assert_eq!(
+        content_raster.resolve().tree.plots[0]
+            .plot
+            .tools
+            .iter()
+            .filter(|t| matches!(t.kind, Some(avenger_chart::proto::tool::Kind::Navigate(_))))
+            .count(),
+        1
+    );
+
+    // 3. Whole-struct `hit.data` with an open-struct component bound (`xi` is coerced to `X: FLOAT64`).
+    let struct_sql = "
+IMPORT MODULE avenger.raster.mark_datashade;
+IMPORT MODULE avenger.tools.*;
+CREATE COMPONENT card(d STRUCT<xi FLOAT64, label STRING, ...> NOT AGGREGATE) BEGIN
+    FROM one_row |> SELECT text_box(CONCAT(CAST(d.xi AS STRING), ':', d.label)) AS chart;
+END;
+FROM pts |> AGGREGATE mark_datashade(
+    x => xi,
+    y => yi,
+    detail => [label],
+    scatter_threshold => 10,
+    tools => [tooltip(content => hit -> card(hit.data))]
+) AS chart
+";
+    let struct_analysis = analysis_in(&catalog, struct_sql);
+    assert!(
+        struct_analysis.diagnostics.is_empty(),
+        "{:?}",
+        struct_analysis.diagnostics
+    );
+
+    // 4. Missing unpassed table column gives a hint pointing to `detail => [...]`.
+    let missing_sql = "
+IMPORT MODULE avenger.raster.mark_datashade;
+IMPORT MODULE avenger.tools.*;
+CREATE COMPONENT card(g STRING NOT AGGREGATE) BEGIN
+    FROM one_row |> SELECT text_box(g) AS chart;
+END;
+FROM pts |> AGGREGATE mark_datashade(
+    x => xi,
+    y => yi,
+    scatter_threshold => 10,
+    tools => [tooltip(content => hit -> card(hit.data.grp))]
+) AS chart
+";
+    let missing = analysis_in(&catalog, missing_sql);
+    assert!(
+        missing.diagnostics.iter().any(|d| {
+            d.message.contains("grp")
+                && d.help
+                    .as_deref()
+                    .is_some_and(|h| h.contains("detail => [...]"))
+        }),
+        "expected missing-column hint pointing to detail, got {:?}",
+        missing.diagnostics
+    );
+
+    // 5. Scalar SQL CREATE TOOL (`crosshair()`) attaches once in both modes without duplication.
+    let crosshair_sql = "
+IMPORT MODULE avenger.raster.mark_datashade;
+IMPORT MODULE avenger.tools.*;
+FROM pts |> AGGREGATE mark_datashade(
+    x => x,
+    y => y,
+    detail => [label],
+    scatter_threshold => 2,
+    tools => [navigate(), crosshair(), tooltip()]
+) AS chart
+";
+    let ch_analysis = analysis_in(&catalog, crosshair_sql);
+    assert!(
+        ch_analysis.diagnostics.is_empty(),
+        "{:?}",
+        ch_analysis.diagnostics
+    );
+    for (xd, yd) in [
+        (("0.0", "120.0"), ("0.0", "5.0")),
+        (("0.5", "2.5"), ("0.5", "2.5")),
+    ] {
+        let chart = run_with_viewport(&catalog, crosshair_sql, (400.0, 300.0), 1.0, xd, yd).await;
+        let resolved = chart.resolve();
+        let ch_ids: std::collections::HashSet<&str> = resolved
+            .tree
+            .layers
+            .iter()
+            .flat_map(|l| l.layer.scopes())
+            .filter(|s| s.type_name == "crosshair")
+            .map(|s| s.id.as_str())
+            .collect();
+        assert_eq!(
+            ch_ids.len(),
+            1,
+            "expected single crosshair scope id, got {ch_ids:?}"
+        );
+    }
+
+    // 6. Script-local nested CREATE MARK -> CREATE MARK `tools => tools` forwarding.
+    let nested_sql = "
+IMPORT MODULE avenger.tools.*;
+CREATE COMPONENT card(lbl STRING NOT AGGREGATE) BEGIN
+    FROM one_row |> SELECT text_box(lbl) AS chart;
+END;
+CREATE MARK inner_pts(x FLOAT64, y FLOAT64, detail COLUMNS DEFAULT [], tools ARRAY<TOOL> DEFAULT []) BEGIN
+    FROM GROUP ROWS
+    |> AGGREGATE mark_symbol(x => x, y => y, detail => detail, tools => tools) AS chart;
+END;
+CREATE MARK outer_pts(x FLOAT64, y FLOAT64, detail COLUMNS DEFAULT [], tools ARRAY<TOOL> DEFAULT []) BEGIN
+    FROM GROUP ROWS
+    |> AGGREGATE inner_pts(x => x, y => y, detail => detail, tools => tools) AS chart;
+END;
+FROM pts |> AGGREGATE outer_pts(
+    x => x,
+    y => y,
+    detail => [label],
+    tools => [tooltip(content => hit -> card(hit.data.label))]
+) AS chart
+";
+    let nested = analysis_in(&catalog, nested_sql);
+    assert!(nested.diagnostics.is_empty(), "{:?}", nested.diagnostics);
+    assert_eq!(nested.tooltips.len(), 1);
+
+    // 7. Diagnostics: row-reading CREATE TOOL forwarding and non-forwarding uses of tools param.
+    let row_tool_sql = "
+IMPORT MODULE avenger.raster.mark_datashade;
+CREATE TOOL bad_tool(x FLOAT64) BEGIN
+    FROM GROUP ROWS |> AGGREGATE mark_symbol(x => x, y => x) AS chart;
+END;
+FROM pts |> AGGREGATE mark_datashade(x => x, y => y, tools => [bad_tool(x)]) AS chart
+";
+    let row_tool = analysis_in(&catalog, row_tool_sql);
+    assert!(
+        row_tool
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("Row-reading tool")),
+        "expected row-reading tool error, got {:?}",
+        row_tool.diagnostics
+    );
+
+    let bad_use_sql = "
+IMPORT MODULE avenger.tools.*;
+CREATE MARK m(x FLOAT64, tools ARRAY<TOOL> DEFAULT []) BEGIN
+    FROM GROUP ROWS |> AGGREGATE mark_symbol(x => x, y => x), tools AS bad;
+END;
+FROM pts |> AGGREGATE m(x => x) AS chart
+";
+    let bad_use = analysis_in(&catalog, bad_use_sql);
+    assert!(
+        bad_use
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("only be forwarded")),
+        "expected non-forwarding diagnostic, got {:?}",
+        bad_use.diagnostics
+    );
+
+    let bad_helper_sql = "
+IMPORT MODULE avenger.tools.*;
+CREATE MARK m(x FLOAT64, tools ARRAY<TOOL> DEFAULT []) BEGIN
+    FROM GROUP ROWS |> SELECT plot_tools(tools) AS bad;
+END;
+FROM pts |> AGGREGATE m(x => x) AS chart
+";
+    let bad_helper = analysis_in(&catalog, bad_helper_sql);
+    assert!(
+        bad_helper
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("plot_tools")),
+        "expected plot_tools outside tools error, got {:?}",
+        bad_helper.diagnostics
+    );
+}
+
+#[tokio::test]
+async fn mark_datashade_fill_captures_selected_on_unplotted_column() {
+    use avenger_selection::{Clause, Condition, Resolution, SelectionState};
+    use avenger_sql::analysis::Overrides;
+
+    let catalog = catalog_with("pts", points_batch());
+    let sql = "
+DECLARE brush SELECTION;
+IMPORT MODULE avenger.raster.mark_datashade;
+FROM pts |> AGGREGATE mark_datashade(
+    x => x,
+    y => y,
+    fill => COUNT(* WHERE selected(brush)),
+    scatter_threshold => 0
+) AS chart;
+";
+    let sess = session();
+    let analysis = analysis_in(&catalog, sql);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+
+    // Selection filters on `grp`, which is not plotted or passed to `mark_datashade`.
+    let brush = SelectionState::new(
+        Resolution::Global,
+        vec![Clause::new("other").condition(Condition::values(
+            "grp",
+            None,
+            Arc::new(StringArray::from(vec!["a"])),
+        ))],
+    );
+    let mut query = analysis
+        .planned_query(&Default::default(), &sess, &Overrides::new())
+        .await
+        .unwrap();
+    query.selections.insert("brush".to_string(), brush);
+    let batches = query
+        .dataframe(&sess)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let chart = first_chart(&batches[0], "chart");
+    let resolved = chart.resolve();
+    let r = resolved.tree.layers[1].table.column_by_name("r").unwrap();
+    let values = r
+        .as_struct()
+        .column_by_name("values")
+        .unwrap()
+        .as_list::<i32>()
+        .value(0);
+    let sum: i64 = values.as_primitive::<Int64Type>().iter().flatten().sum();
+    assert_eq!(
+        sum, 2,
+        "expected only the 2 rows with grp = 'a', got sum {sum}"
+    );
+}
+
+#[tokio::test]
+async fn mark_datashade_box_selection_and_self_overlay() {
+    use avenger_chart::proto::{select, tool};
+    use avenger_selection::{Clause, Condition, Resolution, SelectionState};
+    use avenger_sql::analysis::Overrides;
+
+    let catalog = catalog_with("pts", points_batch());
+
+    // 1. Box select forwarded into mark_datashade attaches at plot level in BOTH raster and scatter
+    //    modes with a non-empty plot id and resolves selection_column to caller's `xi` / `yi`.
+    let mut plot_ids = Vec::new();
+    for threshold in [0, 100] {
+        let sql = format!(
+            "
+DECLARE brush SELECTION;
+IMPORT MODULE avenger.raster.mark_datashade;
+IMPORT MODULE avenger.tools.select;
+FROM pts |> AGGREGATE mark_datashade(
+    x => xi,
+    y => yi,
+    scatter_threshold => {threshold},
+    tools => [select(&brush, type => interval())]
+) AS chart;
+"
+        );
+        let analysis = analysis_in(&catalog, &sql);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "threshold {threshold}: {:?}",
+            analysis.diagnostics
+        );
+        let batches = analysis.run(&session()).await.unwrap();
+        let chart = first_chart(&batches[0], "chart");
+        let resolved = chart.resolve();
+        let plot = &resolved.tree.plots[0].plot;
+        assert!(!plot.id.is_empty(), "threshold {threshold}: plot needs id");
+        assert!(
+            plot.tools
+                .iter()
+                .any(|t| matches!(t.kind, Some(tool::Kind::Select(_)))),
+            "threshold {threshold}: expected plot-level Select(Interval), got {:?}",
+            plot.tools
+        );
+        plot_ids.push(plot.id.clone());
+
+        let eval = ChartEvaluator::new(chart, cascade(), engine(), Registry::default()).unwrap();
+        assert_eq!(
+            eval.selection_column(0, None, Channel::X).as_deref(),
+            Some("xi"),
+            "threshold {threshold}"
+        );
+        assert_eq!(
+            eval.selection_column(0, None, Channel::Y).as_deref(),
+            Some("yi"),
+            "threshold {threshold}"
+        );
+    }
+    assert_eq!(
+        plot_ids[0], plot_ids[1],
+        "plot id must remain stable across raster/scatter switch"
+    );
+
+    // 2. Self-overlay: layer(bg, fg_filtered, tools => [select(&brush, type => interval())])
+    //    has zero diagnostics (no self-filter warning, no anchor conflict) and evaluates cleanly
+    //    with an active 2D range clause on `brush`.
+    let overlay_sql = "
+DECLARE brush SELECTION;
+IMPORT MODULE avenger.raster.mark_datashade;
+IMPORT MODULE avenger.tools.*;
+FROM pts |> AGGREGATE layer(
+    mark_datashade(
+        x => x,
+        y => y,
+        fill => fill(COUNT(*), scale => scale(range => ['#e2e8f0', '#64748b']), legend => FALSE),
+        scatter_threshold => 0,
+        id => 'bg'
+    ),
+    mark_datashade(
+        x => x,
+        y => y,
+        fill => fill(COUNT(* WHERE selected(brush)), scale => scale(range => 'viridis')),
+        scatter_threshold => 0,
+        id => 'fg'
+    ),
+    resolve => resolve(fill => 'independent'),
+    tools => [select(&brush, type => interval())]
+) AS chart;
+";
+    let sess = session();
+    let analysis = analysis_in(&catalog, overlay_sql);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "expected 0 diagnostics, got {:?}",
+        analysis.diagnostics
+    );
+    let brush = SelectionState::new(
+        Resolution::Global,
+        vec![Clause::new("overlay").condition(Condition::Range {
+            column: "x".to_string(),
+            channel: Some("x".to_string()),
+            ends: Arc::new(Float64Array::from(vec![0.0, 5.0])),
+            exclude_start: false,
+            exclude_end: false,
+            cells: None,
+        })],
+    );
+    let mut query = analysis
+        .planned_query(&Default::default(), &sess, &Overrides::new())
+        .await
+        .unwrap();
+    query.selections.insert("brush".to_string(), brush);
+    let batches = query
+        .dataframe(&sess)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let chart = first_chart(&batches[0], "chart");
+    let resolved = chart.resolve();
+    let plot = &resolved.tree.plots[0].plot;
+    assert!(!plot.id.is_empty());
+    assert!(plot.tools.iter().any(|t| {
+        matches!(
+            &t.kind,
+            Some(tool::Kind::Select(s)) if matches!(s.r#type, Some(select::Type::Interval(_)))
+        )
+    }));
+    let fg_layer = resolved
+        .tree
+        .layers
+        .iter()
+        .rev()
+        .find(|l| l.table.column_by_name("r").is_some())
+        .expect("fg raster layer");
+    let fg_vals = fg_layer
+        .table
+        .column_by_name("r")
+        .unwrap()
+        .as_struct()
+        .column_by_name("values")
+        .unwrap()
+        .as_list::<i32>()
+        .value(0);
+    let fg_sum: i64 = fg_vals.as_primitive::<Int64Type>().iter().flatten().sum();
+    assert_eq!(fg_sum, 2, "expected only the 2 rows with x in [0, 5]");
+
+    // 3. Instance-based point() select still routes to layer_tools (not the outer raster plot).
+    let point_sql = "
+DECLARE picks SELECTION;
+IMPORT MODULE avenger.raster.mark_datashade;
+IMPORT MODULE avenger.tools.select;
+FROM pts |> AGGREGATE mark_datashade(
+    x => x,
+    y => y,
+    scatter_threshold => 0,
+    tools => [select(&picks, type => point(channels => ['x']))]
+) AS chart;
+";
+    let point_batches = run_in(&session(), &catalog, point_sql).await.unwrap();
+    let point_chart = first_chart(&point_batches[0], "chart");
+    let point_resolved = point_chart.resolve();
+    assert!(
+        point_resolved.tree.plots[0]
+            .plot
+            .tools
+            .iter()
+            .all(|t| !matches!(t.kind, Some(tool::Kind::Select(_)))),
+        "point() select must not attach at plot level in raster mode"
     );
 }

@@ -654,6 +654,23 @@ impl Pass<'_> {
                 if let Some(res) = self.tooltip_path_expr(&p, scope) {
                     return res;
                 }
+                if let Some(names) = p.names() {
+                    if let [name] = names.as_slice() {
+                        if self
+                            .bound_tools
+                            .iter()
+                            .any(|(n, _)| n.eq_ignore_ascii_case(name))
+                        {
+                            self.error(
+                                p.syntax().text_range(),
+                                format!(
+                                    "Tool parameter `{name}` can only be forwarded to `tools => ...` of a mark, `layer`, or component"
+                                ),
+                            );
+                            return None;
+                        }
+                    }
+                }
                 self.path(&p, scope)
             }
             ast::Expr::FieldExpr(field) => {
@@ -3904,10 +3921,22 @@ impl Pass<'_> {
                         (false, path_range, &constructed, Some(fills), Some(builtin))
                     }
                     None => {
-                        if let Some(message) = (argument.as_ref()).and_then(|argument| {
+                        if self.in_tools_array_element(call) {
+                            if let Some(ctor) = library.constructor(builtin.name) {
+                                constructed = ctor.clone();
+                                (false, path_range, &constructed, None, Some(builtin))
+                            } else {
+                                self.error(
+                                    range,
+                                    format!("`{display}(...)` is not a valid plot tool"),
+                                );
+                                return None;
+                            }
+                        } else if let Some(message) = (argument.as_ref()).and_then(|argument| {
                             self.misplaced_builtin_tool(argument, call, builtin.name)
                         }) {
                             self.error(range, message);
+                            return None;
                         } else {
                             self.report(
                                 range,
@@ -3916,8 +3945,8 @@ impl Pass<'_> {
                                 ),
                             )
                             .help(format!("pass it in `tools => [{display}(...)]`"));
+                            return None;
                         }
-                        return None;
                     }
                 }
             }
@@ -3986,6 +4015,7 @@ impl Pass<'_> {
                     // knows built-in constructor functions).
                     let in_host_array =
                         super::component::in_host_array(call, library::avenger::TOOLS, library)
+                            || self.in_tools_array_element(call)
                             || super::component::in_host_array(
                                 call,
                                 library::avenger::CONTROLS,
@@ -4159,6 +4189,16 @@ impl Pass<'_> {
                 form: function.signatures()[0].text.clone().into(),
             });
             return self.argument_title(call);
+        }
+        if matches!(function.name.as_str(), "plot_tools" | "layer_tools") {
+            self.error(
+                range,
+                format!(
+                    "`{}(...)` can only be used in `tools => ...` of a mark, `layer`, or component",
+                    function.name
+                ),
+            );
+            return None;
         }
         if function.name == "selected" {
             return self.selected_call(call, scope, range);
@@ -4461,6 +4501,7 @@ impl Pass<'_> {
         let mut layer_positional = 0usize;
         let mut pending_tooltips: Vec<(ast::CallExpr, TextRange)> = Vec::new();
         let mut pending_tools_arg: Option<(Option<String>, TextRange, TextRange, Vec<Expr>)> = None;
+        let mut forwarded_selects: Vec<super::component::ForwardedSelect> = Vec::new();
         let mut tooltip_extras: Vec<String> = Vec::new();
         let single_call_name = |expr: &ast::Expr| -> Option<String> {
             let ast::Expr::CallExpr(call) = expr else {
@@ -4627,6 +4668,40 @@ impl Pass<'_> {
                     continue;
                 }
                 seen_tools = true;
+                if let Some(forwarded) = self.resolve_bound_tools_expr(&value) {
+                    match forwarded {
+                        Some(bound) => {
+                            let builtin_tools = bound.all_builtin();
+                            if !builtin_tools.is_empty() {
+                                match self.common(
+                                    builtin_tools,
+                                    value.syntax().text_range(),
+                                    "The elements of an array",
+                                    arg_scope,
+                                ) {
+                                    Some((elements, ty)) => {
+                                        let list_ty = Ty::Array(Box::new(ty)).arrow();
+                                        args.push((
+                                            named,
+                                            Arg::Value(cast(make_array(elements), list_ty)),
+                                        ));
+                                        ranges.push(arg_range);
+                                        strings.push(None);
+                                    }
+                                    None => ok = false,
+                                }
+                            } else if bound.attached.is_empty() {
+                                args.push((named, Arg::Value(library::empty_array())));
+                                ranges.push(arg_range);
+                                strings.push(None);
+                            }
+                            forwarded_selects.extend(bound.all_select_calls());
+                            attached.extend(bound.attached);
+                        }
+                        None => ok = false,
+                    }
+                    continue;
+                }
                 match &value {
                     ast::Expr::Literal(lit) if lit.kind() == Some(LiteralKind::Null) => {
                         args.push((named, Arg::Value(Expr::Literal(ScalarValue::Null, None))));
@@ -4985,7 +5060,8 @@ impl Pass<'_> {
             // The selection that a select tool writes, by its name.
             let writes = fills
                 .as_ref()
-                .is_some_and(|fills| fills.builds.constructor == "select");
+                .is_some_and(|fills| fills.builds.constructor == "select")
+                || builtin_used.is_some_and(|b| b.is_tool() && b.name == "select");
             if writes && param_is("selection") {
                 self.target_marker(marker.as_ref(), &value, fname);
                 match self.written_selection(&value) {
@@ -5130,10 +5206,11 @@ impl Pass<'_> {
                     }
                 }
             }
-            let generated = self.generated_id(list.as_ref(), fname, range);
+            let generated = self.generated_id(list.as_ref(), &forwarded_selects, fname, range);
             self.mark_keys(list.as_ref(), &written, arg_scope.schema);
             self.mark_selections(
                 list.as_ref(),
+                &forwarded_selects,
                 &written,
                 generated.as_deref(),
                 range,
@@ -5161,8 +5238,21 @@ impl Pass<'_> {
                 function.name.as_str(),
                 "popup" | "button" | "listbox" | "text_field"
             );
-            let generated = (action && super::selection::named(list.as_ref(), "id").is_none())
-                .then(|| self.next_id(fname, range));
+            let generated = if function.name == "layer" {
+                self.generated_id(list.as_ref(), &forwarded_selects, fname, range)
+            } else {
+                (action && super::selection::named(list.as_ref(), "id").is_none())
+                    .then(|| self.next_id(fname, range))
+            };
+            if function.name == "layer" {
+                self.layer_selections(
+                    list.as_ref(),
+                    &forwarded_selects,
+                    generated.as_deref(),
+                    range,
+                    arg_scope,
+                );
+            }
             self.owner_id(list.as_ref(), generated.as_deref(), owner, range);
             if matches!(function.name.as_str(), "listbox" | "text_field") {
                 self.event_mark(
@@ -5621,6 +5711,19 @@ impl Pass<'_> {
             Planned::Scalar(expr) => match fills {
                 // A constructor one level down, in the parameter's own constructor.
                 Some(fills) => self.wrap(expr, &fills, argument.as_ref(), range, schema),
+                None if builtin_used.is_some_and(|b| b.is_tool()) => {
+                    let part = builtin_used.unwrap().name.to_string();
+                    let tool = self.library.constructor("tool")?.clone();
+                    let args = vec![(Some(part), Arg::Value(expr))];
+                    match tool.plan(args, false, false, self.context(schema)) {
+                        Ok(Planned::Scalar(wrapped)) => Some(wrapped),
+                        Ok(_) => None,
+                        Err(error) => {
+                            self.error(range, error.message);
+                            None
+                        }
+                    }
+                }
                 None => Some(expr),
             },
             Planned::Aggregate {

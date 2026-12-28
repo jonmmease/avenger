@@ -3082,6 +3082,11 @@ pub(crate) struct Pass<'a> {
     /// Active `MEASURE<T>` parameters bound in the current component, tool, or aggregate
     /// function body.
     measure_params: Vec<measure_params::BoundMeasureParam>,
+    /// Active `ARRAY<TOOL>` parameters bound in the current mark or component body.
+    bound_tools: Vec<(String, component::BoundTools)>,
+    /// The `ArrayExpr` range of a `CREATE MARK` / `CREATE COMPONENT` `ARRAY<TOOL>` argument
+    /// currently being bound, so direct element calls know they sit inside `tools => [...]`.
+    in_tools_array: Option<TextRange>,
     /// Monotonic counter for `GROUP ROWS` `COLUMNS` parameter origin ids (counts down from
     /// `usize::MAX` so ids never collide with table-function `self.bodies`).
     group_column_scope_seq: usize,
@@ -3288,6 +3293,8 @@ impl<'a> Pass<'a> {
             resolved: script::Resolved::default(),
             params: Vec::new(),
             measure_params: Vec::new(),
+            bound_tools: Vec::new(),
+            in_tools_array: None,
             group_column_scope_seq: 0,
             param_bounds: Vec::new(),
             locals: Vec::new(),
@@ -3458,13 +3465,18 @@ impl Pass<'_> {
                         let group_cols = (pass.bindings[parent].as_ref())
                             .map(|bindings| bindings.group_columns.clone())
                             .unwrap_or_default();
+                        let btools = (pass.bindings[parent].as_ref())
+                            .map(|bindings| bindings.bound_tools.clone())
+                            .unwrap_or_default();
                         let saved = std::mem::replace(&mut pass.params, params);
                         let saved_bounds = std::mem::replace(&mut pass.param_bounds, bounds);
                         let saved_aggs = std::mem::replace(&mut pass.measure_params, aggs);
                         let saved_cols = std::mem::replace(&mut pass.table_columns, group_cols);
+                        let saved_tools = std::mem::replace(&mut pass.bound_tools, btools);
                         let planned = pass.in_component_scope(parent, |pass| {
                             pass.inlined(&prefix, at, |pass| pass.instance_head(*instance))
                         });
+                        pass.bound_tools = saved_tools;
                         pass.table_columns = saved_cols;
                         pass.measure_params = saved_aggs;
                         pass.param_bounds = saved_bounds;
@@ -3515,14 +3527,19 @@ impl Pass<'_> {
                 let group_cols = (pass.bindings[*instance].as_ref())
                     .map(|bindings| bindings.group_columns.clone())
                     .unwrap_or_default();
+                let btools = (pass.bindings[*instance].as_ref())
+                    .map(|bindings| bindings.bound_tools.clone())
+                    .unwrap_or_default();
                 let saved = std::mem::replace(&mut pass.params, params);
                 let saved_bounds = std::mem::replace(&mut pass.param_bounds, bounds);
                 let saved_aggs = std::mem::replace(&mut pass.measure_params, aggs);
                 let saved_cols = std::mem::replace(&mut pass.table_columns, group_cols);
+                let saved_tools = std::mem::replace(&mut pass.bound_tools, btools);
 
                 let planned = pass.in_state_scope(*instance, |pass| {
                     pass.inlined(&prefix, at, |pass| pass.script_statement(stmt, data))
                 });
+                pass.bound_tools = saved_tools;
                 pass.table_columns = saved_cols;
                 pass.measure_params = saved_aggs;
                 pass.param_bounds = saved_bounds;

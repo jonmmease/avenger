@@ -694,7 +694,44 @@ impl Validator {
 
     /// The mode of a parameter of a component: a target takes no `DEFAULT` and no `NOT
     /// AGGREGATE`, and a selection target is `INOUT`.
-    fn component_parameter(&mut self, parameter: &ast::Parameter) {
+    fn component_parameter(&mut self, parameter: &ast::Parameter, kind: ast::ComponentKind) {
+        if let Some(ty) = parameter.param_type() {
+            if ty.is_bare_tool() {
+                self.error(
+                    DiagnosticCode::InvalidStatement,
+                    ty.range(),
+                    "bare `TOOL` is not supported as a parameter type",
+                )
+                .help("write `ARRAY<TOOL>` for a tool list parameter");
+                return;
+            }
+            if ty.is_tool_array() {
+                if kind == ast::ComponentKind::Tool {
+                    self.error(
+                        DiagnosticCode::InvalidStatement,
+                        ty.range(),
+                        "a TOOL cannot declare an ARRAY<TOOL> parameter",
+                    );
+                }
+                if let Some(mode) = parameter.mode() {
+                    if mode.kind() != IN_KW {
+                        self.error(
+                            DiagnosticCode::InvalidStatement,
+                            mode.text_range(),
+                            "an ARRAY<TOOL> parameter must be IN",
+                        );
+                    }
+                }
+                if let Some(range) = tokens_range(parameter.syntax(), &[NOT_KW], AGGREGATE_KW) {
+                    self.error(
+                        DiagnosticCode::InvalidStatement,
+                        range,
+                        "NOT AGGREGATE does not apply to an ARRAY<TOOL> parameter",
+                    );
+                }
+                return;
+            }
+        }
         if let Some(ast::ParamType::StreamType(stream)) = parameter.param_type() {
             if let Some(list) = stream.column_list() {
                 self.stream_columns(&list);
@@ -853,11 +890,11 @@ impl Validator {
             }
         }
         let Some(function) = ast::CreateFunctionStmt::cast(owner.clone()) else {
-            let noun = match ast::CreateComponentStmt::cast(owner) {
-                Some(component) => component.kind().title(),
-                None => "Component",
-            };
-            self.component_parameter(&parameter);
+            let kind = ast::CreateComponentStmt::cast(owner)
+                .map(|component| component.kind())
+                .unwrap_or(ast::ComponentKind::Component);
+            let noun = kind.title();
+            self.component_parameter(&parameter, kind);
             self.parameter_defaults(&parameter, noun);
             if let Some(ty) = table {
                 self.table_parameter(&ty);
@@ -876,6 +913,16 @@ impl Validator {
                 DiagnosticCode::InvalidStatement,
                 stream.range(),
                 "a stream parameter belongs to a component or tool",
+            );
+        }
+        if let Some(ty) = parameter
+            .param_type()
+            .filter(|ty| ty.is_tool_array() || ty.is_bare_tool())
+        {
+            self.error(
+                DiagnosticCode::InvalidStatement,
+                ty.range(),
+                "an ARRAY<TOOL> parameter belongs to a component or mark",
             );
         }
         let kind = function.function_kind();

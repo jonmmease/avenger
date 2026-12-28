@@ -258,7 +258,7 @@ fn literal(ty: &Ty, vars: &[(String, Vec<Ty>)]) -> String {
             Some((_, set)) if !set.is_empty() => literal(&set[0], vars),
             _ => "1".to_string(),
         },
-        Ty::Int64 | Ty::Any | Ty::Null | Ty::Table => "1".to_string(),
+        Ty::Int64 | Ty::Any | Ty::Null | Ty::Table | Ty::Tool => "1".to_string(),
     }
 }
 
@@ -315,6 +315,7 @@ fn call_of(signature: &Signature, wrapped: bool, chained: bool) -> String {
                 ),
             },
             Accept::Part(_) => "DAY".to_string(),
+            Accept::Columns(_) => "[]".to_string(),
         };
         if wrap {
             value = format!("ANY_VALUE({value})");

@@ -1520,6 +1520,27 @@ impl Document {
             {
                 continue;
             }
+            if matches!(function.name.as_str(), "plot_tools" | "layer_tools")
+                && !token_before(root, start).is_some_and(|t| {
+                    t.parent_ancestors().any(|n| {
+                        ast::NamedArg::cast(n.clone()).is_some_and(|arg| {
+                            arg.name_ref()
+                                .and_then(|name| name.text())
+                                .is_some_and(|name| name.eq_ignore_ascii_case("tools"))
+                        })
+                    }) && t.parent_ancestors().any(|n| {
+                        ast::CreateComponentStmt::cast(n).is_some_and(|create| {
+                            create
+                                .param_list()
+                                .into_iter()
+                                .flat_map(|list| list.parameters())
+                                .any(|p| p.is_tool_array_param())
+                        })
+                    })
+                })
+            {
+                continue;
+            }
             if function.name == "STREAM_REDUCE"
                 && !token_before(root, start).is_some_and(|t| {
                     t.parent_ancestors().any(|n| {
@@ -2078,37 +2099,50 @@ impl Document {
         let Some(param) = named.name_ref().and_then(|name| name.text()) else {
             return false;
         };
-        let Some(function) = (named.syntax().parent())
+        let rows = place.is_some_and(|place| place.aggregates);
+        let push_tools = |items: &mut Items| {
+            for (index, (name, builtin, builtin_fn)) in
+                self.imported_builtins().into_iter().enumerate()
+            {
+                if builtin.is_tool() {
+                    let mut renamed = builtin_fn.clone();
+                    renamed.name = name;
+                    items.push(CompletionItem {
+                        filter: None,
+                        sort: format!("{}!{index:03}", rank::ARGUMENT),
+                        detail: Some(format!("builds `{param}`")),
+                        ..self.function_item(&renamed)
+                    });
+                }
+            }
+            for create in temporary_components(&self.text, root, start) {
+                if create.is_tool() && (rows || !reads_rows(&create)) {
+                    items.extend_component_ranked(&create, rank::ARGUMENT);
+                }
+            }
+        };
+        let Some(call_node) = named
+            .syntax()
+            .parent()
             .and_then(ast::ArgList::cast)
             .and_then(|list| list.syntax().parent())
-            .and_then(|call| self.called(&call))
-            .map(|called| called.function)
         else {
             return false;
         };
-        let rows = place.is_some_and(|place| place.aggregates);
-        match host_array_of(&array, &self.library) {
+        let Some(function) = self.called(&call_node).map(|called| called.function) else {
+            if self.is_tool_array_target(&call_node, &param, root, start) {
+                push_tools(items);
+                return true;
+            }
+            return false;
+        };
+        let host_array = host_array_of(&array, &self.library).or_else(|| {
+            function_has_tool_array_param(function, &param).then_some(HostArray::Tools)
+        });
+        match host_array {
             Some(HostArray::Tools) => {
                 self.push_constructors(function, &param, true, items);
-                for (index, (name, builtin, builtin_fn)) in
-                    self.imported_builtins().into_iter().enumerate()
-                {
-                    if builtin.is_tool() {
-                        let mut renamed = builtin_fn.clone();
-                        renamed.name = name;
-                        items.push(CompletionItem {
-                            filter: None,
-                            sort: format!("{}!{index:03}", rank::ARGUMENT),
-                            detail: Some(format!("builds `{param}`")),
-                            ..self.function_item(&renamed)
-                        });
-                    }
-                }
-                for create in temporary_components(&self.text, root, start) {
-                    if create.is_tool() && (rows || !reads_rows(&create)) {
-                        items.extend_component_ranked(&create, rank::ARGUMENT);
-                    }
-                }
+                push_tools(items);
                 true
             }
             Some(HostArray::Controls) => {
@@ -2121,6 +2155,56 @@ impl Document {
                 true
             }
         }
+    }
+
+    /// Whether `call` invokes a standard-module function or script-local `CREATE MARK` /
+    /// `CREATE COMPONENT` whose parameter named `param` has type `ARRAY<TOOL>`.
+    fn is_tool_array_target(
+        &self,
+        call: &SyntaxNode,
+        param: &str,
+        root: &SyntaxNode,
+        start: Offset,
+    ) -> bool {
+        let Some(callee) = ast::CallExpr::cast(call.clone())
+            .and_then(|c| c.path())
+            .and_then(|p| p.names())
+            .and_then(|names| names.last().cloned())
+        else {
+            return false;
+        };
+        if temporary_components(&self.text, root, start)
+            .into_iter()
+            .any(|create| {
+                !create.is_tool()
+                    && create
+                        .name_path()
+                        .and_then(|p| p.names())
+                        .and_then(|ns| ns.last().cloned())
+                        .is_some_and(|n| n.eq_ignore_ascii_case(&callee))
+                    && create
+                        .param_list()
+                        .into_iter()
+                        .flat_map(|list| list.parameters())
+                        .any(|p| {
+                            p.is_tool_array_param()
+                                && p.name()
+                                    .and_then(|n| n.text())
+                                    .is_some_and(|n| n.eq_ignore_ascii_case(param))
+                        })
+            })
+        {
+            return true;
+        }
+        self.library.modules().iter().any(|module| {
+            module.functions.iter().any(|func| {
+                func.name
+                    .rsplit('.')
+                    .next()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(&callee))
+                    && function_has_tool_array_param(func, param)
+            })
+        })
     }
 
     /// The constructors that `param` of `function` takes under the names that the parameter gives
@@ -2716,6 +2800,20 @@ fn temporary_functions(
             _ => None,
         })
         .collect()
+}
+
+/// Whether `function` declares a parameter named `param` with type `ARRAY<TOOL>`.
+fn function_has_tool_array_param(function: &Function, param: &str) -> bool {
+    function.forms.iter().any(|form| {
+        form.signature.args.iter().any(|arg| {
+            arg.param.eq_ignore_ascii_case(param)
+                && matches!(
+                    &arg.accept,
+                    avenger_sql::library::Accept::Value(avenger_sql::library::Ty::Array(inner))
+                        if **inner == avenger_sql::library::Ty::Tool
+                )
+        })
+    })
 }
 
 /// The `CREATE COMPONENT` and `CREATE TOOL` statements of the script before `start`.

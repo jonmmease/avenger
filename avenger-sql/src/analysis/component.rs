@@ -14,6 +14,8 @@ use avenger_chart::proto::Focus;
 use avenger_sql_syntax::ast::{self, AstNode, CreateStmt};
 use avenger_sql_syntax::TextRange;
 use datafusion::arrow::datatypes::{DataType, Field};
+use datafusion::common::ExprSchema;
+use datafusion::logical_expr::ExprSchemable;
 
 /// The sides of a plot where a component in `controls => [...]` draws, as its `orient` names them.
 const SIDES: [&str; 4] = ["bottom", "top", "left", "right"];
@@ -79,6 +81,99 @@ pub(crate) struct ColumnsParam {
     pub default: Option<Vec<String>>,
 }
 
+/// A forwarded `select(...)` call bound on an `ARRAY<TOOL>` parameter, carrying the caller's
+/// already-resolved selection name so `mark_selections` attributes writes accurately.
+#[derive(Clone, Debug)]
+pub(crate) struct ForwardedSelect {
+    pub call: ast::CallExpr,
+    pub selection: Option<String>,
+}
+
+/// Bound tools for an `ARRAY<TOOL>` parameter on a `CREATE MARK` or `CREATE COMPONENT`.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct BoundTools {
+    /// Plot-level built-in tool fragments (`navigate(...)`, coordinate-based `select(...)`).
+    pub plot_builtin: Vec<datafusion::logical_expr::Expr>,
+    /// Layer-level built-in tool fragments (`tooltip(...)`, instance-based `select(...)`).
+    pub layer_builtin: Vec<datafusion::logical_expr::Expr>,
+    /// Scalar SQL `CREATE TOOL` overlay chart expressions evaluated in caller scope.
+    pub attached: Vec<(datafusion::logical_expr::Expr, TextRange)>,
+    /// Forwarded coordinate-based `select(...)` calls (`interval`, default, unkeyed `lasso`).
+    pub plot_select_calls: Vec<ForwardedSelect>,
+    /// Forwarded instance-based `select(...)` calls (`point`, keyed `lasso`, channel `lasso`).
+    pub layer_select_calls: Vec<ForwardedSelect>,
+}
+
+impl BoundTools {
+    pub(crate) fn plot_only(&self) -> Self {
+        Self {
+            plot_builtin: self.plot_builtin.clone(),
+            layer_builtin: Vec::new(),
+            attached: self.attached.clone(),
+            plot_select_calls: self.plot_select_calls.clone(),
+            layer_select_calls: Vec::new(),
+        }
+    }
+
+    pub(crate) fn layer_only(&self) -> Self {
+        Self {
+            plot_builtin: Vec::new(),
+            layer_builtin: self.layer_builtin.clone(),
+            attached: Vec::new(),
+            plot_select_calls: Vec::new(),
+            layer_select_calls: self.layer_select_calls.clone(),
+        }
+    }
+
+    pub(crate) fn all_select_calls(&self) -> Vec<ForwardedSelect> {
+        let mut out =
+            Vec::with_capacity(self.plot_select_calls.len() + self.layer_select_calls.len());
+        out.extend(self.plot_select_calls.iter().cloned());
+        out.extend(self.layer_select_calls.iter().cloned());
+        out
+    }
+
+    pub(crate) fn all_builtin(&self) -> Vec<datafusion::logical_expr::Expr> {
+        let mut out = Vec::with_capacity(self.plot_builtin.len() + self.layer_builtin.len());
+        out.extend(self.plot_builtin.iter().cloned());
+        out.extend(self.layer_builtin.iter().cloned());
+        out
+    }
+}
+
+/// Whether a `select(...)` call operates purely on plot coordinates (`interval`, default omitted
+/// `type`, or unkeyed `lasso` without `channels`) and should therefore route to `plot_tools`.
+fn is_plot_select(call: &ast::CallExpr) -> bool {
+    let Some(ty) = super::selection::named(call.arg_list().as_ref(), "type") else {
+        return true;
+    };
+    let ast::Expr::CallExpr(ty_call) = ty else {
+        return false;
+    };
+    let Some(name) = ty_call
+        .path()
+        .and_then(|p| p.names())
+        .and_then(|names| names.last().cloned())
+    else {
+        return false;
+    };
+    if name.eq_ignore_ascii_case("interval") {
+        return true;
+    }
+    if name.eq_ignore_ascii_case("lasso") {
+        let list = ty_call.arg_list();
+        let has_channels = super::selection::named(list.as_ref(), "channels").is_some();
+        let is_keyed = super::selection::named(list.as_ref(), "keyed").is_some_and(|expr| {
+            expr.syntax()
+                .text()
+                .to_string()
+                .eq_ignore_ascii_case("true")
+        });
+        return !has_channels && !is_keyed;
+    }
+    false
+}
+
 /// A parameter of a component or tool.
 #[derive(Clone, Debug)]
 pub(crate) struct ComponentParam {
@@ -99,6 +194,10 @@ pub(crate) struct ComponentParam {
     pub measure_default: Option<super::measure_params::MeasureDefault>,
     /// `COLUMNS` / `COLUMNS<T>` selector parameter over `GROUP ROWS`.
     pub columns: Option<ColumnsParam>,
+    /// Whether the parameter is an `ARRAY<TOOL>` forwarding parameter.
+    pub tools: bool,
+    /// Constant default for an `ARRAY<TOOL>` parameter (`DEFAULT []` or built-in tool array).
+    pub tools_default: Option<BoundTools>,
     /// A `COLUMN` row parameter keeps the caller's field name and type.
     pub column: bool,
     /// Whether the parameter is a selection target, `INOUT name SELECTION`, which names a
@@ -123,6 +222,7 @@ impl ComponentParam {
         self.default.is_some()
             || self.measure_default.is_some()
             || self.columns.as_ref().is_some_and(|c| c.default.is_some())
+            || self.tools_default.is_some()
     }
 
     fn slot(&self) -> crate::library::binding::Slot<'_> {
@@ -900,6 +1000,8 @@ pub(crate) struct Bindings {
     pub(super) measure_params: Vec<super::measure_params::BoundMeasureParam>,
     /// Bound `COLUMNS` / `COLUMNS<T>` parameters over `GROUP ROWS` of this instance.
     pub(super) group_columns: super::script::table::Columns,
+    /// Bound `ARRAY<TOOL>` forwarding parameters of this instance.
+    pub(super) bound_tools: Vec<(String, BoundTools)>,
     /// Row arguments before coercion. A forwarded argument keeps the original
     /// column through its record. Ordinary row parameters carry no source field.
     pub fields: Vec<RowField>,
@@ -1310,8 +1412,28 @@ impl super::Pass<'_> {
             let mut measure = false;
             let mut measure_default = None;
             let mut columns_param = None;
+            let mut tools = false;
+            let mut tools_default = None;
             let selection = parameter.param_type().is_some_and(|ty| ty.is_selection());
             let ty = match parameter.param_type() {
+                Some(ty) if ty.is_bare_tool() => {
+                    valid = false;
+                    continue;
+                }
+                Some(ty) if ty.is_tool_array() => {
+                    tools = true;
+                    tools_default = match parameter.expr() {
+                        Some(default_expr) => match self.parse_tools_default(&default_expr) {
+                            Some(def) => Some(def),
+                            None => {
+                                valid = false;
+                                continue;
+                            }
+                        },
+                        None => None,
+                    };
+                    None
+                }
                 Some(ast::ParamType::SelectorType(selector)) => {
                     if selector.columns_kw().is_none() || selector.of_kw().is_some() {
                         valid = false;
@@ -1522,6 +1644,7 @@ impl super::Pass<'_> {
             let row = stream_param.is_none()
                 && !measure
                 && columns_param.is_none()
+                && !tools
                 && parameter.reads_rows();
             if let Some(default) = parameter.expr().filter(|expr| {
                 row && (parameter.column_kw().is_some()
@@ -1545,7 +1668,7 @@ impl super::Pass<'_> {
                 valid = false;
                 continue;
             }
-            let default = if stream_param.is_some() || columns_param.is_some() {
+            let default = if stream_param.is_some() || columns_param.is_some() || tools {
                 None
             } else if measure {
                 if let Some(default_expr) = parameter.expr() {
@@ -1629,6 +1752,8 @@ impl super::Pass<'_> {
                 measure,
                 measure_default,
                 columns: columns_param,
+                tools,
+                tools_default,
                 column: parameter.column_kw().is_some(),
                 selection,
                 stream: stream_param,
@@ -1947,6 +2072,7 @@ impl super::Pass<'_> {
         let params = std::mem::take(&mut self.params);
         let param_bounds = std::mem::take(&mut self.param_bounds);
         let measure_params = std::mem::take(&mut self.measure_params);
+        let bound_tools = std::mem::take(&mut self.bound_tools);
         let origins = std::mem::take(&mut self.static_args);
         let result = self.inlined(&format!("In {}: ", component.name), at, |pass| {
             for stmt in split_view(&component.body).0 {
@@ -1961,6 +2087,7 @@ impl super::Pass<'_> {
         self.params = params;
         self.param_bounds = param_bounds;
         self.measure_params = measure_params;
+        self.bound_tools = bound_tools;
         self.static_args = origins;
         if component.module.is_some() {
             self.module_context.pop();
@@ -2586,7 +2713,7 @@ impl super::Pass<'_> {
             .params
             .iter()
             .zip(args.iter())
-            .filter(|(p, arg)| p.mode == Mode::In && !p.is_row_like() && arg.is_some())
+            .filter(|(p, arg)| p.mode == Mode::In && !p.is_row_like() && !p.tools && arg.is_some())
             .flat_map(|(p, _)| {
                 p.pattern.iter().cloned().chain(
                     p.stream
@@ -2597,7 +2724,7 @@ impl super::Pass<'_> {
             .collect();
         let in_vars = component.generics.needed(in_patterns.iter());
         for (p, arg) in component.params.iter_mut().zip(args) {
-            if p.is_row_like() {
+            if p.is_row_like() || p.tools {
                 continue;
             }
             if let Some(stream) = &mut p.stream {
@@ -3200,6 +3327,9 @@ impl super::Pass<'_> {
                 continue;
             }
             if param.mode == Mode::In {
+                if param.tools {
+                    continue;
+                }
                 // Reject computed arguments before planning a body that may read the
                 // view's event keys. A failed view cannot supply those keys.
                 if let Some((value, _)) = arg.as_ref().filter(|_| param.column) {
@@ -3476,7 +3606,7 @@ impl super::Pass<'_> {
             .iter()
             .zip(&args)
             .map(|(param, arg)| {
-                if param.is_row_like() {
+                if param.is_row_like() || param.tools {
                     return None;
                 }
                 let (value, _) = arg.as_ref()?;
@@ -3488,7 +3618,7 @@ impl super::Pass<'_> {
             let empty = datafusion::common::DFSchema::empty();
             let arg_scope = super::expr::Scope::constant(&empty, "a NOT AGGREGATE argument");
             for (param, arg) in component.params.iter().zip(&args) {
-                if param.mode != Mode::In || param.is_row_like() {
+                if param.mode != Mode::In || param.is_row_like() || param.tools {
                     continue;
                 }
                 if let Some(bound) = &param.open_bound {
@@ -3539,6 +3669,7 @@ impl super::Pass<'_> {
             out_streams,
             measure_params: early_aggs,
             group_columns: super::script::table::Columns::default(),
+            bound_tools: Vec::new(),
         });
         plans
     }
@@ -3630,7 +3761,11 @@ impl super::Pass<'_> {
         let mut params = Vec::new();
         let mut ok = true;
         for (param, arg) in component.params.iter().zip(args) {
-            if param.mode != Mode::In || param.is_row_like() || param.stream.is_some() {
+            if param.mode != Mode::In
+                || param.is_row_like()
+                || param.tools
+                || param.stream.is_some()
+            {
                 continue;
             }
             let value = match arg {
@@ -4224,7 +4359,8 @@ impl super::Pass<'_> {
             return None;
         }
         definition.view()?;
-        let in_tools = in_host_array(call, crate::library::avenger::TOOLS, self.library);
+        let in_tools = in_host_array(call, crate::library::avenger::TOOLS, self.library)
+            || self.in_tools_array_element(call);
         let in_controls = in_host_array(call, crate::library::avenger::CONTROLS, self.library);
         if definition.is_tool() && !in_tools {
             self.report(
@@ -4360,6 +4496,27 @@ impl super::Pass<'_> {
         let value = if definition.params.iter().any(ComponentParam::is_row_like) {
             self.row_view(&definition, &args, instance, bound, scope, range)
         } else {
+            let mut bound_tools = Vec::new();
+            for (param, arg) in definition.params.iter().zip(&args) {
+                if param.tools {
+                    let Some(bt) = self.bind_tools_param(
+                        &definition,
+                        param,
+                        arg.as_ref().map(|(e, _)| e),
+                        Vec::new(),
+                        false,
+                        scope,
+                        None,
+                        range,
+                    ) else {
+                        return None;
+                    };
+                    bound_tools.push((param.name.clone(), bt));
+                }
+            }
+            if !bound_tools.is_empty() {
+                self.bindings[instance].as_mut()?.bound_tools = bound_tools;
+            }
             self.scalar_view(&definition, instance, bound, range)
         };
         self.in_guide = saved_guide;
@@ -4451,6 +4608,10 @@ impl super::Pass<'_> {
             .as_ref()
             .map(|b| b.group_columns.clone())
             .unwrap_or_default();
+        let bound_tools = self.bindings[instance]
+            .as_ref()
+            .map(|b| b.bound_tools.clone())
+            .unwrap_or_default();
         let origins = self.bindings[instance]
             .as_ref()
             .map(|b| b.args.clone())
@@ -4462,6 +4623,7 @@ impl super::Pass<'_> {
         let saved_bounds = std::mem::replace(&mut self.param_bounds, param_bounds);
         let saved_aggs = std::mem::replace(&mut self.measure_params, bound_aggs);
         let saved_cols = std::mem::replace(&mut self.table_columns, bound_group_cols);
+        let saved_tools = std::mem::replace(&mut self.bound_tools, bound_tools);
         let saved_outers = std::mem::take(&mut self.outers);
         let saved_with = std::mem::take(&mut self.with_names);
         let saved_groups = std::mem::take(&mut self.group_rows);
@@ -4476,6 +4638,7 @@ impl super::Pass<'_> {
         self.group_rows = saved_groups;
         self.with_names = saved_with;
         self.outers = saved_outers;
+        self.bound_tools = saved_tools;
         self.table_columns = saved_cols;
         self.measure_params = saved_aggs;
         self.param_bounds = saved_bounds;
@@ -4854,7 +5017,7 @@ impl super::Pass<'_> {
             bound_aggs.into_iter().map(|(_, b, _)| b).collect();
         binding.measure_params = bound_aggs.clone();
         binding.group_columns = bound_group_cols.clone();
-        binding.fields = fields;
+        binding.fields = fields.clone();
         for (name, bound) in row_bounds {
             if let Some(existing) = binding
                 .param_bounds
@@ -4869,6 +5032,33 @@ impl super::Pass<'_> {
         let all_bounds = binding.param_bounds.clone();
         if !definition.generics.is_empty() {
             binding.params.clone_from(&bound);
+        }
+        let mut bound_tools = Vec::new();
+        if definition.params.iter().any(|p| p.tools) {
+            let (grouped, allowed_columns) =
+                self.mark_tooltip_columns(&bound_group_cols, &fields, &columns, arg_scope);
+            let detail_param = definition
+                .params
+                .iter()
+                .find(|p| p.columns.is_some())
+                .map(|p| p.name.clone());
+            for (param, arg) in definition.params.iter().zip(args) {
+                if !param.tools {
+                    continue;
+                }
+                let bt = self.bind_tools_param(
+                    definition,
+                    param,
+                    arg.as_ref().map(|(e, _)| e),
+                    allowed_columns.clone(),
+                    grouped,
+                    arg_scope,
+                    detail_param.as_deref(),
+                    range,
+                )?;
+                bound_tools.push((param.name.clone(), bt));
+            }
+            self.bindings[instance].as_mut()?.bound_tools = bound_tools.clone();
         }
         // A nested query in a selected arm cannot consume the top-level
         // group frame. Give it a private projection of this call's rows.
@@ -4927,6 +5117,7 @@ impl super::Pass<'_> {
         let saved_bounds = std::mem::replace(&mut self.param_bounds, all_bounds);
         let saved_aggs = std::mem::replace(&mut self.measure_params, bound_aggs);
         let saved_cols = std::mem::replace(&mut self.table_columns, bound_group_cols);
+        let saved_tools = std::mem::replace(&mut self.bound_tools, bound_tools);
         records.extend(agg_records);
         let saved_records = std::mem::replace(&mut self.param_records, records);
         let saved_outers = std::mem::take(&mut self.outers);
@@ -4968,6 +5159,7 @@ impl super::Pass<'_> {
         self.with_names = saved_with;
         self.outers = saved_outers;
         self.param_records = saved_records;
+        self.bound_tools = saved_tools;
         self.table_columns = saved_cols;
         self.measure_params = saved_aggs;
         self.param_bounds = saved_bounds;
@@ -4988,7 +5180,9 @@ impl super::Pass<'_> {
             .params
             .iter()
             .zip(args)
-            .filter(|(p, _)| !p.is_row_like() && p.mode == Mode::In && p.stream.is_none())
+            .filter(|(p, _)| {
+                !p.is_row_like() && !p.tools && p.mode == Mode::In && p.stream.is_none()
+            })
             .map(|(p, arg)| {
                 let origin = match arg {
                     Some((expr, _)) => self.argument_origin(expr, expr.range()),
@@ -5071,6 +5265,484 @@ fn mentions_any(node: &avenger_sql_syntax::SyntaxNode, tables: &[String]) -> boo
                 [name] if tables.iter().any(|known| known.eq_ignore_ascii_case(name))
             )
         })
+}
+
+impl super::Pass<'_> {
+    /// Whether `call` sits directly inside the `ArrayExpr` of an `ARRAY<TOOL>` parameter
+    /// argument currently being bound (so script-local `CREATE MARK` / `CREATE COMPONENT` tool
+    /// elements behave identically to `tools => [...]` on built-in marks and `layer`).
+    pub(super) fn in_tools_array_element(&self, call: &ast::CallExpr) -> bool {
+        let Some(range) = self.in_tools_array else {
+            return false;
+        };
+        call.syntax()
+            .parent()
+            .and_then(ast::ArrayExpr::cast)
+            .is_some_and(|array| array.syntax().text_range() == range)
+    }
+
+    /// Parses the `DEFAULT` expression of an `ARRAY<TOOL>` parameter (`DEFAULT []` or a constant
+    /// array of built-in plot/layer tools).
+    fn parse_tools_default(&mut self, default_expr: &ast::Expr) -> Option<BoundTools> {
+        let ast::Expr::ArrayExpr(array) = default_expr else {
+            self.error(
+                default_expr.syntax().text_range(),
+                "an ARRAY<TOOL> DEFAULT must be an array, such as `DEFAULT []`",
+            );
+            return None;
+        };
+        let mut bound = BoundTools::default();
+        let empty = datafusion::common::DFSchema::empty();
+        let scope = super::expr::Scope::constant(&empty, "an ARRAY<TOOL> DEFAULT");
+        let saved = self.in_tools_array.replace(array.syntax().text_range());
+        let mut ok = true;
+        for elem in array.exprs() {
+            let elem_range = elem.syntax().text_range();
+            let Some(elem_call) = (match &elem {
+                ast::Expr::CallExpr(call) => Some(call),
+                _ => None,
+            }) else {
+                self.error(
+                    elem_range,
+                    "an ARRAY<TOOL> DEFAULT can only hold built-in tool calls such as `navigate()`",
+                );
+                ok = false;
+                continue;
+            };
+            if super::tooltip::is_tooltip_call_syntax(elem_call)
+                && super::tooltip::has_content_arg(elem_call)
+            {
+                self.error(
+                    elem_range,
+                    "`tooltip(content => ...)` cannot be used in an ARRAY<TOOL> DEFAULT",
+                );
+                ok = false;
+                continue;
+            }
+            let names = elem_call.path().and_then(|p| p.names()).unwrap_or_default();
+            let Some(builtin) = self.imported_builtin(&names) else {
+                self.error(
+                    elem_range,
+                    "an ARRAY<TOOL> DEFAULT can only hold built-in tool calls such as `navigate()` or `tooltip()`",
+                );
+                ok = false;
+                continue;
+            };
+            if !builtin.is_tool() {
+                self.error(
+                    elem_range,
+                    format!("`{}` is not a plot tool", names.join(".")),
+                );
+                ok = false;
+                continue;
+            }
+            if builtin.name == "select" {
+                self.error(
+                    elem_range,
+                    "`select(...)` cannot be used in an ARRAY<TOOL> DEFAULT",
+                );
+                ok = false;
+                continue;
+            }
+            match self.expr(&elem, scope) {
+                Some(expr) if builtin.name == "navigate" => bound.plot_builtin.push(expr),
+                Some(expr) => bound.layer_builtin.push(expr),
+                None => ok = false,
+            }
+        }
+        self.in_tools_array = saved;
+        ok.then_some(bound)
+    }
+
+    /// Computes `(grouped, allowed_columns)` for deferred `tooltip(content => hit -> ...)` calls
+    /// passed to a `CREATE MARK`'s `ARRAY<TOOL>` parameter. Only columns explicitly passed to the
+    /// mark call (through `COLUMNS`, row channel arguments, or outer `GROUP BY` keys) may be
+    /// captured.
+    fn mark_tooltip_columns(
+        &self,
+        group_cols: &super::script::table::Columns,
+        fields: &[RowField],
+        columns: &[(String, datafusion::logical_expr::Expr)],
+        arg_scope: super::expr::Scope,
+    ) -> (bool, Vec<(String, DataType)>) {
+        let grouped = arg_scope.groups.is_some_and(|g| !g.is_empty());
+        let mut allowed: Vec<(String, DataType)> = Vec::new();
+        let mut push = |name: &str, dt: DataType| {
+            if matches!(dt, DataType::Null)
+                || allowed
+                    .iter()
+                    .any(|(existing, _)| existing.eq_ignore_ascii_case(name))
+            {
+                return;
+            }
+            allowed.push((name.to_string(), dt));
+        };
+        if let Some(groups) = arg_scope.groups {
+            if let Some(schema) = arg_scope.schema {
+                for group in groups {
+                    if let datafusion::logical_expr::Expr::Column(col) = group {
+                        if let Ok(field) = schema.field_from_column(col) {
+                            if !crate::functions::composition::is_chart(field) {
+                                push(field.name(), field.data_type().clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (_, _, binding) in &group_cols.0 {
+            if let super::script::table::Binding::GroupColumns { fields: items } = binding {
+                for item in items {
+                    if let Some(ty) = &item.actual_ty {
+                        push(&item.name, ty.arrow());
+                    } else if let Some(schema) = arg_scope.schema {
+                        if let Ok((_, field)) =
+                            schema.qualified_field_with_unqualified_name(&item.name)
+                        {
+                            if !crate::functions::composition::is_chart(field) {
+                                push(&item.name, field.data_type().clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for field in fields {
+            if let Some((source_name, source_dt)) = &field.source {
+                push(source_name, source_dt.clone());
+                continue;
+            }
+            let record = &self.records[field.record];
+            if record.null {
+                continue;
+            }
+            if let Some(ext_name) = record.field() {
+                if let Some((_, planned)) = columns.iter().find(|(n, _)| n == &field.param) {
+                    if let Some(dt) = arg_scope.schema.and_then(|s| planned.get_type(s).ok()) {
+                        push(ext_name, dt);
+                    }
+                }
+            } else if let Some((_, datafusion::logical_expr::Expr::Column(col))) =
+                columns.iter().find(|(n, _)| n == &field.param)
+            {
+                if let Some(schema) = arg_scope.schema {
+                    if let Ok(f) = schema.field_from_column(col) {
+                        if !crate::functions::composition::is_chart(f) {
+                            push(f.name(), f.data_type().clone());
+                        }
+                    }
+                }
+            }
+        }
+        (grouped, allowed)
+    }
+
+    /// Resolves a forwarding expression (`tools`, `plot_tools(tools)`, or `layer_tools(tools)`)
+    /// referencing an active `ARRAY<TOOL>` parameter in `self.bound_tools`.
+    pub(super) fn resolve_bound_tools_expr(
+        &mut self,
+        expr: &ast::Expr,
+    ) -> Option<Option<BoundTools>> {
+        let expr = super::selection_set::unparen(expr.clone())?;
+        match expr {
+            ast::Expr::PathExpr(path) => {
+                let names = path.path()?.names()?;
+                let [name] = names.as_slice() else {
+                    return None;
+                };
+                let (_, bt) = self
+                    .bound_tools
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(name))?;
+                Some(Some(bt.clone()))
+            }
+            ast::Expr::CallExpr(call) => {
+                let names = call.path()?.names()?;
+                let [fname] = names.as_slice() else {
+                    return None;
+                };
+                let plot = fname.eq_ignore_ascii_case("plot_tools");
+                let layer = fname.eq_ignore_ascii_case("layer_tools");
+                if !plot && !layer {
+                    return None;
+                }
+                let call_range = call.syntax().text_range();
+                let mut args = call
+                    .arg_list()
+                    .into_iter()
+                    .flat_map(|l| l.arguments())
+                    .collect::<Vec<_>>();
+                if args.len() != 1 {
+                    self.error(
+                        call_range,
+                        format!("`{fname}` takes exactly one `ARRAY<TOOL>` parameter"),
+                    );
+                    return Some(None);
+                }
+                let arg_expr = match args.pop()? {
+                    ast::Argument::Arg(a) => a.expr()?,
+                    other => {
+                        self.error(
+                            other.syntax().text_range(),
+                            format!("`{fname}` takes a positional `ARRAY<TOOL>` parameter"),
+                        );
+                        return Some(None);
+                    }
+                };
+                let param_name = match super::selection_set::unparen(arg_expr) {
+                    Some(ast::Expr::PathExpr(p)) => match p.path().and_then(|p| p.names()) {
+                        Some(ns) if ns.len() == 1 => ns[0].clone(),
+                        _ => {
+                            self.error(
+                                call_range,
+                                format!("`{fname}` takes an `ARRAY<TOOL>` parameter name"),
+                            );
+                            return Some(None);
+                        }
+                    },
+                    _ => {
+                        self.error(
+                            call_range,
+                            format!("`{fname}` takes an `ARRAY<TOOL>` parameter name"),
+                        );
+                        return Some(None);
+                    }
+                };
+                let Some((_, bt)) = self
+                    .bound_tools
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(&param_name))
+                else {
+                    self.error(
+                        call_range,
+                        format!("`{param_name}` is not an `ARRAY<TOOL>` parameter in scope"),
+                    );
+                    return Some(None);
+                };
+                Some(Some(if plot {
+                    bt.plot_only()
+                } else {
+                    bt.layer_only()
+                }))
+            }
+            _ => None,
+        }
+    }
+
+    /// Binds one `ARRAY<TOOL>` parameter at a `CREATE MARK` or `CREATE COMPONENT` call site,
+    /// compiling `tooltip(content => hit -> ...)` lambdas once in caller scope.
+    #[allow(clippy::too_many_arguments)]
+    fn bind_tools_param(
+        &mut self,
+        definition: &Component,
+        param: &ComponentParam,
+        arg: Option<&ast::Expr>,
+        allowed_columns: Vec<(String, DataType)>,
+        grouped: bool,
+        arg_scope: super::expr::Scope,
+        detail_param: Option<&str>,
+        call_range: TextRange,
+    ) -> Option<BoundTools> {
+        let Some(value) = arg else {
+            return match &param.tools_default {
+                Some(def) => Some(def.clone()),
+                None => {
+                    self.error(
+                        call_range,
+                        format!(
+                            "{} {} takes `{}`, a parameter without a DEFAULT",
+                            definition.title(),
+                            definition.name,
+                            param.name
+                        ),
+                    );
+                    None
+                }
+            };
+        };
+        let value_range = value.syntax().text_range();
+        if let ast::Expr::Literal(lit) = value {
+            if lit.kind() == Some(ast::LiteralKind::Null) {
+                return Some(BoundTools::default());
+            }
+        }
+        if let Some(forwarded) = self.resolve_bound_tools_expr(value) {
+            return forwarded;
+        }
+        let ast::Expr::ArrayExpr(array) = value else {
+            self.error(
+                value_range,
+                format!(
+                    "`{}` takes an array of tools, as `{} => [...]`",
+                    param.name, param.name
+                ),
+            );
+            return None;
+        };
+        let table_cols: Vec<String> = arg_scope
+            .schema
+            .map(|s| s.fields().iter().map(|f| f.name().clone()).collect())
+            .unwrap_or_default();
+        let missing_hint = Some((
+            table_cols,
+            detail_param.map(str::to_string),
+            definition.name.clone(),
+        ));
+        let saved_in_tools = self.in_tools_array.replace(array.syntax().text_range());
+        let mut bound = BoundTools::default();
+        let mut ok = true;
+        for elem in array.exprs() {
+            let elem_range = elem.syntax().text_range();
+            if let ast::Expr::CallExpr(elem_call) = &elem {
+                if self.is_component_call(elem_call) {
+                    let comp_def = self
+                        .call_instance(elem_call)
+                        .and_then(|i| self.instances[i].definition.clone());
+                    if let Some(def) = comp_def {
+                        if !def.is_tool() {
+                            self.error(
+                                elem_range,
+                                format!(
+                                    "{} `{}` is not a tool, so it cannot be passed in `{} => [...]`",
+                                    def.title(),
+                                    def.name,
+                                    param.name
+                                ),
+                            );
+                            ok = false;
+                            continue;
+                        }
+                        if def.params.iter().any(ComponentParam::is_row_like) {
+                            self.report(
+                                elem_range,
+                                format!(
+                                    "Row-reading tool `{}` cannot be forwarded through `{}`; attach it via `layer(...)` instead",
+                                    def.name, param.name
+                                ),
+                            )
+                            .help(format!(
+                                "write `layer({}(...), tools => [{}(...)])`",
+                                definition.name, def.name
+                            ));
+                            ok = false;
+                            continue;
+                        }
+                    }
+                    match self.expr(&elem, arg_scope) {
+                        Some(expr) => bound.attached.push((expr, elem_range)),
+                        None => ok = false,
+                    }
+                    continue;
+                }
+                if super::tooltip::is_tooltip_call_syntax(elem_call)
+                    && super::tooltip::has_content_arg(elem_call)
+                {
+                    let is_builtin_tooltip = elem_call
+                        .path()
+                        .and_then(|p| p.names())
+                        .and_then(|ns| self.imported_builtin(&ns))
+                        .is_some_and(|b| b.is_tool() && b.name == "tooltip");
+                    if is_builtin_tooltip {
+                        match self.tooltip_content_call_with_columns(
+                            elem_call,
+                            elem_range,
+                            grouped,
+                            allowed_columns.clone(),
+                            arg_scope,
+                            missing_hint.clone(),
+                        ) {
+                            Some(expr) => bound.layer_builtin.push(expr),
+                            None => ok = false,
+                        }
+                        continue;
+                    }
+                }
+                let names = elem_call.path().and_then(|p| p.names()).unwrap_or_default();
+                if let Some(builtin) = self.imported_builtin(&names) {
+                    if builtin.is_widget() {
+                        self.report(
+                            elem_range,
+                            format!(
+                                "`{}` is a control, not a tool, so it does not go in `{} => [...]`",
+                                names.join("."),
+                                param.name
+                            ),
+                        )
+                        .help(format!(
+                            "pass it in `controls => [{}(...)]` to draw it beside the plot",
+                            names.join(".")
+                        ));
+                        ok = false;
+                        continue;
+                    }
+                    if builtin.is_tool() {
+                        match self.expr(&elem, arg_scope) {
+                            Some(expr) => match builtin.name {
+                                "navigate" => bound.plot_builtin.push(expr),
+                                "select" => {
+                                    let selection = elem_call
+                                        .arg_list()
+                                        .and_then(|list| list.arguments().next())
+                                        .and_then(|arg| match arg {
+                                            ast::Argument::Arg(a) => {
+                                                super::selection::single_name(&a.expr()?)
+                                            }
+                                            _ => None,
+                                        })
+                                        .and_then(|(sel_name, _)| match self.instance {
+                                            Some(inst) => self.instance_variable(inst, &sel_name),
+                                            None => Some(sel_name),
+                                        });
+                                    let forwarded = ForwardedSelect {
+                                        call: elem_call.clone(),
+                                        selection,
+                                    };
+                                    if is_plot_select(&elem_call) {
+                                        bound.plot_builtin.push(expr);
+                                        bound.plot_select_calls.push(forwarded);
+                                    } else {
+                                        bound.layer_builtin.push(expr);
+                                        bound.layer_select_calls.push(forwarded);
+                                    }
+                                }
+                                _ => bound.layer_builtin.push(expr),
+                            },
+                            None => ok = false,
+                        }
+                        continue;
+                    }
+                }
+                if let [single] = names.as_slice() {
+                    if let Some(func) = self.library.get(single) {
+                        if matches!(
+                            func.family,
+                            crate::library::Family::Mark | crate::library::Family::Composition
+                        ) {
+                            self.error(
+                                elem_range,
+                                format!(
+                                    "`{}` is a mark or composition, not a tool, so it does not go in `{} => [...]`",
+                                    func.name, param.name
+                                ),
+                            );
+                            ok = false;
+                            continue;
+                        }
+                    }
+                }
+            }
+            self.error(
+                elem_range,
+                format!(
+                    "`{}` takes built-in tools (such as `navigate`, `tooltip`, or `select`) and scalar `CREATE TOOL` calls",
+                    param.name
+                ),
+            );
+            ok = false;
+        }
+        self.in_tools_array = saved_in_tools;
+        ok.then_some(bound)
+    }
 }
 
 /// The value and the range of the first comparison of `type` with the type of a row of the

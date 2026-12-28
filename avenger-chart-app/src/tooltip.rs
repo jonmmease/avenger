@@ -121,10 +121,12 @@ fn extract_captures(
         .find(|d| d.marks.iter().any(|m| m == hit.mark_name))
         .map(|d| &d.owner.partition);
     for capture in &content.captures {
+        let table_col = hit.target.resolve_column(hit.mark_name, &capture.column);
         let value = hit
             .datum
             .rows
-            .column_by_name(&capture.column)
+            .column_by_name(table_col)
+            .or_else(|| hit.datum.rows.column_by_name(&capture.column))
             .map(|col| col.slice(hit.datum.row, 1))
             .or_else(|| partition.and_then(|p| p.get(&capture.column)).cloned());
         if let Some(arr) = value {

@@ -848,8 +848,22 @@ fn an_element_of_an_array_completes_the_constructors_of_its_elements() {
     );
     assert!(
         !labels.iter().any(|label| label == "navigate"),
-        "{labels:?}"
+        "bare tools arg should not complete element constructors: {labels:?}"
     );
+    // `mark_datashade` declares `tools ARRAY<TOOL> DEFAULT []` in a standard module, so the LSP
+    // offers the same tool completions inside `tools => [...]`.
+    let datashade = labels_of(
+        "IMPORT MODULE avenger.raster.mark_datashade;\n\
+         IMPORT MODULE avenger.tools.*;\n\
+         CREATE TOOL local_tool() BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\n\
+         FROM penguins |> AGGREGATE mark_datashade(x => bill_length_mm, y => body_mass_g, tools => [$0]) AS chart",
+    );
+    for want in ["navigate", "tooltip", "select", "local_tool"] {
+        assert!(
+            datashade.iter().any(|label| label == want),
+            "expected `{want}` in mark_datashade tools completion: {datashade:?}"
+        );
+    }
 }
 
 #[test]

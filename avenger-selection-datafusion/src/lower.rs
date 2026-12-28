@@ -31,7 +31,7 @@ pub(crate) fn fold_options(args: &[Expr], schema: &DFSchema) -> Result<Vec<Expr>
 }
 
 /// Whether `func` is `selected`.
-pub(crate) fn is_selected(func: &ScalarUDF) -> bool {
+pub fn is_selected(func: &ScalarUDF) -> bool {
     selected_function(func).is_some()
 }
 

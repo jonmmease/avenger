@@ -49,6 +49,10 @@ pub(crate) struct TooltipContext {
     pub allowed_columns: Vec<(String, DataType)>,
     pub captures: Vec<(String, String, DataType)>,
     pub active_components: Vec<String>,
+    /// Optional hint context `(caller_table_columns, detail_param_name, mark_name)` for
+    /// `CREATE MARK` `ARRAY<TOOL>` tooltips when a column exists on the caller table but was not
+    /// passed to the mark.
+    pub missing_hint: Option<(Vec<String>, Option<String>, String)>,
 }
 
 impl TooltipContext {
@@ -56,6 +60,19 @@ impl TooltipContext {
         self.allowed_columns
             .iter()
             .find(|(col, _)| col.eq_ignore_ascii_case(name))
+    }
+
+    fn missing_column_hint(&self, name: &str) -> Option<String> {
+        let (table_cols, detail_param, mark_name) = self.missing_hint.as_ref()?;
+        if !table_cols.iter().any(|c| c.eq_ignore_ascii_case(name)) {
+            return None;
+        }
+        Some(match detail_param {
+            Some(param) => format!(
+                "pass `{name}` in `{param} => [...]` to capture it in a tooltip on `{mark_name}`"
+            ),
+            None => format!("`{name}` is not passed to `{mark_name}`"),
+        })
     }
 
     fn capture(&mut self, canonical: &str, data_type: &DataType) -> Expr {
@@ -285,6 +302,7 @@ impl Pass<'_> {
                 std::mem::replace(&mut self.param_bounds, b),
                 std::mem::take(&mut self.table_columns),
                 std::mem::take(&mut self.param_records),
+                std::mem::take(&mut self.bound_tools),
             )
         });
         let result = f(self);
@@ -294,11 +312,12 @@ impl Pass<'_> {
         if let Some(locals) = saved_locals {
             self.locals = locals;
         }
-        if let Some((p, b, cols, records)) = saved_comp {
+        if let Some((p, b, cols, records, btools)) = saved_comp {
             self.params = p;
             self.param_bounds = b;
             self.table_columns = cols;
             self.param_records = records;
+            self.bound_tools = btools;
         }
         result
     }
@@ -382,7 +401,14 @@ impl Pass<'_> {
     fn tooltip_capture_column(&mut self, name: &str, range: TextRange) -> Option<Expr> {
         let ctx = self.tooltip_ctx.as_mut()?;
         let Some((canonical, dt)) = ctx.find_allowed(name).cloned() else {
-            let msg = if ctx.grouped {
+            let hint = ctx.missing_column_hint(name);
+            let msg = if let Some((table_cols, _, mark_name)) = &ctx.missing_hint {
+                if table_cols.iter().any(|c| c.eq_ignore_ascii_case(name)) {
+                    format!("Column `{name}` is not passed to `{mark_name}` for tooltip capture")
+                } else {
+                    format!("No scalar column `{name}` exists on `{mark_name}` for tooltip capture")
+                }
+            } else if ctx.grouped {
                 format!(
                     "`{name}` is not available on this grouped mark's tooltip; only group keys, \
                      non-aggregate channels, and mark outputs can be captured"
@@ -390,7 +416,10 @@ impl Pass<'_> {
             } else {
                 format!("No scalar column `{name}` exists on this mark for tooltip capture")
             };
-            self.error(range, msg);
+            let diag = self.report(range, msg);
+            if let Some(help) = hint {
+                diag.help(help);
+            }
             return None;
         };
         if is_non_scalar(&dt) {
@@ -414,15 +443,19 @@ impl Pass<'_> {
                 let mut out = Vec::with_capacity(fields.len());
                 for (fname, fty) in fields {
                     let Some((canonical, dt)) = ctx.find_allowed(fname).cloned() else {
+                        let hint = ctx.missing_column_hint(fname);
                         let scope = if ctx.grouped {
                             "on this grouped mark's tooltip"
                         } else {
                             "on this mark for tooltip capture"
                         };
-                        self.error(
+                        let diag = self.report(
                             range,
                             format!("Required field `{fname}` is not available {scope}"),
                         );
+                        if let Some(help) = hint {
+                            diag.help(help);
+                        }
                         return None;
                     };
                     let compatible = library::exact(&dt, fty)
@@ -465,13 +498,37 @@ impl Pass<'_> {
         ))
     }
 
-    /// Compiles a `tools.tooltip(..., content => hit -> ...)` call attached to a mark.
+    /// Compiles a `tools.tooltip(..., content => hit -> ...)` call attached to a built-in mark.
     pub(crate) fn tooltip_content_call(
         &mut self,
         call: &ast::CallExpr,
         call_range: TextRange,
         written: &[lifting::Written],
         host_scope: Scope,
+    ) -> Option<Expr> {
+        let (grouped, allowed_columns) =
+            allowed_capture_columns(host_scope.schema, written, host_scope.groups);
+        self.tooltip_content_call_with_columns(
+            call,
+            call_range,
+            grouped,
+            allowed_columns,
+            host_scope,
+            None,
+        )
+    }
+
+    /// Compiles a `tools.tooltip(..., content => hit -> ...)` call against an explicit allowed
+    /// capture column list. Used directly by `CREATE MARK` / `CREATE COMPONENT` `ARRAY<TOOL>`
+    /// parameter binding so deferred tooltip lambdas compile once in the caller's scope.
+    pub(crate) fn tooltip_content_call_with_columns(
+        &mut self,
+        call: &ast::CallExpr,
+        call_range: TextRange,
+        grouped: bool,
+        allowed_columns: Vec<(String, DataType)>,
+        host_scope: Scope,
+        missing_hint: Option<(Vec<String>, Option<String>, String)>,
     ) -> Option<Expr> {
         if self.tooltip_ctx.is_some() {
             self.error(
@@ -555,8 +612,6 @@ impl Pass<'_> {
             return None;
         }
         let mut tooltip = self.parse_tooltip_options(&option_args, call_range)?;
-        let (grouped, allowed_columns) =
-            allowed_capture_columns(host_scope.schema, written, host_scope.groups);
         let slot = self.tooltips.len() as u32;
         let saved_ctx = self.tooltip_ctx.replace(TooltipContext {
             slot,
@@ -566,6 +621,7 @@ impl Pass<'_> {
             allowed_columns,
             captures: Vec::new(),
             active_components: Vec::new(),
+            missing_hint,
         });
         let empty_schema = DFSchema::empty();
         let body_scope = Scope {

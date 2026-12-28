@@ -441,6 +441,35 @@ impl ParamType {
     pub fn is_columns(&self) -> bool {
         matches!(self, ParamType::SelectorType(s) if s.columns_kw().is_some())
     }
+
+    /// Whether the type is `ARRAY<TOOL>` (case-insensitive, with no type args or params).
+    pub fn is_tool_array(&self) -> bool {
+        let ParamType::Type(Type::ArrayType(arr)) = self else {
+            return false;
+        };
+        let Some(Type::NamedType(named)) = arr.ty() else {
+            return false;
+        };
+        named.type_args().is_none()
+            && named.type_params().is_none()
+            && named
+                .name_ref()
+                .and_then(|n| n.text())
+                .is_some_and(|t| t.eq_ignore_ascii_case("TOOL"))
+    }
+
+    /// Whether the type is bare `TOOL` (case-insensitive, with no type args or params).
+    pub fn is_bare_tool(&self) -> bool {
+        let ParamType::Type(Type::NamedType(named)) = self else {
+            return false;
+        };
+        named.type_args().is_none()
+            && named.type_params().is_none()
+            && named
+                .name_ref()
+                .and_then(|n| n.text())
+                .is_some_and(|t| t.eq_ignore_ascii_case("TOOL"))
+    }
 }
 
 impl Parameter {
@@ -454,15 +483,24 @@ impl Parameter {
         self.param_type().is_some_and(|ty| ty.is_columns())
     }
 
+    /// Whether this parameter is an `ARRAY<TOOL>` parameter.
+    pub fn is_tool_array_param(&self) -> bool {
+        self.param_type().is_some_and(|ty| ty.is_tool_array())
+    }
+
     /// Whether this parameter of a component or tool reads values from the caller's rows: an `IN`
     /// parameter (with or without explicit `IN`), without `NOT AGGREGATE`, and not a `SELECTION`,
-    /// `STREAM`, `MEASURE<...>`, or selector (`COLUMN`/`COLUMNS`).
+    /// `STREAM`, `MEASURE<...>`, `ARRAY<TOOL>`, or selector (`COLUMN`/`COLUMNS`).
     pub fn reads_rows(&self) -> bool {
         let is_in = self.mode().is_none_or(|token| token.kind() == IN_KW);
         is_in
             && self.not_kw().is_none()
             && !self.param_type().is_some_and(|ty| {
-                ty.is_selection() || ty.is_stream() || ty.is_measure() || ty.is_selector()
+                ty.is_selection()
+                    || ty.is_stream()
+                    || ty.is_measure()
+                    || ty.is_selector()
+                    || ty.is_tool_array()
             })
     }
 }

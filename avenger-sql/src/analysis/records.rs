@@ -81,6 +81,10 @@ enum Title {
 }
 
 impl Record {
+    pub(super) fn field(&self) -> Option<&str> {
+        self.field.as_deref()
+    }
+
     pub(super) fn title_value(&self) -> Option<Expr> {
         match &self.title {
             Title::Value(title) => Some(title.clone()),

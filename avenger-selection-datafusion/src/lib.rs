@@ -9,6 +9,7 @@ mod unselected;
 pub mod preaggregate;
 
 pub use bind::bind_selections;
+pub use lower::is_selected;
 pub use reads::{selection_reads, Owners, SelectionRead};
 pub use unselected::unselected;
 
