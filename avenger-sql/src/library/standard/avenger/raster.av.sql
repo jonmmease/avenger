@@ -35,6 +35,21 @@ CREATE PUBLIC TYPE Raster2D<T = FLOAT64, X = FLOAT64, Y = FLOAT64> AS STRUCT<
   values   ARRAY<T>
 >;
 
+CREATE PUBLIC TYPE GeoRasterCoord AS STRUCT<
+  kind       STRING,
+  projection STRING,
+  crs        STRING
+> OPTIONS (description = 'Coordinate system descriptor carried by a GeoRaster value.');
+
+CREATE PUBLIC TYPE GeoRaster<T = FLOAT64> AS STRUCT<
+  width            INT64,
+  height           INT64,
+  coord            GeoRasterCoord,
+  longitude_domain ARRAY<FLOAT64>,
+  latitude_domain  ARRAY<FLOAT64>,
+  values           ARRAY<T>
+> OPTIONS (description = 'A 2D geographic pixel raster produced by geo_rasterize().');
+
 CREATE PRIVATE FUNCTION _parse_domain<T: FLOAT64 | DATETIME | TIMESTAMP>(
   d ARRAY<STRING>,
   witness T

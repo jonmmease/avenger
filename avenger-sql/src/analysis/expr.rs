@@ -6133,6 +6133,14 @@ impl Pass<'_> {
             }
             return self.rasterize(call, scope, range);
         }
+        if function.name == "geo_rasterize" {
+            if safe {
+                let prefix = TextRange::new(path_range.start(), name_range.start());
+                self.error(prefix, "SAFE. is not supported on geo_rasterize");
+                return None;
+            }
+            return self.geo_rasterize(call, scope, range);
+        }
         if function.name == "STREAM_CHANGES" {
             self.report(
                 range,
