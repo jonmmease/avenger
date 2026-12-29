@@ -2791,6 +2791,7 @@ impl<'a> Round<'a> {
                                         id: format!("${}", variable_placeholder(&text)),
                                         name: text,
                                         ty: ty.clone(),
+                                        struct_defaults: crate::aliases::StructDefaults::None,
                                         definition: name.range(),
                                         description: None,
                                     });
@@ -2868,6 +2869,9 @@ pub(crate) struct Pass<'a> {
     aliases: std::rc::Rc<crate::aliases::Resolver<'a>>,
     table_columns: script::table::Columns,
     type_args: generic::TypeScope,
+    /// Ranges of struct field `DEFAULT` / `OPTIONS` already validated on this pass, so invalid
+    /// aliases are diagnosed once instead of at every use site.
+    validated_default_ranges: std::collections::HashSet<TextRange>,
     static_args: Vec<(String, pipe_if::Origin)>,
     conditional_bodies: bool,
     /// Number of independent diagnostics before a formal postponed a schema.
@@ -3169,6 +3173,7 @@ impl<'a> Pass<'a> {
             aliases,
             table_columns: Default::default(),
             type_args: generic::TypeScope::default(),
+            validated_default_ranges: std::collections::HashSet::new(),
             static_args: Vec::new(),
             conditional_bodies: pipe_if::has_conditional_body(root),
             deferred: None,
@@ -4014,6 +4019,10 @@ impl Pass<'_> {
         crate::data::description(alias.options().as_ref(), "a type", &mut self.diagnostics);
         if let Err(e) = self.aliases.validate(alias) {
             self.error(e.range, e.message);
+            return;
+        }
+        if let Ok((ty, defaults)) = self.aliases.template_body_with_defaults(alias) {
+            self.validate_struct_defaults(&ty, &defaults);
         }
     }
 }

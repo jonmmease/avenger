@@ -817,8 +817,29 @@ fn param_type_text(
     }
 }
 
-/// The text of a type as a form writes it: on one line, without the backquotes of its names.
+/// The text of a type as a form writes it: on one line, without the backquotes of its names,
+/// and omitting `DEFAULT ...` and `OPTIONS (...)` metadata inside `STRUCT_FIELD` nodes.
 fn type_text(ty: &avenger_sql_syntax::SyntaxNode) -> String {
-    let text = ty.text().to_string().replace('`', "");
+    let mut parts = Vec::new();
+    collect_type_text(ty, &mut parts);
+    let text = parts.join("").replace('`', "");
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn collect_type_text(node: &avenger_sql_syntax::SyntaxNode, out: &mut Vec<String>) {
+    use avenger_sql_syntax::SyntaxKind::*;
+    let is_field = node.kind() == STRUCT_FIELD;
+    for el in node.children_with_tokens() {
+        if let Some(tok) = el.as_token() {
+            if is_field && tok.kind() == DEFAULT_KW {
+                break;
+            }
+            out.push(tok.text().to_string());
+        } else if let Some(child) = el.as_node() {
+            if is_field && child.kind() == OPTIONS {
+                continue;
+            }
+            collect_type_text(child, out);
+        }
+    }
 }

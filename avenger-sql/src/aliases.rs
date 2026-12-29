@@ -1,6 +1,7 @@
 //! Resolve structural type aliases against their declaration sites. This is independent
 //! of query planning so discovery can form the same file keys and scheduled schemas.
 mod template;
+pub(crate) use template::{FieldMeta, StructDefaults};
 use crate::{
     catalog,
     library::standard,

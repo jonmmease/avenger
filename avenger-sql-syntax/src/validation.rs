@@ -258,6 +258,7 @@ impl Validator {
                 }
             }
             PARAMETER => self.parameter(cast::<ast::Parameter>(node)),
+            STRUCT_FIELD => self.struct_field(cast::<ast::StructField>(node)),
             STRUCT_PATTERN => self.struct_pattern(cast::<ast::StructPattern>(node)),
             MATCH_ARM => {
                 if let Some(pattern) = cast::<ast::MatchArm>(node).pattern() {
@@ -1338,6 +1339,59 @@ impl Validator {
             );
         } else {
             seen.push(key);
+        }
+    }
+
+    fn struct_field(&mut self, field: ast::StructField) {
+        let Some(parent) = field.syntax().parent() else {
+            return;
+        };
+        if !matches!(parent.kind(), STRUCT_TYPE | STRUCT_EXPR) {
+            return;
+        }
+        let has_name = field.name().is_some() || field.column_alias().is_some();
+        if !has_name {
+            if let Some(default_kw) = field.default_kw() {
+                self.error(
+                    DiagnosticCode::InvalidStatement,
+                    default_kw.text_range(),
+                    "Unnamed struct field cannot have a DEFAULT value",
+                );
+            }
+            if let Some(options) = field.options() {
+                self.error(
+                    DiagnosticCode::InvalidStatement,
+                    options.syntax().text_range(),
+                    "Unnamed struct field cannot have OPTIONS",
+                );
+            }
+        }
+        let is_open_struct =
+            ast::StructType::cast(parent).is_some_and(|st| st.struct_rest().is_some());
+        if let Some(options) = field.options() {
+            if is_open_struct {
+                self.error(
+                    DiagnosticCode::InvalidStatement,
+                    options.syntax().text_range(),
+                    "Open STRUCT<..., ...> bound field cannot have OPTIONS",
+                );
+            }
+        }
+        if let Some(default_kw) = field.default_kw() {
+            if is_open_struct {
+                self.error(
+                    DiagnosticCode::InvalidStatement,
+                    default_kw.text_range(),
+                    "Open STRUCT<..., ...> bound field cannot have a DEFAULT value",
+                );
+            }
+            if matches!(field.ty(), Some(ast::Type::LiteralType(_))) {
+                self.error(
+                    DiagnosticCode::InvalidStatement,
+                    default_kw.text_range(),
+                    "Singleton literal struct field cannot have a DEFAULT value",
+                );
+            }
         }
     }
 

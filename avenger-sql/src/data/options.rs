@@ -657,7 +657,7 @@ pub fn option_places(list: &SyntaxNode) -> Option<&'static [OptionPlace]> {
         (OPTIONS, MODULE_STMT) => &[OptionPlace::Module],
         (OPTIONS, PARAMETER) => &[OptionPlace::Parameter],
         (OPTIONS, CREATE_COMPONENT_STMT) => &[OptionPlace::Component],
-        (OPTIONS, CREATE_TYPE_STMT) => &[OptionPlace::Type],
+        (OPTIONS, CREATE_TYPE_STMT | STRUCT_FIELD) => &[OptionPlace::Type],
         (OPTIONS, CREATE_CONSTANT_STMT) => &[OptionPlace::Constant],
         (OPTIONS, DECLARE_STMT) => {
             match ast::DeclareStmt::cast(parent).is_some_and(|d| declares_selection(&d)) {

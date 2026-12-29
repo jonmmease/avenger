@@ -217,6 +217,8 @@ pub(crate) struct ComponentParam {
     /// argument, or of the caller's variable for a target: a field without a name, which has the
     /// extension of a geometry.
     pub ty: Option<Field>,
+    /// Compile-time struct field defaults attached to the parameter's declared type.
+    pub struct_defaults: crate::aliases::StructDefaults,
     /// The value of a call that leaves out an `IN` parameter, which its `DEFAULT` gives.
     pub default: Option<datafusion::logical_expr::Expr>,
 }
@@ -1434,6 +1436,7 @@ impl super::Pass<'_> {
             let mut tools = false;
             let mut tools_default = None;
             let selection = parameter.param_type().is_some_and(|ty| ty.is_selection());
+            let mut param_defaults = crate::aliases::StructDefaults::None;
             let ty = match parameter.param_type() {
                 Some(ty) if ty.is_legacy_tool_type() => {
                     valid = false;
@@ -1635,14 +1638,16 @@ impl super::Pass<'_> {
                 }
                 Some(ast::ParamType::Type(ty)) => {
                     let resolved = if mode == Mode::In {
-                        generics.open_pattern(self, &ty)
+                        generics.open_pattern_with_defaults(self, &ty)
                     } else {
-                        generics.pattern(self, &ty)
+                        generics.pattern_with_defaults(self, &ty)
                     };
-                    let Some(t) = resolved else {
+                    let Some((t, defs)) = resolved else {
                         valid = false;
                         continue;
                     };
+                    self.validate_struct_defaults(&t, &defs);
+                    param_defaults = defs;
                     if generic::symbolic(&t) {
                         pattern = Some(t);
                         None
@@ -1743,7 +1748,7 @@ impl super::Pass<'_> {
                             },
                             (None, None, _) => ParamTy::Any,
                         };
-                        match self.param_default(&default, &want) {
+                        match self.param_default(&default, &want, &param_defaults) {
                             Some(default) => Some(default),
                             None => {
                                 valid = false;
@@ -1777,6 +1782,7 @@ impl super::Pass<'_> {
                 selection,
                 stream: stream_param,
                 ty,
+                struct_defaults: param_defaults,
                 default,
             });
         }
@@ -3440,6 +3446,7 @@ impl super::Pass<'_> {
                     name: own.clone(),
                     id: placeholder.clone(),
                     ty,
+                    struct_defaults: crate::aliases::StructDefaults::None,
                     // The definition of a module's component is in the module's text, and so
                     // is the call of a part of an instance of one, so the variable stands at the
                     // call of the instance of the script.
@@ -3792,7 +3799,11 @@ impl super::Pass<'_> {
                     let scope = super::expr::Scope::constant(&empty, "a NOT AGGREGATE argument")
                         .restyle_allowed();
                     let reads_before = self.statement_new_events.len();
-                    let Some(planned) = self.expr(value, scope) else {
+                    let target_ty = param.ty.as_ref().and_then(Ty::of_field);
+                    let expected = target_ty
+                        .as_ref()
+                        .map(|t| super::expr::Expected::new(t, &param.struct_defaults));
+                    let Some(planned) = self.typed_child(value, expected, scope) else {
                         ok = false;
                         continue;
                     };
@@ -4128,6 +4139,7 @@ impl super::Pass<'_> {
             name: syn_name.clone(),
             id: syn_id.clone(),
             ty: ty.clone(),
+            struct_defaults: crate::aliases::StructDefaults::None,
             definition: range,
             description: None,
         });
@@ -4859,7 +4871,11 @@ impl super::Pass<'_> {
                 continue;
             }
             let (planned, record, source) = if let Some((value, _)) = arg {
-                let planned = self.expr(value, arg_scope)?;
+                let target_ty = param.ty.as_ref().and_then(Ty::of_field);
+                let expected = target_ty
+                    .as_ref()
+                    .map(|t| super::expr::Expected::new(t, &param.struct_defaults));
+                let planned = self.typed_child(value, expected, arg_scope)?;
                 let source = if param.column {
                     Some(self.column_source(&param.name, value, &planned, arg_scope)?)
                 } else {

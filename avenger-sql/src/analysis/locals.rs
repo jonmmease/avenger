@@ -258,7 +258,7 @@ impl Pass<'_> {
     pub(super) fn with_expr_typed(
         &mut self,
         w: &ast::WithExpr,
-        expected: Option<&library::Ty>,
+        expected: Option<super::expr::Expected<'_>>,
         scope: Scope,
     ) -> Option<Expr> {
         use datafusion::common::tree_node::TreeNode;
@@ -803,7 +803,11 @@ impl Pass<'_> {
                 LambdaResult::State { .. } => Ty::of_field(field),
                 _ => None,
             };
-            let body_res = self.typed_child(&syntax, expected_target.as_ref(), body_scope);
+            let body_res = self.typed_child(
+                &syntax,
+                expected_target.as_ref().map(super::expr::Expected::ty),
+                body_scope,
+            );
             self.narrowing_stack = saved_narrowing;
             let mut body = body_res?;
             let (_, out) = body
@@ -1121,7 +1125,7 @@ impl Pass<'_> {
         &mut self,
         call: &ast::CallExpr,
         safe: bool,
-        expected: Option<&library::Ty>,
+        expected: Option<super::expr::Expected<'_>>,
         scope: Scope,
     ) -> Option<Expr> {
         use crate::types::googlesql_name as ty;
@@ -1181,7 +1185,7 @@ impl Pass<'_> {
             .is_empty()
             .then_some(expected)
             .flatten()
-            .filter(|t| matches!(t, Ty::Union(_) | Ty::StringLiteral(_)));
+            .filter(|e| matches!(e.ty, Ty::Union(_) | Ty::StringLiteral(_)));
         let init_expr = init_arg
             .expr()
             .and_then(|e| self.typed_child(&e, state_hint, scope))?;
@@ -1201,10 +1205,10 @@ impl Pass<'_> {
         let state_ty = match state_hint {
             Some(hint)
                 if library::inference::Input::new(init_ty.clone(), Some(&init_expr))
-                    .cost(hint)
+                    .cost(hint.ty)
                     .is_some() =>
             {
-                hint.clone()
+                hint.ty.clone()
             }
             _ => init_ty,
         };

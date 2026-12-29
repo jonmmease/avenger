@@ -2408,7 +2408,11 @@ impl Pass<'_> {
                     continue;
                 };
                 let target_ty = Ty::of_field(&field);
-                let planned = self.typed_child(&value, target_ty.as_ref(), scope);
+                let planned = self.typed_child(
+                    &value,
+                    target_ty.as_ref().map(super::expr::Expected::ty),
+                    scope,
+                );
                 let Some(coerced) = planned.and_then(|expr| {
                     self.coerce_replacement_value(expr, &field, value.range(), scope)
                 }) else {

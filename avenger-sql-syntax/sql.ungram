@@ -412,9 +412,9 @@ StructSpread =
 StructRest =
   '.' '.' '.'
 
-/// `[name] type`
+/// `[name] type [DEFAULT expr] [OPTIONS (name = value, ...)]`
 StructField =
-  (Name | ColumnAlias)? Type
+  (Name | ColumnAlias)? Type ('default' Expr)? Options?
 
 /// `RANGE<type>`
 RangeType =

@@ -207,7 +207,11 @@ impl Pass<'_> {
             )?;
             let value = arg.expr()?;
             let target_ty = Ty::of_field(&field);
-            let expr = self.typed_child(&value, target_ty.as_ref(), scope)?;
+            let expr = self.typed_child(
+                &value,
+                target_ty.as_ref().map(super::expr::Expected::ty),
+                scope,
+            )?;
             let expr =
                 self.coerce_replacement_value(expr, &field, value.syntax().text_range(), scope)?;
             args.push(expr);
