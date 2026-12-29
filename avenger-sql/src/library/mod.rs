@@ -1590,15 +1590,9 @@ pub(crate) fn columnar(
         .iter()
         .all(|arg| matches!(arg, ColumnarValue::Scalar(_)))
     {
-        true if !out.is_empty() => Ok(ColumnarValue::Scalar(match out.data_type() {
-            DataType::List(_) => ScalarValue::List(Arc::new(
-                out.as_any()
-                    .downcast_ref::<datafusion::arrow::array::ListArray>()
-                    .expect("ListArray")
-                    .slice(0, 1),
-            )),
-            _ => ScalarValue::try_from_array(&out, 0)?,
-        })),
+        true if !out.is_empty() => Ok(ColumnarValue::Scalar(
+            avenger_datafusion_shared::scalar_from_array(out.as_ref(), 0)?,
+        )),
         _ => Ok(ColumnarValue::Array(out)),
     }
 }

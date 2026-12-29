@@ -3643,6 +3643,7 @@ impl Pass<'_> {
         let saved_with = std::mem::take(&mut self.with_names);
         let saved_records = std::mem::replace(&mut self.param_records, records);
         let saved_outers = std::mem::take(&mut self.outers);
+        let saved_narrowing = std::mem::take(&mut self.narrowing_stack);
         self.bodies += 1;
         let result = match &function.module {
             Some(module) => {
@@ -3654,6 +3655,7 @@ impl Pass<'_> {
             None => plan(self),
         };
         self.bodies -= 1;
+        self.narrowing_stack = saved_narrowing;
         self.outers = saved_outers;
         self.params = saved_params;
         self.param_bounds = saved_bounds;
@@ -4178,9 +4180,15 @@ impl Pass<'_> {
             };
             originals.push((at, expr.clone()));
             strings.push((at, super::expr::string_literal(&expr)));
+            // Pass the parameter's concrete type for contextual typing (e.g. `CASE` or `IF`
+            // returning variants of a union parameter, or braced struct literals).
+            let expected_param_ty = match &param.ty {
+                ParamTy::Value(t) if !generic::symbolic(t) => Some(t),
+                _ => None,
+            };
             // The record of the argument, before its coercion, which would hide its channel
             // function.
-            let planned = (self.expr(&expr, arg_scope)).and_then(|planned| {
+            let planned = (self.typed_child(&expr, expected_param_ty, arg_scope)).and_then(|planned| {
                 let first = self.records.len();
                 let (value, record) =
                     self.argument_record(&function.name, &expr, planned, arg_scope)?;
@@ -4559,12 +4567,14 @@ impl Pass<'_> {
                 aggregates: false,
                 windows: true,
                 marked: false,
+                narrowings: None,
                 ..scope
             },
             None => Scope {
                 aggregates: function.kind == Kind::Aggregate,
                 windows: false,
                 marked: false,
+                narrowings: None,
                 ..scope
             },
         };
@@ -4576,6 +4586,8 @@ impl Pass<'_> {
         // A body is not in the clause of a `MATCH_RECOGNIZE` that calls it, as in GoogleSQL.
         let frames = std::mem::take(&mut self.match_recognize);
         let saved_window = std::mem::replace(&mut self.caller_window, caller);
+        // Isolate callee parameter names from any active caller narrowings.
+        let saved_narrowing = std::mem::take(&mut self.narrowing_stack);
         self.call_depth += 1;
         let prefix = format!("In {}: ", function.name);
         // A module's function is on the stack of the items that resolve while its body plans at
@@ -4619,6 +4631,7 @@ impl Pass<'_> {
             self.resolving.pop();
         }
         self.call_depth -= 1;
+        self.narrowing_stack = saved_narrowing;
         self.caller_window = saved_window;
         self.match_recognize = frames;
         self.capture_clause = saved_clause;
@@ -6497,7 +6510,10 @@ pub(super) fn one_value(value: &Expr) -> bool {
     match value {
         Expr::Literal(..) | Expr::Placeholder(_) => true,
         Expr::ScalarFunction(call)
-            if matches!(call.name(), "make_array" | "struct" | "named_struct") =>
+            if matches!(
+                call.name(),
+                "make_array" | "struct" | "named_struct" | "$positional_struct" | "$pack_union"
+            ) =>
         {
             call.args.iter().all(one_value)
         }
