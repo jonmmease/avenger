@@ -1018,6 +1018,13 @@ impl ConfiguredScale {
         &self,
         to_scale: &ConfiguredScale,
     ) -> Result<LinearScaleAdjustment, AvengerScaleError> {
+        if self.scale_impl.scale_type() != to_scale.scale_impl.scale_type() {
+            return Err(AvengerScaleError::ScaleOperationNotSupported(format!(
+                "adjust between {} and {}",
+                self.scale_impl.scale_type(),
+                to_scale.scale_impl.scale_type()
+            )));
+        }
         self.scale_impl.adjust(&self.config, &to_scale.config)
     }
 }

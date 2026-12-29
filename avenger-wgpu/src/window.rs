@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use avenger_common::{canvas::CanvasDimensions, types::LinearScaleAdjustment};
+use avenger_common::canvas::CanvasDimensions;
 use avenger_scenegraph::scene_graph::SceneGraph;
 use avenger_typst_label::LabelEngine;
 use wgpu::{
@@ -280,15 +280,11 @@ impl Canvas for WindowCanvas<'_> {
         &mut self,
         mark_renderer: Arc<InstancedMarkRenderer>,
         fingerprint: u64,
-        x_adjustment: Option<LinearScaleAdjustment>,
-        y_adjustment: Option<LinearScaleAdjustment>,
+        params: crate::marks::instanced_mark::InstancedMarkParams,
     ) {
-        self.layers.bottom_mut().add_instanced_mark_renderer(
-            mark_renderer,
-            fingerprint,
-            x_adjustment,
-            y_adjustment,
-        );
+        self.layers
+            .bottom_mut()
+            .add_instanced_mark_renderer(mark_renderer, fingerprint, params);
     }
 
     fn clear_mark_renderer(&mut self) {

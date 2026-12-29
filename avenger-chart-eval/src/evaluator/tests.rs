@@ -531,3 +531,149 @@ fn tooltip_evaluator_constrains_and_clips_overflow() {
         matches!(clip.clip, Clip::Rect { width, height, .. } if width <= 60.01 && height <= 12.01)
     );
 }
+
+#[test]
+fn symbol_pan_zoom_reuses_base_buffers_and_guards_ineligible_scales() {
+    use avenger_scenegraph::marks::{mark::SceneMark, symbol::SceneSymbolMark};
+
+    fn first_symbol(scene: &avenger_scenegraph::scene_graph::SceneGraph) -> SceneSymbolMark {
+        fn walk(marks: &[SceneMark]) -> Option<SceneSymbolMark> {
+            for mark in marks {
+                match mark {
+                    SceneMark::Symbol(sym) => return Some(sym.clone()),
+                    SceneMark::Group(group) => {
+                        if let Some(found) = walk(&group.marks) {
+                            return Some(found);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            None
+        }
+        walk(&scene.marks).expect("symbol mark")
+    }
+
+    let make_chart = |x_scale: Option<ScaleBuilder>, y_scale: Option<ScaleBuilder>| {
+        let xs: Vec<f64> = (0..10).map(|i| 1.0 + i as f64 * 10.0).collect();
+        let ys: Vec<f64> = (0..10).map(|i| 5.0 + i as f64 * 8.0).collect();
+        let table = RecordBatch::try_from_iter([
+            ("x", Arc::new(Float64Array::from(xs)) as ArrayRef),
+            ("y", Arc::new(Float64Array::from(ys))),
+        ])
+        .unwrap();
+        let x_enc = match x_scale {
+            Some(s) => Encoding::scaled_field("x").scale(s),
+            None => Encoding::scaled_field("x"),
+        };
+        let y_enc = match y_scale {
+            Some(s) => Encoding::scaled_field("y").scale(s),
+            None => Encoding::scaled_field("y"),
+        };
+        let sym = SymbolMark::builder().x(x_enc).y(y_enc);
+        let layer = CartesianLayer::symbol(table, sym);
+        Chart::builder(Plot::cartesian([layer])).build().unwrap()
+    };
+
+    let host = HostInputs::sized(400.0, 300.0);
+
+    // 1. Linear pan/zoom reuses cached x/y buffers and matches fresh evaluation within 1e-3 px.
+    let mut ev =
+        ChartEvaluator::new(make_chart(None, None), cascade(), engine(), Registry::new()).unwrap();
+    let initial = first_symbol(&ev.evaluate(&host).unwrap().scene);
+    assert!(initial.x_adjustment.is_none() && initial.y_adjustment.is_none());
+
+    {
+        let xv = ev.scale_view_mut(0, Channel::X).unwrap();
+        *xv = xv.clone().with_domain_interval((20.0, 70.0));
+    }
+    {
+        let yv = ev.scale_view_mut(0, Channel::Y).unwrap();
+        *yv = yv.clone().with_domain_interval((-10.0, 60.0));
+    }
+    let moved = first_symbol(&ev.evaluate(&host).unwrap().scene);
+    assert!(moved.x_adjustment.is_some() && moved.y_adjustment.is_some());
+    assert_eq!(moved.x, initial.x);
+    assert_eq!(moved.y, initial.y);
+
+    let mut fresh =
+        ChartEvaluator::new(make_chart(None, None), cascade(), engine(), Registry::new()).unwrap();
+    fresh.evaluate(&host).unwrap();
+    {
+        let xv = fresh.scale_view_mut(0, Channel::X).unwrap();
+        *xv = xv.clone().with_domain_interval((20.0, 70.0));
+    }
+    {
+        let yv = fresh.scale_view_mut(0, Channel::Y).unwrap();
+        *yv = yv.clone().with_domain_interval((-10.0, 60.0));
+    }
+    let expected = first_symbol(&fresh.evaluate(&host).unwrap().scene);
+    for (a, b) in moved.x_vec().iter().zip(expected.x_vec()) {
+        assert!((a - b).abs() < 1e-3, "x mismatch: {a} vs {b}");
+    }
+    for (a, b) in moved.y_vec().iter().zip(expected.y_vec()) {
+        assert!((a - b).abs() < 1e-3, "y mismatch: {a} vs {b}");
+    }
+
+    // 2. Extreme zoom (> 1e4x) rebases the cached base buffers cleanly.
+    {
+        let xv = ev.scale_view_mut(0, Channel::X).unwrap();
+        *xv = xv.clone().with_domain_interval((50.0, 50.005));
+    }
+    let rebased = first_symbol(&ev.evaluate(&host).unwrap().scene);
+    assert!(rebased.x_adjustment.is_none());
+
+    // 3. Selection updates invalidate cached symbol marks.
+    let before_sel = first_symbol(&ev.evaluate(&host).unwrap().scene);
+    ev.set_selections(std::collections::BTreeMap::new());
+    let after_sel = first_symbol(&ev.evaluate(&host).unwrap().scene);
+    assert!(after_sel.x_adjustment.is_none() && after_sel.y_adjustment.is_none());
+    assert_eq!(before_sel.len, after_sel.len);
+
+    // 4. Non-linear scales bypass adjustments safely (clamp/round are covered in linear.rs).
+    let mut ineligible = ChartEvaluator::new(
+        make_chart(Some(Scale::builder().log(LogScale::builder())), None),
+        cascade(),
+        engine(),
+        Registry::new(),
+    )
+    .unwrap();
+    ineligible.evaluate(&host).unwrap();
+    {
+        let xv = ineligible.scale_view_mut(0, Channel::X).unwrap();
+        *xv = xv.clone().with_domain_interval((10.0, 60.0));
+    }
+    let sym = first_symbol(&ineligible.evaluate(&host).unwrap().scene);
+    assert!(sym.x_adjustment.is_none());
+
+    // 5. Direct fractional positions recompute pixel coordinates when the plot resizes.
+    let direct_chart = || {
+        let xs: Vec<f64> = (0..10).map(|i| 1.0 + i as f64 * 10.0).collect();
+        let table =
+            RecordBatch::try_from_iter([("x", Arc::new(Float64Array::from(xs)) as ArrayRef)])
+                .unwrap();
+        let sym = SymbolMark::builder()
+            .x(Encoding::scaled_field("x"))
+            .y(Encoding::direct_value(0.5));
+        Chart::builder(Plot::cartesian([CartesianLayer::symbol(table, sym)]))
+            .build()
+            .unwrap()
+    };
+    let mut direct_ev =
+        ChartEvaluator::new(direct_chart(), cascade(), engine(), Registry::new()).unwrap();
+    let initial_direct = first_symbol(&direct_ev.evaluate(&host).unwrap().scene);
+    let tall = HostInputs::sized(400.0, 600.0);
+    let resized_direct = first_symbol(&direct_ev.evaluate(&tall).unwrap().scene);
+    let mut fresh_tall =
+        ChartEvaluator::new(direct_chart(), cascade(), engine(), Registry::new()).unwrap();
+    let expected_direct = first_symbol(&fresh_tall.evaluate(&tall).unwrap().scene);
+    assert!(
+        resized_direct.y_vec()[0] > initial_direct.y_vec()[0] + 100.0,
+        "direct y stayed at {} after resize from {}",
+        resized_direct.y_vec()[0],
+        initial_direct.y_vec()[0]
+    );
+    for (a, b) in resized_direct.y_vec().iter().zip(expected_direct.y_vec()) {
+        assert!((a - b).abs() < 1e-3, "direct y mismatch: {a} vs {b}");
+    }
+}

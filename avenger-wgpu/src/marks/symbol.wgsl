@@ -1,9 +1,8 @@
 // Vertex shader
 struct SymbolUniform {
     size: vec2<f32>,
-    origin: vec2<f32>,
     scale: f32,
-    _pad: vec2<f32>,
+    _pad: f32,
 };
 
 @group(0) @binding(0)
@@ -13,6 +12,8 @@ var<uniform> chart_uniforms: SymbolUniform;
 struct MarkUniform {
     adjustment_scale: vec2<f32>,
     adjustment_offset: vec2<f32>,
+    origin: vec2<f32>,
+    _pad: vec2<f32>,
 }
 
 @group(0) @binding(1)
@@ -66,7 +67,7 @@ fn vs_main(
     // Compute absolute position
     let position = (
         instance.position * mark_uniforms.adjustment_scale + mark_uniforms.adjustment_offset
-    ) + chart_uniforms.origin;
+    ) + mark_uniforms.origin;
 
     // Compute scenegraph x and y coordinates
     let angle_rad = PI * instance.angle / 180.0;
