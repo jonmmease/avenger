@@ -174,6 +174,14 @@ fn instantiate<'a>(
     })
 }
 
+pub(super) fn has_unique_named_fields(fields: &[(String, Ty)]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    !fields.is_empty()
+        && fields
+            .iter()
+            .all(|(k, _)| !k.is_empty() && seen.insert(k.to_ascii_lowercase()))
+}
+
 fn check_constructor(syntax: &ast::Type, names: &[&String], ty: &Ty) -> Result<(), TypeError> {
     // In ARRAY<T>[...] the syntax node represents just the element.
     if matches!(ty, Ty::Array(_))
@@ -210,18 +218,39 @@ fn check_constructor(syntax: &ast::Type, names: &[&String], ty: &Ty) -> Result<(
         // An identity alias may produce a struct when the call binds T.
         Ty::Var(_) => Ok(()),
         Ty::Struct(fields) => {
-            let mut seen = std::collections::HashSet::new();
-            if fields.is_empty()
-                || fields
-                    .iter()
-                    .any(|(k, _)| k.is_empty() || !seen.insert(k.to_ascii_lowercase()))
-            {
+            if !has_unique_named_fields(fields) {
                 return Err(TypeError::new(
                     n.range(),
                     "A braced constructor requires unique named fields",
                 ));
             }
             Ok(())
+        }
+        Ty::Union(variants) => {
+            let mut has_struct = false;
+            for variant in variants {
+                match variant {
+                    Ty::Var(_) => return Ok(()),
+                    Ty::Struct(fields) => {
+                        has_struct = true;
+                        if has_unique_named_fields(fields) {
+                            return Ok(());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if has_struct {
+                Err(TypeError::new(
+                    n.range(),
+                    "A braced constructor requires unique named fields",
+                ))
+            } else {
+                Err(TypeError::new(
+                    n.range(),
+                    "NEW requires a struct alias or a union with a struct variant",
+                ))
+            }
         }
         _ => Err(TypeError::new(n.range(), "NEW requires a struct alias")),
     }
