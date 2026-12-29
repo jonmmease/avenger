@@ -668,3 +668,74 @@ FROM nyc |> AGGREGATE mark_geo_datashade(lon, lat, scatter_threshold => 0) AS ch
         zmeta.lat_domain
     );
 }
+
+#[tokio::test]
+async fn geo_datashade_selection_field_and_linked_histogram() {
+    let catalog = catalog_with("pts", geo_points_batch());
+
+    // 1. Direct geo channels (`longitude`, `latitude`) propagate caller column names (`lon`, `lat`)
+    //    into `selection_field` in BOTH raster and scatter modes.
+    for threshold in [0, 100] {
+        let sql = format!(
+            "
+DECLARE brush SELECTION;
+IMPORT MODULE avenger.raster.mark_geo_datashade;
+IMPORT MODULE avenger.tools.select;
+FROM pts |> AGGREGATE mark_geo_datashade(
+    longitude => lon,
+    latitude => lat,
+    opacity => CASE WHEN brush THEN value(1.0) ELSE value(0.2) END,
+    scatter_threshold => {threshold},
+    tools => [select(&brush, type => interval())]
+) AS chart;
+"
+        );
+        let analysis = analysis_in(&catalog, &sql);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "threshold {threshold}: {:?}",
+            analysis.diagnostics
+        );
+        let batches = analysis.run(&session()).await.unwrap();
+        let chart = first_chart(&batches[0], "chart");
+        let eval = ChartEvaluator::new(chart, cascade(), engine(), Registry::default()).unwrap();
+        assert_eq!(
+            eval.selection_column(0, None, Channel::Longitude).as_deref(),
+            Some("lon"),
+            "threshold {threshold}"
+        );
+        assert_eq!(
+            eval.selection_column(0, None, Channel::Latitude).as_deref(),
+            Some("lat"),
+            "threshold {threshold}"
+        );
+    }
+
+    // 2. Linked `hconcat` with a histogram filtered by `WHERE brush` analyzes cleanly.
+    let linked_sql = "
+DECLARE brush SELECTION;
+IMPORT MODULE avenger.raster.mark_geo_datashade;
+IMPORT MODULE avenger.tools.*;
+FROM (
+  FROM pts
+  |> AGGREGATE mark_geo_datashade(
+       longitude => lon,
+       latitude => lat,
+       opacity => CASE WHEN brush THEN value(1.0) ELSE value(0.25) END,
+       scatter_threshold => 0,
+       tools => [select(&brush, type => interval()), navigate()]
+     ) AS map
+) CROSS JOIN (
+  FROM pts
+  |> WHERE brush
+  |> AGGREGATE mark_bar(x => grp, y => COUNT(*)) AS hist
+)
+|> SELECT hconcat(map, hist) AS chart;
+";
+    let linked = analysis_in(&catalog, linked_sql);
+    assert!(
+        linked.diagnostics.is_empty(),
+        "{:?}",
+        linked.diagnostics
+    );
+}

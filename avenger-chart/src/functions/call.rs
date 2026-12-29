@@ -234,6 +234,18 @@ impl MarkCall {
         Ok(())
     }
 
+    /// Sets `selection_field` on the encoding already bound to `name` when it has none.
+    pub fn set_channel_selection_field(&mut self, name: &str, field: impl Into<String>) {
+        let Some(declared) = self.mark.channels.iter().find(|c| c.name == name) else {
+            return;
+        };
+        if let Some(encoding) = self.layer.as_mark().encoding_mut(declared.channel) {
+            if encoding.selection_field.is_empty() {
+                encoding.selection_field = field.into();
+            }
+        }
+    }
+
     /// What the channel `declared` draws of `arg`, of the kind `kind` or of the channel's default
     /// kind for `None`, with the column of a field among the call's columns.
     fn read(
