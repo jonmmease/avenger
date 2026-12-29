@@ -22,6 +22,7 @@ use crate::{
     marks::{
         instanced_mark::{InstancedMarkPipeline, InstancedMarkRenderer},
         multi::{MultiMarkRenderResources, MultiMarkRenderer},
+        sdf_symbol::{SdfCompositePipeline, SdfScratchTarget},
         text::{TextAtlasBuilder, UploadedTextPage},
     },
     offscreen::OffscreenTarget,
@@ -276,6 +277,10 @@ impl Canvas for RendererCanvasAdapter<'_> {
     fn symbol_pipeline(&self) -> Arc<InstancedMarkPipeline> {
         self.renderer.symbol_pipeline()
     }
+
+    fn sdf_symbol_pipeline(&self) -> Arc<InstancedMarkPipeline> {
+        self.renderer.sdf_symbol_pipeline()
+    }
 }
 
 /// The last text upload for one renderer. Only single pages can survive a new install.
@@ -310,6 +315,9 @@ pub(crate) struct AvengerRendererCore {
     previous_instanced_renderers: HashMap<u64, Arc<InstancedMarkRenderer>>,
     multi_render_resources: MultiMarkRenderResources,
     symbol_pipeline: Arc<InstancedMarkPipeline>,
+    sdf_symbol_pipeline: Arc<InstancedMarkPipeline>,
+    sdf_composite_pipeline: Arc<SdfCompositePipeline>,
+    sdf_scratch: Option<SdfScratchTarget>,
     /// The installed scene and the engine that draws its text, to install again after a
     /// resize or when an image resource's answer changes.
     scene: Option<(Arc<SceneGraph>, LabelEngine)>,
@@ -351,6 +359,9 @@ impl AvengerRendererCore {
             previous_instanced_renderers: HashMap::new(),
             multi_render_resources: pipelines.multi,
             symbol_pipeline: pipelines.symbol,
+            sdf_symbol_pipeline: pipelines.sdf_symbol,
+            sdf_composite_pipeline: pipelines.sdf_composite,
+            sdf_scratch: None,
             scene: None,
             scene_dirty: false,
             text_atlas_builder,
@@ -495,6 +506,10 @@ impl AvengerRendererCore {
 
     pub(crate) fn symbol_pipeline(&self) -> Arc<InstancedMarkPipeline> {
         self.symbol_pipeline.clone()
+    }
+
+    pub(crate) fn sdf_symbol_pipeline(&self) -> Arc<InstancedMarkPipeline> {
+        self.sdf_symbol_pipeline.clone()
     }
 
     pub(crate) fn sample_count(&self) -> u32 {
@@ -690,15 +705,77 @@ impl AvengerRendererCore {
                         &pending,
                     );
                     pending.clear();
-                    renderer.encode_into(
-                        device,
-                        encoder,
-                        pass_target,
-                        *x_adjustment,
-                        *y_adjustment,
-                        *origin,
-                        clip,
-                    );
+                    if renderer.sample_count == self.sample_count {
+                        renderer.encode_into(
+                            device,
+                            encoder,
+                            pass_target,
+                            LoadOp::Load,
+                            *x_adjustment,
+                            *y_adjustment,
+                            *origin,
+                            clip,
+                        );
+                    } else {
+                        if let Clip::Rect {
+                            x,
+                            y,
+                            width,
+                            height,
+                        } = *clip
+                        {
+                            let [_, _, scissor_w, scissor_h] = pass_target.clip_scissor(
+                                x,
+                                y,
+                                width,
+                                height,
+                                self.dimensions.scale,
+                            );
+                            if scissor_w == 0 || scissor_h == 0 {
+                                continue;
+                            }
+                        }
+                        let extent = wgpu::Extent3d {
+                            width: self.dimensions.to_physical_width().max(1),
+                            height: self.dimensions.to_physical_height().max(1),
+                            depth_or_array_layers: 1,
+                        };
+                        let needs_alloc = self.sdf_scratch.as_ref().is_none_or(|scratch| {
+                            scratch.extent != extent || scratch.format != self.texture_format
+                        });
+                        if needs_alloc {
+                            self.sdf_scratch = Some(SdfScratchTarget::new(
+                                device,
+                                &self.sdf_composite_pipeline,
+                                extent,
+                                self.texture_format,
+                            ));
+                        }
+                        let scratch = self.sdf_scratch.as_ref().expect("sdf_scratch allocated");
+                        let scratch_target = PassTarget {
+                            view: &scratch.view,
+                            resolve_target: None,
+                            extent: scratch.extent,
+                            viewport: None,
+                        };
+                        renderer.encode_into(
+                            device,
+                            encoder,
+                            scratch_target,
+                            LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            *x_adjustment,
+                            *y_adjustment,
+                            *origin,
+                            clip,
+                        );
+                        self.sdf_composite_pipeline.encode_into(
+                            encoder,
+                            pass_target,
+                            &scratch.bind_group,
+                            clip,
+                            self.dimensions.scale,
+                        );
+                    }
                 }
             }
         }
@@ -1275,5 +1352,221 @@ mod instanced_cache_tests {
             .unwrap();
         let expected = read_pixels(&mut expected_renderer);
         assert_eq!(actual.as_raw(), expected.as_raw());
+    }
+
+    #[test]
+    fn sdf_symbol_routes_circle_and_square_to_msaa1_and_matches_composite_parity() {
+        use avenger_color::ColorOrGradient;
+        use avenger_common::types::SymbolShape;
+        use avenger_scenegraph::marks::group::Clip;
+
+        use crate::offscreen::{OffscreenTarget, OffscreenTargetDescriptor};
+
+        let (device, queue) = pollster::block_on(async {
+            let instance = make_wgpu_instance();
+            let adapter = make_wgpu_adapter(&instance, None).await.unwrap();
+            request_wgpu_device(&adapter).await.unwrap()
+        });
+        let dimensions = CanvasDimensions {
+            size: [160.0, 120.0],
+            scale: 2.0,
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let ctx = crate::context::AvengerGpuContext::new(&device);
+        let engine = avenger_typst_label::bundled_label_engine();
+
+        // Mixed circle + square mark with fill-only, fill+stroke, stroke-only, translucent
+        // stroke-over-fill, sub-pixel/zero radius, and a rotated stroked square.
+        let mut xs = vec![25.0, 55.0, 85.0, 115.0, 140.0, 40.0, 90.0];
+        let mut ys = vec![35.0, 35.0, 35.0, 35.0, 35.0, 80.0, 80.0];
+        let mut fills = vec![
+            ColorOrGradient::Color([0.2, 0.5, 0.9, 1.0]), // circle fill-only
+            ColorOrGradient::Color([0.2, 0.7, 0.4, 1.0]), // circle fill+stroke
+            ColorOrGradient::Color([0.0, 0.0, 0.0, 0.0]), // circle stroke-only
+            ColorOrGradient::Color([0.9, 0.2, 0.2, 0.6]), // translucent fill + translucent stroke
+            ColorOrGradient::Color([0.1, 0.1, 0.1, 1.0]), // zero-radius circle
+            ColorOrGradient::Color([0.8, 0.5, 0.1, 1.0]), // square fill-only
+            ColorOrGradient::Color([0.5, 0.2, 0.8, 1.0]), // rotated stroked square
+        ];
+        let mut strokes = vec![
+            ColorOrGradient::Color([0.0, 0.0, 0.0, 0.0]),
+            ColorOrGradient::Color([0.1, 0.1, 0.1, 1.0]),
+            ColorOrGradient::Color([0.9, 0.3, 0.1, 1.0]),
+            ColorOrGradient::Color([0.1, 0.1, 0.9, 0.5]),
+            ColorOrGradient::Color([0.0, 0.0, 0.0, 0.0]),
+            ColorOrGradient::Color([0.0, 0.0, 0.0, 0.0]),
+            ColorOrGradient::Color([0.1, 0.1, 0.1, 1.0]),
+        ];
+        let mut stroke_widths = vec![0.0, 2.0, 2.5, 4.0, 0.0, 0.0, 2.0];
+        let mut sizes = vec![256.0, 256.0, 256.0, 256.0, 0.0, 225.0, 225.0];
+        let mut angles = vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 30.0];
+        let mut shape_indices = vec![0usize, 0, 0, 0, 0, 1, 1];
+        // Pad past the instancing threshold off-screen.
+        for _ in xs.len()..120 {
+            xs.push(-50.0);
+            ys.push(-50.0);
+            fills.push(ColorOrGradient::Color([0.0, 0.0, 0.0, 0.0]));
+            strokes.push(ColorOrGradient::Color([0.0, 0.0, 0.0, 0.0]));
+            stroke_widths.push(0.0);
+            sizes.push(0.0);
+            angles.push(0.0);
+            shape_indices.push(0);
+        }
+
+        let scene = SceneGraph {
+            width: 160.0,
+            height: 120.0,
+            origin: [0.0, 0.0],
+            marks: vec![SceneGroup {
+                origin: [0.0, 0.0],
+                clip: Clip::Rect {
+                    x: 4.0,
+                    y: 4.0,
+                    width: 152.0,
+                    height: 112.0,
+                },
+                marks: vec![SceneSymbolMark {
+                    len: 120,
+                    shapes: vec![
+                        SymbolShape::Circle,
+                        SymbolShape::from_vega_str("square").unwrap(),
+                    ],
+                    shape_index: ScalarOrArray::new_array(shape_indices),
+                    x: ScalarOrArray::new_array(xs.clone()),
+                    y: ScalarOrArray::new_array(ys.clone()),
+                    fill: ScalarOrArray::new_array(fills),
+                    stroke: ScalarOrArray::new_array(strokes),
+                    stroke_width: ScalarOrArray::new_array(stroke_widths),
+                    size: ScalarOrArray::new_array(sizes),
+                    angle: ScalarOrArray::new_array(angles),
+                    ..Default::default()
+                }
+                .into()],
+                ..Default::default()
+            }
+            .into()],
+        };
+
+        // Circle + square uses the MSAA=1 SDF pipeline even on an MSAA=4 renderer.
+        let mut r4 = AvengerWgpuRenderer::new(
+            &ctx,
+            AvengerRendererConfig::new(dimensions, format).with_sample_count(4),
+        );
+        r4.set_scene(&device, &queue, &scene, &engine).unwrap();
+        assert_eq!(
+            r4.core.instanced_renderers.values().next().unwrap().sample_count,
+            1
+        );
+
+        let mut r1 = AvengerWgpuRenderer::new(
+            &ctx,
+            AvengerRendererConfig::new(dimensions, format).with_sample_count(1),
+        );
+        r1.set_scene(&device, &queue, &scene, &engine).unwrap();
+        assert_eq!(
+            r1.core.instanced_renderers.values().next().unwrap().sample_count,
+            1
+        );
+
+        let read_pixels = |r: &mut AvengerWgpuRenderer, sample_count: u32| {
+            let desc = OffscreenTargetDescriptor::new(dimensions, format)
+                .with_sample_count(sample_count);
+            let target = OffscreenTarget::new(&device, &desc);
+            r.render_to_offscreen(&device, &queue, &target).unwrap();
+            let readback = crate::readback::TextureReadback::new(&device, target.extent);
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: None,
+            });
+            readback.encode_copy_from_texture(&mut enc, &target.texture);
+            queue.submit(Some(enc.finish()));
+            pollster::block_on(readback.read_rgba8(
+                &device,
+                dimensions.to_physical_width(),
+                dimensions.to_physical_height(),
+            ))
+            .unwrap()
+        };
+
+        let img4 = read_pixels(&mut r4, 4);
+        let img1 = read_pixels(&mut r1, 1);
+        // Compositing the MSAA=1 Rgba8Unorm scratch onto MSAA=4 matches direct MSAA=1 drawing
+        // within 1-bit u8 quantization at anti-aliased and translucent pixels.
+        assert_eq!(img4.as_raw().len(), img1.as_raw().len());
+        let max_diff = img4
+            .as_raw()
+            .iter()
+            .zip(img1.as_raw().iter())
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        assert!(max_diff <= 1, "expected max channel diff <= 1, got {max_diff}");
+        // Verify circles and rotated square actually painted non-white pixels.
+        let px = |x: u32, y: u32| *img4.get_pixel(x * 2, y * 2);
+        assert_ne!(px(25, 35).0, [255, 255, 255, 255]); // circle fill
+        assert_eq!(px(85, 35).0, [255, 255, 255, 255]); // hollow stroke-only interior
+        assert_ne!(px(85 + 8, 35).0, [255, 255, 255, 255]); // stroke-only ring
+        assert_eq!(px(140, 35).0, [255, 255, 255, 255]); // zero-radius circle invisible
+        assert_ne!(px(40, 80).0, [255, 255, 255, 255]); // square fill
+        assert_ne!(px(90, 80).0, [255, 255, 255, 255]); // rotated square fill
+
+        // Verify viewport_origin sub-rect target also composites at the right offset.
+        let big_dims = CanvasDimensions {
+            size: [200.0, 160.0],
+            scale: 2.0,
+        };
+        let big_target = OffscreenTarget::new(
+            &device,
+            &OffscreenTargetDescriptor::new(big_dims, format).with_sample_count(4),
+        );
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: None,
+        });
+        let clear = big_target.render_target(wgpu::LoadOp::Clear(wgpu::Color::WHITE));
+        super::AvengerRendererCore::encode_background(&mut enc, &clear);
+        let sub_target = big_target
+            .render_target(wgpu::LoadOp::Load)
+            .with_viewport_origin([40, 30]);
+        r4.encode(&device, &queue, &mut enc, sub_target).unwrap();
+        let readback = crate::readback::TextureReadback::new(&device, big_target.extent);
+        readback.encode_copy_from_texture(&mut enc, &big_target.texture);
+        queue.submit(Some(enc.finish()));
+        let big_img = pollster::block_on(readback.read_rgba8(
+            &device,
+            big_dims.to_physical_width(),
+            big_dims.to_physical_height(),
+        ))
+        .unwrap();
+        assert_eq!(big_img.get_pixel(40 + 25 * 2, 30 + 35 * 2), img4.get_pixel(25 * 2, 35 * 2));
+
+        // Non-SDF shapes (triangle, or mixed circle + triangle) stay on the Lyon MSAA=4 pipeline.
+        for shapes in [
+            vec![SymbolShape::from_vega_str("triangle").unwrap()],
+            vec![
+                SymbolShape::Circle,
+                SymbolShape::from_vega_str("triangle").unwrap(),
+            ],
+        ] {
+            let non_sdf_scene = SceneGraph {
+                width: 160.0,
+                height: 120.0,
+                origin: [0.0, 0.0],
+                marks: vec![SceneSymbolMark {
+                    len: 120,
+                    shapes,
+                    x: ScalarOrArray::new_array(xs.clone()),
+                    y: ScalarOrArray::new_array(ys.clone()),
+                    fill: ScalarOrArray::new_scalar(ColorOrGradient::Color([0.2, 0.4, 0.8, 1.0])),
+                    size: ScalarOrArray::new_scalar(16.0),
+                    ..Default::default()
+                }
+                .into()],
+            };
+            r4.set_scene(&device, &queue, &non_sdf_scene, &engine)
+                .unwrap();
+            assert_eq!(
+                r4.core.instanced_renderers.values().next().unwrap().sample_count,
+                4
+            );
+        }
     }
 }

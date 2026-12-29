@@ -522,6 +522,68 @@ impl SymbolShape {
         })
     }
 
+    /// Whether this shape is the built-in unit square (`[-0.5, 0.5]²`).
+    pub fn is_square(&self) -> bool {
+        let SymbolShape::Path(path) = self else {
+            return false;
+        };
+        let is_unit_corner = |p: lyon_path::math::Point| p.x.abs() == 0.5 && p.y.abs() == 0.5;
+        let corner_bit =
+            |p: lyon_path::math::Point| ((p.x > 0.0) as u8) | (((p.y > 0.0) as u8) << 1);
+
+        let mut subpaths = 0u32;
+        let mut lines = 0u32;
+        let mut closed = false;
+        let mut mask = 0u8;
+        let mut first = None;
+        let mut last = None;
+
+        for event in path.iter() {
+            match event {
+                lyon_path::Event::Begin { at } => {
+                    subpaths += 1;
+                    if subpaths > 1 || !is_unit_corner(at) {
+                        return false;
+                    }
+                    first = Some(at);
+                    last = Some(at);
+                    mask |= 1 << corner_bit(at);
+                }
+                lyon_path::Event::Line { from, to } => {
+                    if !is_unit_corner(from)
+                        || !is_unit_corner(to)
+                        || (from.x != to.x && from.y != to.y)
+                        || from == to
+                    {
+                        return false;
+                    }
+                    lines += 1;
+                    last = Some(to);
+                    mask |= 1 << corner_bit(to);
+                }
+                lyon_path::Event::End {
+                    last: end_last,
+                    first: end_first,
+                    close,
+                } => {
+                    if !close
+                        || Some(end_first) != first
+                        || Some(end_last) != last
+                        || (end_last != end_first && end_last.x != end_first.x && end_last.y != end_first.y)
+                    {
+                        return false;
+                    }
+                    closed = true;
+                }
+                lyon_path::Event::Quadratic { .. } | lyon_path::Event::Cubic { .. } => {
+                    return false;
+                }
+            }
+        }
+
+        subpaths == 1 && closed && (lines == 3 || lines == 4) && mask == 0b1111
+    }
+
     pub fn as_path(&self) -> Cow<'_, lyon_path::Path> {
         match self {
             SymbolShape::Circle => {
@@ -597,5 +659,33 @@ mod symbol_tests {
             let [width, _] = extent(name);
             assert!((width - 1.0).abs() < 1e-4, "{name}: {width}");
         }
+    }
+
+    #[test]
+    fn is_square_matches_only_unit_square() {
+        assert!(SymbolShape::from_vega_str("square").unwrap().is_square());
+        for name in [
+            "circle",
+            "diamond",
+            "triangle",
+            "triangle-up",
+            "cross",
+            "star",
+            "pentagon",
+        ] {
+            assert!(
+                !SymbolShape::from_vega_str(name).unwrap().is_square(),
+                "{name} should not match is_square"
+            );
+        }
+        let mut builder = lyon_path::Path::builder();
+        builder.add_rectangle(
+            &lyon_path::math::Box2D::new(
+                lyon_path::math::Point::new(-1.0, -1.0),
+                lyon_path::math::Point::new(1.0, 1.0),
+            ),
+            lyon_path::Winding::Negative,
+        );
+        assert!(!SymbolShape::Path(builder.build()).is_square());
     }
 }
