@@ -118,6 +118,8 @@ pub(crate) struct Frame {
     /// In `MEASURES`, the `WHERE` modifiers of its aggregates, which select rows of the range of
     /// their aggregate and choose no range.
     pub modifiers: Vec<Expr>,
+    /// Positive narrowings extracted from each `DEFINE` predicate, indexed by `variables`.
+    pub var_narrowings: Vec<super::narrow::Narrowings>,
 }
 
 /// The rows that an aggregate of `MEASURES` reads: the match's, or a variable's.
@@ -168,6 +170,7 @@ struct Matched<'a> {
     /// The depth of the clause's frame.
     depth: usize,
     variables: &'a [(String, TextRange)],
+    var_narrowings: &'a [super::narrow::Narrowings],
     /// The copies of the input's columns for each variable, step 3.
     copies: Vec<RangeVar>,
     /// The planned partition expressions, their columns in the node's output, and their syntax.
@@ -223,6 +226,7 @@ impl Pass<'_> {
             (frame.variables.iter()).position(|(name, _)| name.eq_ignore_ascii_case(&names[0]))?;
         let (name, definition) = frame.variables[index].clone();
         let clause = frame.clause;
+        let var_narrow = frame.var_narrowings.get(index).cloned();
         let copies = frame.copies.get(index).cloned();
         let frame_fields = frame.value_fields.clone();
         self.use_name(
@@ -283,7 +287,68 @@ impl Pass<'_> {
                 return Some(None);
             }
         };
-        let mut expr = Expr::Column(col.column.clone());
+        let expr = Expr::Column(col.column.clone());
+        if let Some(narrowings) = var_narrow.filter(|n| !n.is_empty()) {
+            fn resolve_mr_narrowed(
+                pass: &mut Pass<'_>,
+                base_expr: Expr,
+                names: &[String],
+                refs: &[ast::NameRef],
+                narrowings: &super::narrow::Narrowings,
+                scope: Scope,
+            ) -> Option<Expr> {
+                let col_path = super::narrow::NarrowPath::from_names(names)?;
+                if let Some((prefix, narrowing)) = narrowings.longest_prefix(&col_path) {
+                    let prefix_len = prefix.len();
+                    let reduced = narrowings.without_path_and_longer(prefix);
+                    let base = resolve_mr_narrowed(
+                        pass,
+                        base_expr,
+                        &names[..prefix_len],
+                        &refs[..prefix_len],
+                        &reduced,
+                        scope,
+                    )?;
+                    let rest_names = &names[prefix_len..];
+                    let rest_refs = &refs[prefix_len..];
+                    if narrowing.variants.len() >= 2
+                        && narrowing.origin_ty.is_tagged_union()
+                        && !rest_names.is_empty()
+                    {
+                        let mut next = pass.union_shared_field(
+                            base,
+                            &narrowing.origin_ty,
+                            Some(&narrowing.variants),
+                            &rest_names[0],
+                            rest_refs[0].syntax().text_range(),
+                        )?;
+                        for (field, name_ref) in rest_names[1..].iter().zip(rest_refs[1..].iter()) {
+                            next = pass.field(next, field, name_ref.syntax().text_range(), scope)?;
+                        }
+                        return Some(next);
+                    }
+                    let mut out = super::narrow::apply_narrowing(base, narrowing, false);
+                    for (field, name_ref) in rest_names.iter().zip(rest_refs.iter()) {
+                        out = pass.field(out, field, name_ref.syntax().text_range(), scope)?;
+                    }
+                    return Some(out);
+                }
+                let mut out = base_expr;
+                for (field, name_ref) in names[1..].iter().zip(refs[1..].iter()) {
+                    out = pass.field(out, field, name_ref.syntax().text_range(), scope)?;
+                }
+                Some(out)
+            }
+            return Some(resolve_mr_narrowed(
+                self,
+                expr,
+                &names[1..],
+                &refs[1..],
+                &narrowings,
+                scope,
+            ));
+        }
+        let mut expr = expr;
         for (field, name_ref) in names.iter().zip(refs).skip(2) {
             match self.field(expr, field, name_ref.syntax().text_range(), scope) {
                 Some(field) => expr = field,
@@ -522,9 +587,11 @@ impl Pass<'_> {
             position: None,
             value_fields: vec![],
             modifiers: vec![],
+            var_narrowings: vec![],
         });
         let (partition, _, keys_ok) = self.mr_keys(&rows, clause, &partition_syntax);
-        let (flags, cond_ok) = self.mr_conditions(&rows, &conditions, &[], &[], true);
+        let (flags, var_narrowings, cond_ok) =
+            self.mr_conditions(&rows, &conditions, &[], &[], true);
         self.match_recognize.pop();
         if !keys_ok || !cond_ok {
             return None;
@@ -717,6 +784,7 @@ impl Pass<'_> {
                     let matched = Matched {
                         depth,
                         variables: &variables,
+                        var_narrowings: &var_narrowings,
                         copies,
                         partition: &[],
                         partition_columns: vec![],
@@ -831,6 +899,7 @@ impl Pass<'_> {
         let matched = Matched {
             depth,
             variables: &variables,
+            var_narrowings: &var_narrowings,
             copies,
             partition: &partition,
             partition_columns,
@@ -972,9 +1041,10 @@ impl Pass<'_> {
             position: None,
             value_fields: Vec::new(),
             modifiers: Vec::new(),
+            var_narrowings: Vec::new(),
         });
         let (partition, order, keys_ok) = self.mr_keys(&rows, clause, &partition_syntax);
-        let (conditions, conditions_ok) =
+        let (conditions, var_narrowings, conditions_ok) =
             self.mr_conditions(&rows, &conditions, &partition, &order, false);
         let frame = self.match_recognize.pop().expect("the frame");
         ok = ok && keys_ok && conditions_ok;
@@ -1021,6 +1091,7 @@ impl Pass<'_> {
         let matched = Matched {
             depth,
             variables: &variables,
+            var_narrowings: &var_narrowings,
             copies,
             partition: &partition,
             partition_columns: defined.partition,
@@ -1220,14 +1291,16 @@ impl Pass<'_> {
         partition: &[Expr],
         order: &[SortExpr],
         stream: bool,
-    ) -> (Vec<Expr>, bool) {
+    ) -> (Vec<Expr>, Vec<super::narrow::Narrowings>, bool) {
         let frame = self.match_recognize.last_mut().expect("the frame");
         frame.clause = Clause::Define;
         frame.name = DEFINE_CLAUSE;
         let mut ok = true;
         let mut planned_conditions = Vec::new();
+        let mut var_narrowings = Vec::new();
         for condition in conditions {
             let Some(condition) = condition else {
+                var_narrowings.push(super::narrow::Narrowings::default());
                 ok = false;
                 continue;
             };
@@ -1246,11 +1319,61 @@ impl Pass<'_> {
                     }
                 });
             match planned {
-                Some(planned) => planned_conditions.push(planned),
-                None => ok = false,
+                Some(planned) => {
+                    let (mut when_true, _) = self.extract_narrowings(condition, scope);
+                    if !when_true.is_empty() {
+                        // Mirror unambiguous range-var-qualified narrowings onto bare column names
+                        // only when both resolve to the exact same physical `Column`.
+                        let mut mirrored = when_true.clone();
+                        for (path, n) in when_true.iter() {
+                            for var in &rows.vars {
+                                if var.value.is_some() || var.name.is_empty() {
+                                    continue;
+                                }
+                                if path.root.eq_ignore_ascii_case(&var.name)
+                                    && !path.fields.is_empty()
+                                {
+                                    let col_name = &path.fields[0];
+                                    let mut rc_it = rows
+                                        .columns
+                                        .iter()
+                                        .filter(|c| c.name.eq_ignore_ascii_case(col_name));
+                                    let mut vc_it = var
+                                        .columns
+                                        .iter()
+                                        .filter(|c| c.name.eq_ignore_ascii_case(col_name));
+                                    if let (Some(rc), None, Some(vc), None) =
+                                        (rc_it.next(), rc_it.next(), vc_it.next(), vc_it.next())
+                                    {
+                                        if rc.column == vc.column {
+                                            let target = super::narrow::NarrowPath {
+                                                root: col_name.clone(),
+                                                fields: path.fields[1..].to_vec(),
+                                            };
+                                            mirrored = super::narrow::Narrowings::intersect(
+                                                &mirrored,
+                                                &super::narrow::Narrowings::single(
+                                                    target,
+                                                    n.clone(),
+                                                ),
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        when_true = mirrored;
+                    }
+                    var_narrowings.push(when_true);
+                    planned_conditions.push(planned);
+                }
+                None => {
+                    var_narrowings.push(super::narrow::Narrowings::default());
+                    ok = false;
+                }
             }
         }
-        (planned_conditions, ok)
+        (planned_conditions, var_narrowings, ok)
     }
 
     /// Step 1: the rows of `rows` with their partition's keys, their position in the partition,
@@ -1440,6 +1563,7 @@ impl Pass<'_> {
                 .flat_map(|var| var.columns.iter().map(|col| col.name.clone()))
                 .collect(),
             modifiers: Vec::new(),
+            var_narrowings: matched.var_narrowings.to_vec(),
         });
         let mut ok = true;
         let mut planned_measures = Vec::new();
