@@ -1153,7 +1153,7 @@ BEGIN
              NEW PlaybackMode { kind: 'idle' } AS mode)
            ELSE s
          END
-         WHEN { kind: 'idle' } | { kind: 'playing' } THEN CASE
+         WHEN { kind: 'idle' | 'playing' } THEN CASE
            WHEN e.action = 'press' THEN STRUCT(
              IFNULL(e.snapped, s.pos) AS pos,
              s.changed OR e.snapped IS NOT NULL AS changed,
@@ -1875,17 +1875,10 @@ BEGIN
       avenger.previous.draft AS draft,
       avenger.previous.finished AS receipt
     ),
-    (_, u) -> STRUCT(
-      u.state AS state,
-      MATCH u.state
-        WHEN { kind: 'open', draft AS d } THEN d
-        WHEN { kind: 'closed', ... } THEN CAST(NULL AS PickerDraft)
-      END AS draft,
-      MATCH u.state
-        WHEN { kind: 'open', ... } THEN CAST(NULL AS STRING)
-        WHEN { kind: 'closed', receipt } THEN receipt
-      END AS receipt
-    )
+    (_, u) -> MATCH u.state
+      WHEN { kind: 'open', draft AS d } THEN STRUCT(u.state AS state, d AS draft, CAST(NULL AS STRING) AS receipt)
+      WHEN { kind: 'closed', receipt } THEN STRUCT(u.state AS state, CAST(NULL AS PickerDraft) AS draft, receipt AS receipt)
+    END
   );
 
   INSERT INTO on_change

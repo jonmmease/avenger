@@ -627,7 +627,7 @@ impl Pass<'_> {
         &mut self,
         values: Vec<Expr>,
         expected: Option<&Ty>,
-        origins: &[Ty],
+        origins: &[super::narrow::OriginShape],
         range: TextRange,
         what: &str,
         scope: Scope,
@@ -657,11 +657,12 @@ impl Pass<'_> {
     }
 
     /// Like [`Self::common`], but when normal `positional_supertype` fails and `origins` contains
-    /// an origin union from a narrowed branch, attempts origin-union re-unification per Contract C.
+    /// an origin union (or recursive `OriginShape::Struct` of origin unions) from a narrowed
+    /// branch, attempts origin-union re-unification per Contract C.
     fn common_or_origin(
         &mut self,
         values: Vec<Expr>,
-        origins: &[Ty],
+        origins: &[super::narrow::OriginShape],
         range: TextRange,
         what: &str,
         scope: Scope,
@@ -669,25 +670,16 @@ impl Pass<'_> {
         let observed: Vec<_> = (values.iter())
             .map(|value| self.observed(value, scope))
             .collect::<Option<_>>()?;
-        let ty = match positional_supertype(&observed) {
+        let ty = match super::narrow::reunify_observed(&observed, origins) {
             Some(ty) => ty,
             None => {
-                let branch_tys: Vec<Ty> = observed.iter().map(|(ty, _)| ty.clone()).collect();
-                let reunified = origins
-                    .iter()
-                    .find_map(|origin| super::narrow::reunify_with_origin(origin, &branch_tys, &values));
-                match reunified {
-                    Some(ty) => ty,
-                    None => {
-                        let types: Vec<String> =
-                            observed.iter().map(|(ty, _)| ty.to_string()).collect();
-                        self.error(
-                            range,
-                            format!("{what} have no common supertype: {}", types.join(", ")),
-                        );
-                        return None;
-                    }
-                }
+                let types: Vec<String> =
+                    observed.iter().map(|(ty, _)| ty.to_string()).collect();
+                self.error(
+                    range,
+                    format!("{what} have no common supertype: {}", types.join(", ")),
+                );
+                return None;
             }
         };
         let arrows: Vec<DataType> = (values.iter())
@@ -1266,7 +1258,7 @@ impl Pass<'_> {
     }
 
     /// A typed literal, such as `DATE '2024-01-01'`, whose text the pass reads when it plans it.
-    fn typed_literal(&mut self, literal: &ast::TypedLiteral) -> Option<Expr> {
+    pub(super) fn typed_literal(&mut self, literal: &ast::TypedLiteral) -> Option<Expr> {
         let range = literal.syntax().text_range();
         let (name, ty) = if literal.date_kw().is_some() {
             ("DATE", DataType::Date32)
@@ -3955,7 +3947,7 @@ impl Pass<'_> {
                     .collect::<Vec<_>>()
             })
             .collect();
-        let mut origin_candidates: Vec<Ty> = Vec::new();
+        let mut origin_candidates: Vec<super::narrow::OriginShape> = Vec::new();
         let mut whens: Vec<(Option<Expr>, TextRange, Option<Expr>)> = Vec::new();
         for when in case.when_clauses() {
             let condition_ast = when.condition();
@@ -3998,7 +3990,7 @@ impl Pass<'_> {
             };
             if let Some(res_ast) = when.result() {
                 if let Some(eff) = self.effective_narrowings(then_scope) {
-                    if let Some(orig) = super::narrow::branch_origin_union(&res_ast, &eff) {
+                    if let Some(orig) = super::narrow::branch_origin_shape(&res_ast, &eff) {
                         origin_candidates.push(orig);
                     }
                 }
@@ -4016,7 +4008,7 @@ impl Pass<'_> {
         let otherwise = case.else_clause().map(|clause| {
             clause.expr().and_then(|e| {
                 if let Some(eff) = self.effective_narrowings(else_scope) {
-                    if let Some(orig) = super::narrow::branch_origin_union(&e, &eff) {
+                    if let Some(orig) = super::narrow::branch_origin_shape(&e, &eff) {
                         origin_candidates.push(orig);
                     }
                 }
@@ -5272,12 +5264,12 @@ impl Pass<'_> {
         };
         let mut origin_candidates = Vec::new();
         if let Some(eff) = self.effective_narrowings(then_scope) {
-            if let Some(orig) = super::narrow::branch_origin_union(&then_ast, &eff) {
+            if let Some(orig) = super::narrow::branch_origin_shape(&then_ast, &eff) {
                 origin_candidates.push(orig);
             }
         }
         if let Some(eff) = self.effective_narrowings(else_scope) {
-            if let Some(orig) = super::narrow::branch_origin_union(&else_ast, &eff) {
+            if let Some(orig) = super::narrow::branch_origin_shape(&else_ast, &eff) {
                 origin_candidates.push(orig);
             }
         }

@@ -2258,3 +2258,426 @@ fn enum_params_accept_typed_enums_and_reject_plain_string() {
         assert!(errs.is_empty(), "{ok_extra}: {errs:?}");
     }
 }
+
+#[tokio::test]
+async fn match_cross_variant_field_or_pattern_and_as_precedence() {
+    let header = "
+        CREATE TYPE PlaybackMode AS
+            STRUCT<kind 'idle'>
+            | STRUCT<kind 'playing'>
+            | STRUCT<kind 'scrubbing', saved_value FLOAT64, resume BOOL>;
+        CREATE TABLE modes (id INT64, mode PlaybackMode) AS (
+            FROM UNNEST([
+                STRUCT(1 AS id, NEW PlaybackMode { kind: 'idle' } AS mode),
+                STRUCT(2 AS id, NEW PlaybackMode { kind: 'playing' } AS mode),
+                STRUCT(3 AS id, NEW PlaybackMode { kind: 'scrubbing', saved_value: 4.5, resume: TRUE } AS mode)
+            ]) AS r
+            |> SELECT r.id, r.mode
+        );
+    ";
+
+    // Cross-variant field or-pattern satisfies exhaustiveness and excludes `scrubbing`.
+    let sql = format!(
+        "{header}
+        FROM modes
+        |> ORDER BY id
+        |> SELECT
+            MATCH mode
+                WHEN {{ kind: 'idle' | 'playing' }} THEN CONCAT('ready:', CAST(mode.kind AS STRING))
+                WHEN {{ kind: 'scrubbing', saved_value, ... }} THEN FORMAT('scrub:%.1f', saved_value)
+            END AS a,
+            MATCH mode
+                WHEN {{ kind: 'idle' | 'playing' AS k }} THEN CAST(k AS STRING)
+                WHEN {{ kind: 'scrubbing', ... }} THEN 'scrubbing'
+            END AS b,
+            MATCH mode
+                WHEN {{ kind: 'idle' }} | {{ kind: 'playing' }} AS m THEN CAST(m.kind AS STRING)
+                WHEN {{ kind: 'scrubbing', ... }} THEN 'scrubbing'
+            END AS c;
+        "
+    );
+    let batches = pass::run(&sql)
+        .await
+        .expect("cross-variant field or-pattern and AS precedence");
+    assert_eq!(pass::values::cell(batches[0].column(0), 0), "ready:idle");
+    assert_eq!(pass::values::cell(batches[0].column(0), 1), "ready:playing");
+    assert_eq!(pass::values::cell(batches[0].column(0), 2), "scrub:4.5");
+    assert_eq!(pass::values::cell(batches[0].column(1), 0), "idle");
+    assert_eq!(pass::values::cell(batches[0].column(1), 1), "playing");
+    assert_eq!(pass::values::cell(batches[0].column(1), 2), "scrubbing");
+    assert_eq!(pass::values::cell(batches[0].column(2), 0), "idle");
+    assert_eq!(pass::values::cell(batches[0].column(2), 1), "playing");
+    assert_eq!(pass::values::cell(batches[0].column(2), 2), "scrubbing");
+
+    // Trailing `...` allows matching variants with differing extra fields.
+    let rest_sql = format!(
+        "{header}
+        FROM modes
+        |> ORDER BY id
+        |> SELECT MATCH mode
+            WHEN {{ kind: 'idle' | 'scrubbing', ... }} AS m THEN CAST(m.kind AS STRING)
+            WHEN {{ kind: 'playing' }} THEN 'playing'
+        END AS out;
+        "
+    );
+    let rest_batches = pass::run(&rest_sql)
+        .await
+        .expect("cross-variant field or-pattern with rest");
+    assert_eq!(pass::values::cell(rest_batches[0].column(0), 0), "idle");
+    assert_eq!(pass::values::cell(rest_batches[0].column(0), 1), "playing");
+    assert_eq!(pass::values::cell(rest_batches[0].column(0), 2), "scrubbing");
+
+    // Typo alternative in cross-variant field or-pattern must error.
+    let bad_sql = format!(
+        "{header}
+        FROM modes
+        |> SELECT MATCH mode
+            WHEN {{ kind: 'idle' | 'typo' }} THEN 1
+            ELSE 0
+        END;
+        "
+    );
+    let errs = pass::errors(&bad_sql);
+    assert!(
+        !errs.is_empty(),
+        "expected compile-time error for unmatched typo alternative"
+    );
+
+    // Variant matching literal but omitting required field without `...` reports omitted fields.
+    let omitted_sql = format!(
+        "{header}
+        FROM modes
+        |> SELECT MATCH mode
+            WHEN {{ kind: 'idle' | 'scrubbing' }} THEN 1
+            ELSE 0
+        END;
+        "
+    );
+    let omit_errs = pass::errors(&omitted_sql);
+    assert!(
+        omit_errs.iter().any(|(m, _)| m.contains("saved_value")),
+        "expected omitted field error naming saved_value, got: {omit_errs:?}"
+    );
+}
+
+#[tokio::test]
+async fn match_and_case_recursive_struct_field_origin_reunification() {
+    let header = "
+        CREATE TYPE PickerDraft AS STRUCT<hex STRING>;
+        CREATE TYPE PickerState AS
+            STRUCT<kind 'closed', receipt STRING>
+            | STRUCT<kind 'open', draft PickerDraft>;
+        CREATE TYPE PlaybackMode AS
+            STRUCT<kind 'idle'>
+            | STRUCT<kind 'playing'>
+            | STRUCT<kind 'scrubbing', saved_value FLOAT64>;
+
+        CREATE TABLE picker_rows (id INT64, state PickerState) AS (
+            FROM UNNEST([
+                STRUCT(1 AS id, NEW PickerState { kind: 'open', draft: STRUCT('#112233' AS hex) } AS state),
+                STRUCT(2 AS id, NEW PickerState { kind: 'closed', receipt: 'done' } AS state)
+            ]) AS r
+            |> SELECT r.id, r.state
+        );
+
+        CREATE TABLE mode_rows (id INT64, mode PlaybackMode) AS (
+            FROM UNNEST([
+                STRUCT(1 AS id, NEW PlaybackMode { kind: 'idle' } AS mode),
+                STRUCT(2 AS id, NEW PlaybackMode { kind: 'playing' } AS mode),
+                STRUCT(3 AS id, NEW PlaybackMode { kind: 'scrubbing', saved_value: 2.0 } AS mode),
+                STRUCT(4 AS id, CAST(NULL AS PlaybackMode) AS mode)
+            ]) AS r
+            |> SELECT r.id, r.mode
+        );
+    ";
+
+    // 1. Single MATCH returning STRUCT(state, draft, receipt) re-unifies `state` back to PickerState.
+    let q1 = format!(
+        "{header}
+        FROM picker_rows
+        |> ORDER BY id
+        |> EXTEND MATCH state
+            WHEN {{ kind: 'open', draft AS d }} THEN STRUCT(state AS state, d AS draft, CAST(NULL AS STRING) AS receipt)
+            WHEN {{ kind: 'closed', receipt }} THEN STRUCT(state AS state, CAST(NULL AS PickerDraft) AS draft, receipt AS receipt)
+        END AS res
+        |> EXTEND MATCH res.state
+            WHEN {{ kind: 'open', draft }} THEN CONCAT('open:', draft.hex)
+            WHEN {{ kind: 'closed', receipt }} THEN CONCAT('closed:', receipt)
+        END AS summary
+        |> SELECT id, summary, res.draft.hex AS hex, res.receipt AS receipt;
+        "
+    );
+    let b0 = &pass::run(&q1).await.expect("picker origin reunification")[0];
+    assert_eq!(pass::values::cell(b0.column(1), 0), "open:#112233");
+    assert_eq!(pass::values::cell(b0.column(1), 1), "closed:done");
+    assert_eq!(pass::values::cell(b0.column(2), 0), "#112233");
+    assert_eq!(pass::values::cell(b0.column(3), 1), "done");
+
+    // 2. Same-arity tagged structs inside STRUCT(mode AS mode, ...) preserve union type rather than widening kind to STRING.
+    let q2 = format!(
+        "{header}
+        FROM mode_rows
+        |> ORDER BY id
+        |> EXTEND MATCH mode
+            WHEN {{ kind: 'idle' }} THEN STRUCT(mode AS mode, 'i' AS tag)
+            WHEN {{ kind: 'playing' }} THEN STRUCT(mode AS mode, 'p' AS tag)
+            WHEN {{ kind: 'scrubbing', ... }} THEN STRUCT(mode AS mode, 's' AS tag)
+        END AS wrapped
+        |> SELECT id, MATCH wrapped.mode
+            WHEN {{ kind: 'idle' }} THEN 'idle'
+            WHEN {{ kind: 'playing' }} THEN 'playing'
+            WHEN {{ kind: 'scrubbing', saved_value }} THEN FORMAT('scrub:%.1f', saved_value)
+        END AS label;
+        "
+    );
+    let b1 = &pass::run(&q2).await.expect("same-arity tagged struct union preserved")[0];
+    assert_eq!(pass::values::cell(b1.column(1), 0), "idle");
+    assert_eq!(pass::values::cell(b1.column(1), 1), "playing");
+    assert_eq!(pass::values::cell(b1.column(1), 2), "scrub:2.0");
+
+    // 3. Non-constructor struct variable upcasting (narrowed field -> union field) preserves outer SQL NULL.
+    let q3 = format!(
+        "{header}
+        FROM mode_rows
+        |> ORDER BY id
+        |> EXTEND IF(id = 4, CAST(NULL AS STRUCT<mode STRUCT<kind 'idle'>, n INT64>), STRUCT(CAST(STRUCT('idle' AS kind) AS STRUCT<kind 'idle'>) AS mode, id AS n)) AS maybe_idle
+        |> EXTEND MATCH mode
+            WHEN {{ kind: 'idle' }} | NULL THEN maybe_idle
+            ELSE STRUCT(mode AS mode, id AS n)
+        END AS unified
+        |> SELECT id, unified IS NULL AS is_null, CAST(unified.mode.kind AS STRING) AS kind;
+        "
+    );
+    let b2 = &pass::run(&q3).await.expect("struct variable upcast preserves NULL")[0];
+    assert_eq!(pass::values::cell(b2.column(1), 0), "false");
+    assert_eq!(pass::values::cell(b2.column(2), 0), "idle");
+    assert_eq!(pass::values::cell(b2.column(1), 1), "false");
+    assert_eq!(pass::values::cell(b2.column(2), 1), "playing");
+    assert_eq!(pass::values::cell(b2.column(1), 3), "true");
+}
+
+#[tokio::test]
+async fn match_primitive_literals_coercion_and_bool_exhaustiveness() {
+    // 1. Primitive literals directly on tagged unions (partial: no exhaustiveness, no spurious warning).
+    let union_sql = "
+        CREATE TYPE Val AS INT64 | STRING;
+        CREATE TABLE vals (id INT64, v Val) AS (
+            FROM UNNEST([
+                STRUCT(1 AS id, CAST(42 AS Val) AS v),
+                STRUCT(2 AS id, CAST(7 AS Val) AS v),
+                STRUCT(3 AS id, CAST('hi' AS Val) AS v),
+                STRUCT(4 AS id, CAST('bye' AS Val) AS v)
+            ]) AS r
+            |> SELECT r.id, r.v
+        );
+        FROM vals
+        |> ORDER BY id
+        |> SELECT MATCH v
+            WHEN 42 AS n THEN FORMAT('forty_two:%d', n)
+            WHEN 'hi' AS s THEN CONCAT('greet:', s)
+            WHEN INT64 AS n THEN FORMAT('int:%d', n)
+            WHEN STRING AS s THEN CONCAT('str:', s)
+        END AS out;
+    ";
+    let ua = pass::analysis(union_sql);
+    assert!(ua.diagnostics.is_empty(), "errors: {:?}", ua.diagnostics);
+    assert!(
+        !ua.warnings.iter().any(|w| w.message.contains("Unreachable WHEN")),
+        "unexpected unreachable warning: {:?}",
+        ua.warnings
+    );
+    let ub = &pass::run(union_sql).await.expect("union primitive literals")[0];
+    assert_eq!(pass::values::cell(ub.column(0), 0), "forty_two:42");
+    assert_eq!(pass::values::cell(ub.column(0), 1), "int:7");
+    assert_eq!(pass::values::cell(ub.column(0), 2), "greet:hi");
+    assert_eq!(pass::values::cell(ub.column(0), 3), "str:bye");
+
+    // Partial primitive literal does not satisfy exhaustiveness on its own.
+    let union_non_exh = "
+        CREATE TYPE Val AS INT64 | STRING;
+        FROM UNNEST([CAST(42 AS Val)]) AS v
+        |> SELECT MATCH v
+            WHEN 42 THEN 1
+            WHEN STRING AS s THEN 2
+        END;
+    ";
+    assert!(
+        pass::errors(union_non_exh)
+            .iter()
+            .any(|(m, _)| m.contains("Non-exhaustive MATCH")),
+        "expected non-exhaustive error"
+    );
+
+    // 2. Numeric coercion & typed literals (FLOAT64, FLOAT64 | 'auto', NUMERIC, DATE | STRING).
+    let coerce_sql = "
+        CREATE TYPE AutoNum AS FLOAT64 | 'auto';
+        CREATE TYPE DateOrStr AS DATE | STRING;
+        FROM UNNEST([
+            STRUCT(1 AS id, 0.0 AS f, CAST(0.0 AS AutoNum) AS a, NUMERIC '2.25' AS dec, CAST(DATE '2024-01-01' AS DateOrStr) AS d),
+            STRUCT(2 AS id, -1.0 AS f, CAST('auto' AS AutoNum) AS a, NUMERIC '1.5' AS dec, CAST('tbd' AS DateOrStr) AS d),
+            STRUCT(3 AS id, 2.5 AS f, CAST(-1.0 AS AutoNum) AS a, NUMERIC '0' AS dec, CAST(DATE '2024-06-01' AS DateOrStr) AS d)
+        ]) AS r
+        |> ORDER BY r.id
+        |> SELECT
+            MATCH r.f WHEN 0 THEN 'z' WHEN -1 THEN 'm1' ELSE 'other' END AS f_out,
+            MATCH r.a WHEN 0 THEN 'z' WHEN -1 THEN 'm1' WHEN 'auto' THEN 'auto' ELSE 'other' END AS a_out,
+            MATCH r.dec WHEN 0 THEN 'z' WHEN 1.5 THEN 'h' WHEN NUMERIC '2.25' THEN 'q' ELSE 'other' END AS dec_out,
+            MATCH r.d WHEN DATE '2024-01-01' THEN 'nyd' WHEN STRING AS s THEN s ELSE 'other_date' END AS d_out;
+    ";
+    let cb = &pass::run(coerce_sql).await.expect("coercion and typed literals")[0];
+    assert_eq!(pass::values::cell(cb.column(0), 0), "z");
+    assert_eq!(pass::values::cell(cb.column(0), 1), "m1");
+    assert_eq!(pass::values::cell(cb.column(0), 2), "other");
+    assert_eq!(pass::values::cell(cb.column(1), 0), "z");
+    assert_eq!(pass::values::cell(cb.column(1), 1), "auto");
+    assert_eq!(pass::values::cell(cb.column(1), 2), "m1");
+    assert_eq!(pass::values::cell(cb.column(2), 0), "q");
+    assert_eq!(pass::values::cell(cb.column(2), 1), "h");
+    assert_eq!(pass::values::cell(cb.column(2), 2), "z");
+    assert_eq!(pass::values::cell(cb.column(3), 0), "nyd");
+    assert_eq!(pass::values::cell(cb.column(3), 1), "tbd");
+    assert_eq!(pass::values::cell(cb.column(3), 2), "other_date");
+
+    // Incompatible literal patterns fail at compile time.
+    assert!(!pass::errors("FROM UNNEST(['hi']) AS s |> SELECT MATCH s WHEN 42 THEN 1 ELSE 0 END;").is_empty());
+    assert!(!pass::errors("FROM UNNEST([1]) AS n |> SELECT MATCH n WHEN 1.5 THEN 1 ELSE 0 END;").is_empty());
+
+    // 3. BOOL exhaustiveness (scalar, union, and struct field).
+    let bool_sql = "
+        CREATE TYPE BoolOrInt AS BOOL | INT64;
+        CREATE TYPE Mode AS STRUCT<kind 'idle'> | STRUCT<kind 'scrubbing', resume BOOL>;
+        FROM UNNEST([
+            STRUCT(1 AS id, TRUE AS flag, CAST(TRUE AS BoolOrInt) AS bi, NEW Mode { kind: 'scrubbing', resume: TRUE } AS m),
+            STRUCT(2 AS id, FALSE AS flag, CAST(FALSE AS BoolOrInt) AS bi, NEW Mode { kind: 'scrubbing', resume: FALSE } AS m),
+            STRUCT(3 AS id, TRUE AS flag, CAST(9 AS BoolOrInt) AS bi, NEW Mode { kind: 'idle' } AS m)
+        ]) AS r
+        |> ORDER BY r.id
+        |> SELECT
+            MATCH r.flag WHEN TRUE THEN 1 WHEN FALSE THEN 0 END AS f_out,
+            MATCH r.bi WHEN TRUE THEN 't' WHEN FALSE THEN 'f' WHEN INT64 AS n THEN CAST(n AS STRING) END AS bi_out,
+            MATCH r.m
+                WHEN { kind: 'idle' } THEN 'idle'
+                WHEN { kind: 'scrubbing', resume: TRUE } THEN 'scrub_resume'
+                WHEN { kind: 'scrubbing', resume: FALSE } THEN 'scrub_stop'
+            END AS m_out;
+    ";
+    let bb = &pass::run(bool_sql).await.expect("BOOL exhaustiveness")[0];
+    assert_eq!(pass::values::cell(bb.column(0), 0), "1");
+    assert_eq!(pass::values::cell(bb.column(0), 1), "0");
+    assert_eq!(pass::values::cell(bb.column(1), 0), "t");
+    assert_eq!(pass::values::cell(bb.column(1), 1), "f");
+    assert_eq!(pass::values::cell(bb.column(1), 2), "9");
+    assert_eq!(pass::values::cell(bb.column(2), 0), "scrub_resume");
+    assert_eq!(pass::values::cell(bb.column(2), 1), "scrub_stop");
+    assert_eq!(pass::values::cell(bb.column(2), 2), "idle");
+
+    let bool_missing = pass::errors("FROM UNNEST([TRUE]) AS b |> SELECT MATCH b WHEN TRUE THEN 1 END;");
+    assert!(
+        bool_missing.iter().any(|(m, _)| m.contains("Non-exhaustive MATCH") && m.contains("FALSE")),
+        "expected FALSE in non-exhaustive error, got: {bool_missing:?}"
+    );
+
+    let bool_dup = pass::analysis("FROM UNNEST([TRUE]) AS b |> SELECT MATCH b WHEN TRUE THEN 1 WHEN TRUE THEN 2 WHEN FALSE THEN 0 END;");
+    assert!(
+        bool_dup.warnings.iter().any(|w| w.message.contains("Unreachable WHEN")),
+        "expected unreachable warning for duplicate TRUE, got: {:?}",
+        bool_dup.warnings
+    );
+
+    // 4. Heterogeneous type or-pattern `AS` binding narrows to the union of matched variants.
+    let or_ty_sql = "
+        CREATE TYPE Tri AS INT64 | STRING | BOOL;
+        FROM UNNEST([
+            STRUCT(1 AS id, CAST(5 AS Tri) AS v),
+            STRUCT(2 AS id, CAST('ok' AS Tri) AS v),
+            STRUCT(3 AS id, CAST(TRUE AS Tri) AS v)
+        ]) AS r
+        |> ORDER BY r.id
+        |> SELECT MATCH r.v
+            WHEN INT64 | STRING AS scalar THEN MATCH scalar
+                WHEN INT64 AS n THEN FORMAT('n:%d', n)
+                WHEN STRING AS s THEN CONCAT('s:', s)
+            END
+            WHEN BOOL THEN 'bool'
+        END AS out;
+    ";
+    let ob = &pass::run(or_ty_sql).await.expect("heterogeneous type or-pattern")[0];
+    assert_eq!(pass::values::cell(ob.column(0), 0), "n:5");
+    assert_eq!(pass::values::cell(ob.column(0), 1), "s:ok");
+    assert_eq!(pass::values::cell(ob.column(0), 2), "bool");
+
+    let struct_bool_missing = pass::errors(
+        "CREATE TYPE Mode AS STRUCT<kind 'idle'> | STRUCT<kind 'scrubbing', resume BOOL>;
+         FROM UNNEST([NEW Mode { kind: 'idle' }]) AS m
+         |> SELECT MATCH m WHEN { kind: 'idle' } THEN 0 WHEN { kind: 'scrubbing', resume: TRUE } THEN 1 END;",
+    );
+    assert!(
+        struct_bool_missing.iter().any(|(m, _)| m.contains("Non-exhaustive MATCH") && m.contains("FALSE")),
+        "expected FALSE in struct bool non-exhaustive error, got: {struct_bool_missing:?}"
+    );
+
+    // 4. Regressions: DATE|STRING & DATE|INT64 string literals, JSON & overflowing int errors,
+    //    NUMERIC|BIGNUMERIC ambiguity, cross-variant field or-pattern typo & incompatible bind,
+    //    and >5 BOOL fields conservative exhaustiveness cap.
+    let date_or_str = "CREATE TYPE DS AS DATE | STRING;
+        FROM UNNEST([CAST('tbd' AS DS)]) AS d
+        |> SELECT MATCH d WHEN 'tbd' THEN 1 WHEN DATE '2024-01-01' THEN 2 ELSE 0 END;";
+    assert_eq!(pass::errors(date_or_str), []);
+
+    let date_or_int = pass::errors(
+        "CREATE TYPE DI AS DATE | INT64;
+         FROM UNNEST([CAST(1 AS DI)]) AS d |> SELECT MATCH d WHEN '2024-01-01' THEN 1 ELSE 0 END;",
+    );
+    assert!(
+        date_or_int.iter().any(|(m, _)| m.contains("cannot match")),
+        "expected error for string literal on DATE | INT64, got: {date_or_int:?}"
+    );
+
+    let json_lit = pass::errors("FROM UNNEST(['a']) AS x |> SELECT MATCH x WHEN JSON '{}' THEN 1 ELSE 0 END;");
+    assert!(
+        json_lit.iter().any(|(m, _)| m.contains("Unsupported typed literal")),
+        "expected JSON typed literal error, got: {json_lit:?}"
+    );
+
+    let overflow_int = pass::errors("FROM UNNEST([1]) AS x |> SELECT MATCH x WHEN 9223372036854775808 THEN 1 ELSE 0 END;");
+    assert!(
+        overflow_int.iter().any(|(m, _)| m.contains("INT64 range")),
+        "expected overflow int error, got: {overflow_int:?}"
+    );
+
+    let ambig_num = pass::errors(
+        "CREATE TYPE NB AS NUMERIC | BIGNUMERIC;
+         FROM UNNEST([CAST(1 AS NB)]) AS n |> SELECT MATCH n WHEN 1.5 THEN 1 ELSE 0 END;",
+    );
+    assert!(
+        ambig_num.iter().any(|(m, _)| m.contains("ambiguously")),
+        "expected ambiguity error for NUMERIC | BIGNUMERIC, got: {ambig_num:?}"
+    );
+
+    let typo_alt = pass::errors(
+        "CREATE TYPE PM AS STRUCT<kind 'idle'> | STRUCT<kind 'scrubbing', saved_value FLOAT64>;
+         FROM UNNEST([NEW PM { kind: 'idle' }]) AS m
+         |> SELECT MATCH m WHEN { kind: 'idle' | 'typo' | 'scrubbing' } THEN 1 ELSE 0 END;",
+    );
+    assert!(
+        typo_alt.iter().any(|(m, t)| t.contains("typo") && m.contains("cannot match")),
+        "expected 'typo' invalid alternative error, got: {typo_alt:?}"
+    );
+
+    let bad_bind = pass::errors(
+        "CREATE TYPE AB AS STRUCT<kind 'a', x INT64> | STRUCT<kind 'b', x STRING>;
+         FROM UNNEST([NEW AB { kind: 'a', x: 1 }]) AS u
+         |> SELECT MATCH u WHEN { x: 1 | 'hi' AS v, ... } THEN 1 ELSE 0 END;",
+    );
+    assert!(
+        bad_bind.iter().any(|(m, _)| m.contains("incompatible types")),
+        "expected incompatible binding error, got: {bad_bind:?}"
+    );
+
+    let many_bools = pass::analysis(
+        "CREATE TYPE SixB AS STRUCT<a BOOL, b BOOL, c BOOL, d BOOL, e BOOL, f BOOL>;
+         FROM UNNEST([STRUCT(TRUE, TRUE, TRUE, TRUE, TRUE, TRUE)]) AS s
+         |> SELECT MATCH CAST(s AS SixB) WHEN { a: TRUE, ... } THEN 1 WHEN { a: FALSE, ... } THEN 0 ELSE -1 END;",
+    );
+    assert!(many_bools.diagnostics.is_empty(), "{:?}", many_bools.diagnostics);
+}

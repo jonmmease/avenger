@@ -297,91 +297,159 @@ fn extract_ast_string_literal(expr: &ast::Expr) -> Option<String> {
     }
 }
 
-/// Whether `branch_ast` directly evaluates a narrowed path (or `REPLACE_FIELDS` of one),
-/// returning the `origin_ty` of that narrowing for origin-union re-unification in `CASE`/`IF`.
-pub(super) fn branch_origin_union(expr: &ast::Expr, narrowings: &Narrowings) -> Option<Ty> {
+/// Origin-union information carried from narrowed branch expressions so `CASE`, `IF`, and `MATCH`
+/// can re-unify direct unions and nested struct fields constructed from narrowed paths.
+#[derive(Clone, Debug)]
+pub(super) enum OriginShape {
+    Union(Ty),
+    Struct(Vec<Option<OriginShape>>),
+}
+
+/// Extract origin-union shape from `expr`, recursing through struct/tuple constructors,
+/// `REPLACE_FIELDS`, `IF`, `CASE`, `MATCH`, and `WITH`.
+pub(super) fn branch_origin_shape(expr: &ast::Expr, narrowings: &Narrowings) -> Option<OriginShape> {
     if narrowings.is_empty() {
         return None;
     }
     let inner = unparen(expr.clone())?;
     if let Some(path) = extract_path(&inner) {
         if let Some(n) = narrowings.get(&path) {
-            return Some(n.origin_ty.clone());
+            return Some(OriginShape::Union(n.origin_ty.clone()));
         }
     }
-    if let ast::Expr::CallExpr(call) = &inner {
-        let is_replace_fields = call
-            .path()
-            .and_then(|p| p.names())
-            .is_some_and(|names| {
-                names
-                    .last()
-                    .is_some_and(|n| n.eq_ignore_ascii_case("REPLACE_FIELDS"))
-            });
-        if is_replace_fields {
-            if let Some(recv) = call.receiver().and_then(|r| r.expr()) {
-                return branch_origin_union(&recv, narrowings);
-            }
-            if let Some(ast::Argument::Arg(first)) =
-                call.arg_list().and_then(|l| l.arguments().next())
-            {
-                if let Some(e) = first.expr() {
-                    return branch_origin_union(&e, narrowings);
-                }
-            }
-        }
-        let is_if = call
-            .path()
-            .and_then(|p| p.names())
-            .is_some_and(|names| names.last().is_some_and(|n| n.eq_ignore_ascii_case("IF")));
-        if is_if {
-            let args: Vec<ast::Expr> = call
-                .arg_list()
-                .into_iter()
-                .flat_map(|l| l.arguments())
-                .filter_map(|a| match a {
-                    ast::Argument::Arg(arg) => arg.expr(),
-                    ast::Argument::NamedArg(arg) => arg.expr(),
-                    _ => None,
-                })
+    match &inner {
+        ast::Expr::StructExpr(s)
+            if s.struct_entries().next().is_none() && s.braced_fields().is_none() =>
+        {
+            let fields: Vec<Option<OriginShape>> = s
+                .aliased_exprs()
+                .map(|a| a.expr().and_then(|e| branch_origin_shape(&e, narrowings)))
                 .collect();
-            for arg in args.iter().skip(1) {
-                if let Some(orig) = branch_origin_union(arg, narrowings) {
-                    return Some(orig);
+            fields.iter().any(Option::is_some).then_some(OriginShape::Struct(fields))
+        }
+        ast::Expr::TupleExpr(t) => {
+            let fields: Vec<Option<OriginShape>> = t
+                .exprs()
+                .map(|e| branch_origin_shape(&e, narrowings))
+                .collect();
+            fields.iter().any(Option::is_some).then_some(OriginShape::Struct(fields))
+        }
+        ast::Expr::CallExpr(call) => {
+            let is_replace_fields = call
+                .path()
+                .and_then(|p| p.names())
+                .is_some_and(|names| {
+                    names
+                        .last()
+                        .is_some_and(|n| n.eq_ignore_ascii_case("REPLACE_FIELDS"))
+                });
+            if is_replace_fields {
+                if let Some(recv) = call.receiver().and_then(|r| r.expr()) {
+                    return branch_origin_shape(&recv, narrowings);
+                }
+                if let Some(ast::Argument::Arg(first)) =
+                    call.arg_list().and_then(|l| l.arguments().next())
+                {
+                    if let Some(e) = first.expr() {
+                        return branch_origin_shape(&e, narrowings);
+                    }
                 }
             }
+            let is_if = call
+                .path()
+                .and_then(|p| p.names())
+                .is_some_and(|names| names.last().is_some_and(|n| n.eq_ignore_ascii_case("IF")));
+            if is_if {
+                let args: Vec<ast::Expr> = call
+                    .arg_list()
+                    .into_iter()
+                    .flat_map(|l| l.arguments())
+                    .filter_map(|a| match a {
+                        ast::Argument::Arg(arg) => arg.expr(),
+                        ast::Argument::NamedArg(arg) => arg.expr(),
+                        _ => None,
+                    })
+                    .collect();
+                let mut acc = None;
+                for arg in args.iter().skip(1) {
+                    if let Some(orig) = branch_origin_shape(arg, narrowings) {
+                        acc = merge_origin_shape(acc, orig);
+                    }
+                }
+                return acc;
+            }
+            None
         }
-    }
-    if let ast::Expr::CaseExpr(case) = &inner {
-        for w in case.when_clauses() {
-            if let Some(res) = w.result() {
-                if let Some(orig) = branch_origin_union(&res, narrowings) {
-                    return Some(orig);
+        ast::Expr::CaseExpr(case) => {
+            let mut acc = None;
+            for w in case.when_clauses() {
+                if let Some(res) = w.result() {
+                    if let Some(orig) = branch_origin_shape(&res, narrowings) {
+                        acc = merge_origin_shape(acc, orig);
+                    }
                 }
             }
-        }
-        if let Some(e) = case.else_clause().and_then(|c| c.expr()) {
-            if let Some(orig) = branch_origin_union(&e, narrowings) {
-                return Some(orig);
+            if let Some(orig) = case
+                .else_clause()
+                .and_then(|c| c.expr())
+                .and_then(|e| branch_origin_shape(&e, narrowings))
+            {
+                acc = merge_origin_shape(acc, orig);
             }
+            acc
         }
+        ast::Expr::MatchExpr(m) => {
+            let mut acc = None;
+            for arm in m.match_arms() {
+                if let Some(res) = arm.result() {
+                    if let Some(orig) = branch_origin_shape(&res, narrowings) {
+                        acc = merge_origin_shape(acc, orig);
+                    }
+                }
+            }
+            if let Some(orig) = m
+                .else_clause()
+                .and_then(|c| c.expr())
+                .and_then(|e| branch_origin_shape(&e, narrowings))
+            {
+                acc = merge_origin_shape(acc, orig);
+            }
+            acc
+        }
+        ast::Expr::WithExpr(w) => w.expr().and_then(|e| branch_origin_shape(&e, narrowings)),
+        _ => None,
     }
-    None
 }
 
-/// Attempt origin-union re-unification when normal `common()` fails on `CASE`/`IF` branches:
+fn merge_origin_shape(acc: Option<OriginShape>, next: OriginShape) -> Option<OriginShape> {
+    match (acc, next) {
+        (None, n) => Some(n),
+        (Some(OriginShape::Struct(mut a)), OriginShape::Struct(b)) if a.len() == b.len() => {
+            for (slot, nb) in a.iter_mut().zip(b) {
+                if slot.is_none() {
+                    *slot = nb;
+                } else if let (Some(sa), Some(sb)) = (slot.take(), nb) {
+                    *slot = merge_origin_shape(Some(sa), sb);
+                }
+            }
+            Some(OriginShape::Struct(a))
+        }
+        (Some(existing), _) => Some(existing),
+    }
+}
+
+/// Attempt origin-union re-unification when normal `positional_supertype` fails on branches:
 /// if every non-null branch type is a member/sub-union (or unambiguous coercion target) of
 /// `origin`, return the minimal union of the matched variants from `origin`.
 pub(super) fn reunify_with_origin(
     origin: &Ty,
-    branch_tys: &[Ty],
-    branch_exprs: &[Expr],
+    observed: &[(Ty, Option<&Expr>)],
 ) -> Option<Ty> {
     let Ty::Union(orig_vs) = origin else {
         return None;
     };
     let mut matched = BTreeSet::new();
-    for (ty, expr) in branch_tys.iter().zip(branch_exprs) {
+    for (ty, expr) in observed {
         if *ty == Ty::Null {
             continue;
         }
@@ -396,7 +464,7 @@ pub(super) fn reunify_with_origin(
             matched.insert(idx);
             continue;
         }
-        let input = Input::new(ty.clone(), Some(expr));
+        let input = Input::new(ty.clone(), *expr);
         let (idx, _) = crate::library::form::unique_min_cost(orig_vs, |ov| input.cost(ov))?;
         matched.insert(idx);
     }
@@ -405,6 +473,69 @@ pub(super) fn reunify_with_origin(
     }
     let selected: Vec<Ty> = matched.into_iter().map(|i| orig_vs[i].clone()).collect();
     Ty::union(selected).ok()
+}
+
+/// Unify branch `observed` types using `positional_supertype`, falling back to origin-union
+/// re-unification directly or recursively per field for same-arity `Ty::Struct` results.
+pub(super) fn reunify_observed(
+    observed: &[(Ty, Option<&Expr>)],
+    origins: &[OriginShape],
+) -> Option<Ty> {
+    if let Some(ty) = crate::library::structure::positional_supertype(observed) {
+        return Some(ty);
+    }
+    for shape in origins {
+        if let OriginShape::Union(origin) = shape {
+            if let Some(ty) = reunify_with_origin(origin, observed) {
+                return Some(ty);
+            }
+        }
+    }
+    let Some((Ty::Struct(first_fields), _)) = observed.iter().find(|(ty, _)| *ty != Ty::Null)
+    else {
+        return None;
+    };
+    let n = first_fields.len();
+    let mut columns: Vec<Vec<(Ty, Option<&Expr>)>> = vec![Vec::new(); n];
+    for (ty, expr) in observed {
+        if *ty == Ty::Null {
+            continue;
+        }
+        let Ty::Struct(other) = ty else {
+            return None;
+        };
+        if other.len() != n {
+            return None;
+        }
+        for (i, (column, (_, field))) in columns.iter_mut().zip(other).enumerate() {
+            let value = match expr {
+                Some(Expr::ScalarFunction(f)) if f.name() == "named_struct" => {
+                    f.args.get(2 * i + 1)
+                }
+                Some(Expr::ScalarFunction(f)) if f.name() == "struct" => f.args.get(i),
+                _ => None,
+            };
+            column.push((field.clone(), value));
+        }
+    }
+    let mut field_origins: Vec<Vec<OriginShape>> = vec![Vec::new(); n];
+    for shape in origins {
+        if let OriginShape::Struct(fs) = shape {
+            if fs.len() == n {
+                for (i, slot) in fs.iter().enumerate() {
+                    if let Some(child) = slot {
+                        field_origins[i].push(child.clone());
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(n);
+    for (i, (name, _)) in first_fields.iter().enumerate() {
+        let field_ty = reunify_observed(&columns[i], &field_origins[i])?;
+        out.push((name.clone(), field_ty));
+    }
+    Some(Ty::Struct(out))
 }
 
 fn lit_utf8view(s: &str) -> Expr {
