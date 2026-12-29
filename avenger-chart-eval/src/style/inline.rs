@@ -213,6 +213,7 @@ pub const STYLE_FIELDS: &[(&str, &[Element], &[&str])] = &[
         &["align", "baseline", "object_fit", "image_rendering"],
     ),
     ("RasterMark", &[Element::Mark], &["image_rendering"]),
+    ("GeoRasterMark", &[Element::Mark], &["image_rendering"]),
     ("PolarSymbolMark", &[Element::Mark], &["filled"]),
     ("PolarBarMark", &[Element::Mark], &["corner_radius"]),
     (
@@ -908,6 +909,11 @@ pub(crate) fn geo_mark(tree: &mut Styled, node: NodeId, mark: &geo_layer::Mark) 
             image.object_fit,
             image.image_rendering,
         ),
+        Mark::Raster(raster) => {
+            if let Ok(rendering) = proto::ImageRendering::try_from(raster.image_rendering) {
+                image_fields(tree, node, 0, 0, 0, rendering as i32);
+            }
+        }
         Mark::Line(_) | Mark::Trail(_) | Mark::Rule(_) | Mark::Path(_) | Mark::Shape(_) => {}
     }
 }

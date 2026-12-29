@@ -12,14 +12,16 @@ use crate::style::tree::StyleNodes;
 mod plots;
 #[cfg(feature = "geo")]
 pub(crate) use plots::{
-    canvas_shapes, marks, symbols_cached, CachedGeoSymbolLayer, GeoPlots, ProjectionState,
+    canvas_shapes, marks, rasters_cached, symbols_cached, CachedGeoSymbolLayer, GeoPlots,
+    ProjectionState,
 };
 
 #[cfg(not(feature = "geo"))]
 mod none;
 #[cfg(not(feature = "geo"))]
 pub(crate) use none::{
-    canvas_shapes, marks, symbols_cached, CachedGeoSymbolLayer, GeoPlots, ProjectionState,
+    canvas_shapes, marks, rasters_cached, symbols_cached, CachedGeoSymbolLayer, GeoPlots,
+    ProjectionState,
 };
 
 /// The graticule of a geo spec that draws one: a graticule that is set and does not hide itself.

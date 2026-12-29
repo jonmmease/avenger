@@ -923,3 +923,326 @@ fn orthogonal_geo_symbols_reuse_buffers_wrap_and_slice_masks() {
         assert_eq!(sym.len, 0);
     }
 }
+
+#[cfg(feature = "geo")]
+#[test]
+fn geo_raster_direct_placement_antimeridian_split_opacity_and_reproject_seam() {
+    use arrow::array::{ListArray, StructArray};
+    use arrow::buffer::OffsetBuffer;
+    use arrow::datatypes::{DataType, Field, Fields};
+    use avenger_scenegraph::marks::{
+        image::{SceneImageMark, SceneImageSource},
+        mark::SceneMark,
+    };
+
+    fn first_image(scene: &avenger_scenegraph::scene_graph::SceneGraph) -> SceneImageMark {
+        fn walk(marks: &[SceneMark]) -> Option<SceneImageMark> {
+            for mark in marks {
+                match mark {
+                    SceneMark::Image(img) => return Some(img.as_ref().clone()),
+                    SceneMark::Group(group) => {
+                        if let Some(found) = walk(&group.marks) {
+                            return Some(found);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            None
+        }
+        walk(&scene.marks).expect("image mark")
+    }
+
+    fn geo_raster_table(proj_name: &str, lon_dom: [f64; 2], lat_dom: [f64; 2]) -> RecordBatch {
+        let coord_fields = Fields::from(vec![
+            Field::new("kind", DataType::Utf8, false),
+            Field::new("projection", DataType::Utf8, false),
+            Field::new("crs", DataType::Utf8, true),
+        ]);
+        let coord: ArrayRef = Arc::new(StructArray::new(
+            coord_fields,
+            vec![
+                Arc::new(StringArray::from(vec!["orthogonal"])),
+                Arc::new(StringArray::from(vec![proj_name])),
+                Arc::new(StringArray::from(vec![Some("EPSG:3857")])),
+            ],
+            None,
+        ));
+        let f64_pair = |a: f64, b: f64| -> ArrayRef {
+            Arc::new(ListArray::new(
+                Arc::new(Field::new("item", DataType::Float64, true)),
+                OffsetBuffer::from_lengths([2]),
+                Arc::new(Float64Array::from(vec![a, b])),
+                None,
+            ))
+        };
+        // 4x2 grid: top row has higher values [10, 20, 30, 40], bottom row [1, 2, 3, 4].
+        let vals: ArrayRef = Arc::new(ListArray::new(
+            Arc::new(Field::new("item", DataType::Float64, true)),
+            OffsetBuffer::from_lengths([8]),
+            Arc::new(Float64Array::from(vec![
+                10.0, 20.0, 30.0, 40.0, 1.0, 2.0, 3.0, 4.0,
+            ])),
+            None,
+        ));
+        let r_fields = Fields::from(vec![
+            Field::new("width", DataType::Int64, false),
+            Field::new("height", DataType::Int64, false),
+            Field::new("coord", coord.data_type().clone(), false),
+            Field::new(
+                "longitude_domain",
+                DataType::List(Arc::new(Field::new("item", DataType::Float64, true))),
+                false,
+            ),
+            Field::new(
+                "latitude_domain",
+                DataType::List(Arc::new(Field::new("item", DataType::Float64, true))),
+                false,
+            ),
+            Field::new(
+                "values",
+                DataType::List(Arc::new(Field::new("item", DataType::Float64, true))),
+                false,
+            ),
+        ]);
+        let r_col: ArrayRef = Arc::new(StructArray::new(
+            r_fields,
+            vec![
+                Arc::new(arrow::array::Int64Array::from(vec![4])),
+                Arc::new(arrow::array::Int64Array::from(vec![2])),
+                coord,
+                f64_pair(lon_dom[0], lon_dom[1]),
+                f64_pair(lat_dom[0], lat_dom[1]),
+                vals,
+            ],
+            None,
+        ));
+        RecordBatch::try_from_iter([("r", r_col)]).unwrap()
+    }
+
+    fn geo_raster_chart(
+        proj_type: ProjectionType,
+        proj_name: &str,
+        lon_dom: [f64; 2],
+        lat_dom: [f64; 2],
+        reflect_y: bool,
+        with_opacity_selection: bool,
+    ) -> Chart {
+        let table = geo_raster_table(proj_name, lon_dom, lat_dom);
+        let mut mark = GeoRasterMark::builder().raster("r");
+        if with_opacity_selection {
+            let opacity = Encoding::direct_value(0.25).conditional([
+                ConditionalValue::direct_value(Predicate::selected("pick"), 1.0),
+            ]);
+            mark = mark.opacity(opacity);
+        }
+        let projection = if proj_type == ProjectionType::Identity {
+            Projection::builtin(proj_type).reflect_y(reflect_y)
+        } else {
+            Projection::builtin(proj_type).whole_sphere()
+        };
+        let layer = GeoLayer::raster(table, mark);
+        let mut builder = Chart::builder(Plot::geo(GeoPlot::new(Geo::new(projection), [layer])));
+        if with_opacity_selection {
+            builder = builder.selections([Selection::new("pick", SelectionResolution::Global)]);
+        }
+        builder.build().unwrap()
+    }
+
+    let host = HostInputs::sized(400.0, 400.0);
+
+    // 1. All 5 orthogonal projections render directly as a 4x2 SceneImageMark.
+    for (proj_type, proj_name) in [
+        (ProjectionType::Mercator, "mercator"),
+        (ProjectionType::Equirectangular, "equirectangular"),
+        (ProjectionType::Miller, "miller"),
+        (ProjectionType::CylindricalEqualArea, "cylindrical_equal_area"),
+        (ProjectionType::Identity, "identity"),
+    ] {
+        let mut ev = ChartEvaluator::new(
+            geo_raster_chart(
+                proj_type,
+                proj_name,
+                [-120.0, 120.0],
+                [-50.0, 50.0],
+                false,
+                false,
+            ),
+            cascade(),
+            engine(),
+            Registry::new(),
+        )
+        .unwrap();
+        let img_mark = first_image(&ev.evaluate(&host).unwrap().scene);
+        assert_eq!(img_mark.len, 1, "{proj_name}");
+        let SceneImageSource::Inline(rgba) = img_mark.image.as_vec(1, None)[0].clone() else {
+            panic!("expected inline image for {proj_name}");
+        };
+        assert_eq!((rgba.width, rgba.height), (4, 2), "{proj_name}");
+        // On Identity without reflect_y, y grows downward so lat_hi (row 0 in GeoRaster) is flipped
+        // to the bottom row (row 1).
+        if proj_type == ProjectionType::Identity {
+            let top_px = &rgba.data[0..4];
+            let bot_px = &rgba.data[4 * 4..4 * 4 + 4];
+            assert_ne!(top_px, bot_px);
+            let mut ev_flip = ChartEvaluator::new(
+                geo_raster_chart(
+                    ProjectionType::Identity,
+                    "identity",
+                    [-120.0, 120.0],
+                    [-50.0, 50.0],
+                    true,
+                    false,
+                ),
+                cascade(),
+                engine(),
+                Registry::new(),
+            )
+            .unwrap();
+            let img_flip = first_image(&ev_flip.evaluate(&host).unwrap().scene);
+            let SceneImageSource::Inline(rgba_flip) = img_flip.image.as_vec(1, None)[0].clone()
+            else {
+                panic!("expected inline image");
+            };
+            assert_eq!(&rgba_flip.data[0..4], bot_px);
+            assert_eq!(&rgba_flip.data[4 * 4..4 * 4 + 4], top_px);
+        }
+    }
+
+    // 2. Antimeridian 2-quad split under PanMode::Longitude.
+    let mut ev = ChartEvaluator::new(
+        geo_raster_chart(
+            ProjectionType::Mercator,
+            "mercator",
+            [-180.0, 180.0],
+            [-60.0, 60.0],
+            false,
+            false,
+        ),
+        cascade(),
+        engine(),
+        Registry::new(),
+    )
+    .unwrap();
+    let full = first_image(&ev.evaluate(&host).unwrap().scene);
+    assert_eq!(full.len, 1);
+    let full_w = full.width.as_vec(1, None)[0];
+    if let Some(crate::ProjectionView::Geo(p)) = ev.projection_view_mut(0) {
+        p.rotate[0] += 120.0;
+    }
+    let split = first_image(&ev.evaluate(&host).unwrap().scene);
+    assert_eq!(split.len, 2);
+    let widths = split.width.as_vec(2, None);
+    assert!((widths[0] + widths[1] - full_w).abs() < 0.05);
+
+    // 3. Zero-SQL opacity masking with Condition::CyclicRange (normal and wrapping intervals).
+    let mut ev = ChartEvaluator::new(
+        geo_raster_chart(
+            ProjectionType::Mercator,
+            "mercator",
+            [-180.0, 180.0],
+            [-60.0, 60.0],
+            false,
+            true,
+        ),
+        cascade(),
+        engine(),
+        Registry::new(),
+    )
+    .unwrap();
+    ev.evaluate(&host).unwrap();
+    // Normal cyclic range covering only western longitudes [-180, 0) -> cols 0, 1 selected, cols 2, 3 dimmed.
+    let mut clause = avenger_selection::Clause::new("");
+    clause.conditions.push(avenger_selection::Condition::CyclicRange {
+        column: "r".into(),
+        channel: Some("longitude".into()),
+        start: -180.0,
+        end: 0.0,
+        period: 360.0,
+    });
+    ev.set_selections(std::collections::BTreeMap::from([(
+        "pick".to_string(),
+        avenger_selection::SelectionState::new(
+            avenger_selection::Resolution::Global,
+            vec![clause],
+        ),
+    )]));
+    let masked = first_image(&ev.evaluate(&host).unwrap().scene);
+    let SceneImageSource::Inline(rgba) = masked.image.as_vec(1, None)[0].clone() else {
+        panic!("expected inline image");
+    };
+    assert!(rgba.data[3] > rgba.data[3 * 4 + 3], "west col should be brighter than east col");
+
+    // Wrapping cyclic range [100, -100] -> cols 0 (-135) and 3 (135) selected; cols 1 (-45) and 2 (45) dimmed.
+    let mut wrap_clause = avenger_selection::Clause::new("");
+    wrap_clause
+        .conditions
+        .push(avenger_selection::Condition::CyclicRange {
+            column: "r".into(),
+            channel: Some("longitude".into()),
+            start: 100.0,
+            end: -100.0,
+            period: 360.0,
+        });
+    ev.set_selections(std::collections::BTreeMap::from([(
+        "pick".to_string(),
+        avenger_selection::SelectionState::new(
+            avenger_selection::Resolution::Global,
+            vec![wrap_clause],
+        ),
+    )]));
+    let wrapped = first_image(&ev.evaluate(&host).unwrap().scene);
+    let SceneImageSource::Inline(w_rgba) = wrapped.image.as_vec(1, None)[0].clone() else {
+        panic!("expected inline image");
+    };
+    assert!(w_rgba.data[3] > w_rgba.data[4 + 3], "col 0 should be brighter than col 1");
+    assert!(
+        w_rgba.data[3 * 4 + 3] > w_rgba.data[2 * 4 + 3],
+        "col 3 should be brighter than col 2"
+    );
+
+    // 4. Reprojection seam: non-orthogonal and tilted projections return EvalError::Unsupported.
+    for proj_type in [ProjectionType::EqualEarth, ProjectionType::Orthographic] {
+        let mut ev = ChartEvaluator::new(
+            geo_raster_chart(
+                proj_type,
+                "mercator",
+                [-120.0, 120.0],
+                [-50.0, 50.0],
+                false,
+                false,
+            ),
+            cascade(),
+            engine(),
+            Registry::new(),
+        )
+        .unwrap();
+        let err = match ev.evaluate(&host) {
+            Err(err) => err,
+            Ok(_) => panic!("expected Unsupported error for {proj_type:?}"),
+        };
+        assert!(matches!(err, crate::EvalError::Unsupported(_)), "{proj_type:?}: {err:?}");
+    }
+    let mut tilted = ChartEvaluator::new(
+        geo_raster_chart(
+            ProjectionType::Mercator,
+            "mercator",
+            [-120.0, 120.0],
+            [-50.0, 50.0],
+            false,
+            false,
+        ),
+        cascade(),
+        engine(),
+        Registry::new(),
+    )
+    .unwrap();
+    tilted.evaluate(&host).unwrap();
+    if let Some(crate::ProjectionView::Geo(p)) = tilted.projection_view_mut(0) {
+        p.rotate[1] = 15.0;
+    }
+    assert!(matches!(
+        tilted.evaluate(&host),
+        Err(crate::EvalError::Unsupported(_))
+    ));
+}

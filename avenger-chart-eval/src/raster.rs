@@ -183,7 +183,7 @@ fn hash_array_data(data: &ArrayData, hasher: &mut impl Hasher) {
     }
 }
 
-const SHADING_CHANNELS: [Channel; 10] = [
+const SHADING_CHANNELS: [Channel; 14] = [
     Channel::Raster,
     Channel::Fill,
     Channel::Color,
@@ -192,16 +192,47 @@ const SHADING_CHANNELS: [Channel; 10] = [
     Channel::X2,
     Channel::Y,
     Channel::Y2,
+    Channel::Longitude,
+    Channel::Longitude2,
+    Channel::Latitude,
+    Channel::Latitude2,
     Channel::Width,
     Channel::Height,
 ];
 
+/// Shared raster mark configuration for both `RasterMark` (Cartesian) and `GeoRasterMark` (Geo).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RasterSpec {
+    pub(crate) transpose: bool,
+    pub(crate) zero_transparent: bool,
+    pub(crate) geo: bool,
+}
+
+impl RasterSpec {
+    pub(crate) fn from_cartesian(spec: &proto::RasterMark) -> Self {
+        Self {
+            transpose: raster::is_transposed(spec),
+            zero_transparent: spec.zero_transparent == Some(true),
+            geo: false,
+        }
+    }
+
+    pub(crate) fn from_geo(spec: &proto::GeoRasterMark) -> Self {
+        Self {
+            transpose: raster::is_geo_transposed(spec),
+            zero_transparent: spec.zero_transparent == Some(true),
+            geo: true,
+        }
+    }
+}
+
 /// Lightweight metadata hash + buffer pointer/length list (zero data-byte reads on cache hit).
-fn shading_fast_key(rows: &LayerRows, spec: &proto::RasterMark) -> (u64, Vec<(usize, usize)>) {
+fn shading_fast_key(rows: &LayerRows, spec: RasterSpec) -> (u64, Vec<(usize, usize)>) {
     let mut hasher = DefaultHasher::new();
     let mut ptrs = Vec::with_capacity(32);
     spec.transpose.hash(&mut hasher);
     spec.zero_transparent.hash(&mut hasher);
+    spec.geo.hash(&mut hasher);
     rows.len().hash(&mut hasher);
     if let Some(col) = rows.style.color(Property::Fill) {
         1u8.hash(&mut hasher);
@@ -312,6 +343,7 @@ fn predicate_is_purely_spatial(
                     Condition::Range { column, .. } => {
                         x_field.is_some_and(|f| f == column) || y_field.is_some_and(|f| f == column)
                     }
+                    Condition::CyclicRange { column, .. } => x_field.is_some_and(|f| f == column),
                     Condition::Polygon {
                         x_column, y_column, ..
                     } => {
@@ -487,24 +519,19 @@ pub(crate) fn raster_bound_bits(
 /// Renders a `RasterMark`, caching the unmasked shaded `Arc<RgbaImage>` buffers in `cache` so
 /// pan/zoom frames reuse the texture and selection changes only apply a fast in-memory `opacity`
 /// mask.
-#[inline(never)]
-pub(crate) fn rasters_cached(
+/// Shared helper: refreshes `cache` (or pulls from `carry`) and returns the cached unmasked
+/// shaded rasters alongside resolved base opacity and conditional opacity arm values.
+#[allow(clippy::type_complexity)]
+pub(crate) fn prepare_shaded_rasters<'a>(
     rows: &LayerRows,
-    spec: &proto::RasterMark,
-    cache: &mut Option<CachedRasterLayer>,
+    spec: RasterSpec,
+    cache: &'a mut Option<CachedRasterLayer>,
     carry: &mut HashMap<u64, Vec<CachedRaster>>,
-    selections: RasterSelections<'_>,
-) -> Result<Vec<Drawn>> {
-    let len = rows.len();
-    if len == 0 {
-        return Ok(Vec::new());
-    }
-
-    let x = rows.position(Channel::X)?;
-    let x2 = rows.position(Channel::X2)?;
-    let y = rows.position(Channel::Y)?;
-    let y2 = rows.position(Channel::Y2)?;
-
+) -> Result<(
+    &'a mut [CachedRaster],
+    Option<ScalarOrArray<f32>>,
+    Vec<ScalarOrArray<f32>>,
+)> {
     let fast_key = shading_fast_key(rows, spec);
     if cache.as_ref().is_none_or(|c| c.fast_key != fast_key) {
         let content_key = shading_content_key(fast_key.0, rows);
@@ -537,6 +564,85 @@ pub(crate) fn rasters_cached(
             .collect::<Result<_>>()?,
         _ => Vec::new(),
     };
+    Ok((cached, base_opacity, arm_values))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_geo_raster_opacity(
+    entry: &mut CachedRaster,
+    opacity_enc: Option<&proto::Encoding>,
+    fallback: f32,
+    arm_values: &[ScalarOrArray<f32>],
+    row: usize,
+    left: f32,
+    top: f32,
+    w: f32,
+    h: f32,
+    x_scale: Option<&ConfiguredScale>,
+    y_scale: Option<&ConfiguredScale>,
+    rows: &LayerRows,
+    selections: &mut RasterSelections<'_>,
+) -> Result<Option<Arc<RgbaImage>>> {
+    let x_field = selection_field_for(rows.mark, Channel::Longitude);
+    let y_field = selection_field_for(rows.mark, Channel::Latitude);
+    let through;
+    let holds_spans = rows
+        .table
+        .columns()
+        .iter()
+        .any(|col| avenger_chart::span::is_span(col.data_type()));
+    let states = if selections.sources.lumps.is_empty() && !holds_spans {
+        selections.states
+    } else {
+        through = crate::convert::selection::states_through(
+            selections.states,
+            selections.sources,
+            &rows.table,
+        )?;
+        &through
+    };
+    let faceted = !rows.partition.is_empty();
+    apply_raster_opacity(
+        entry,
+        opacity_enc,
+        fallback,
+        arm_values,
+        row,
+        ScreenRect { left, top, w, h },
+        x_field.as_deref(),
+        y_field.as_deref(),
+        x_scale,
+        y_scale,
+        rows,
+        states,
+        selections.owners,
+        faceted,
+        selections.path,
+        selections.warnings,
+    )
+}
+
+#[inline(never)]
+pub(crate) fn rasters_cached(
+    rows: &LayerRows,
+    spec: &proto::RasterMark,
+    cache: &mut Option<CachedRasterLayer>,
+    carry: &mut HashMap<u64, Vec<CachedRaster>>,
+    selections: RasterSelections<'_>,
+) -> Result<Vec<Drawn>> {
+    let len = rows.len();
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+
+    let x = rows.position(Channel::X)?;
+    let x2 = rows.position(Channel::X2)?;
+    let y = rows.position(Channel::Y)?;
+    let y2 = rows.position(Channel::Y2)?;
+
+    let (cached, base_opacity, arm_values) =
+        prepare_shaded_rasters(rows, RasterSpec::from_cartesian(spec), cache, carry)?;
+    let opacity_enc = rows.encoding(Channel::Opacity);
     let x_field = selection_field_for(rows.mark, Channel::X);
     let y_field = selection_field_for(rows.mark, Channel::Y);
     let x_scale = rows.scale_for(Channel::X);
@@ -1133,6 +1239,65 @@ impl SpatialEvalCtx<'_, '_> {
                     }
                 }
             }
+            Condition::CyclicRange {
+                column,
+                start,
+                end,
+                period,
+                ..
+            } => {
+                if self.x_field.is_some_and(|f| f == column) {
+                    if let Some(xs) = self.x_scale {
+                        let width = if *end >= *start {
+                            end - start
+                        } else {
+                            end - start + period
+                        };
+                        if width >= *period {
+                            return SpatialMask::All;
+                        }
+                        if self.img_w == 0 || self.rect.w <= 0.0 || !(*period > 0.0) {
+                            return SpatialMask::None;
+                        }
+                        let centers: ArrayRef = Arc::new(Float64Array::from_iter_values(
+                            (0..self.img_w).map(|c| {
+                                f64::from(self.rect.left)
+                                    + (c as f64 + 0.5) / self.img_w as f64 * f64::from(self.rect.w)
+                            }),
+                        ));
+                        if let Ok(lons) = xs.invert(&centers) {
+                            if let Ok(lons) = cast(&lons, &DataType::Float64) {
+                                let lons = lons
+                                    .as_any()
+                                    .downcast_ref::<Float64Array>()
+                                    .expect("cast to Float64");
+                                let col_hits: Vec<bool> = (0..self.img_w)
+                                    .map(|c| {
+                                        if lons.is_null(c) {
+                                            return false;
+                                        }
+                                        let v = lons.value(c);
+                                        v.is_finite() && (v - start).rem_euclid(*period) <= width
+                                    })
+                                    .collect();
+                                let any = col_hits.iter().any(|&b| b);
+                                let all = any && col_hits.iter().all(|&b| b);
+                                if !any {
+                                    return SpatialMask::None;
+                                }
+                                if all {
+                                    return SpatialMask::All;
+                                }
+                                let mut bits = Vec::with_capacity(self.img_w * self.img_h);
+                                for _ in 0..self.img_h {
+                                    bits.extend_from_slice(&col_hits);
+                                }
+                                return SpatialMask::Bitmap(bits);
+                            }
+                        }
+                    }
+                }
+            }
             Condition::Polygon {
                 x_column,
                 y_column,
@@ -1511,10 +1676,10 @@ fn apply_raster_opacity(
     }))
 }
 
-/// Shades a `RasterMark`'s cell arrays into inline RGBA pixel buffers.
+/// Shades a `RasterMark` or `GeoRasterMark`'s cell arrays into inline RGBA pixel buffers.
 #[inline(never)]
-fn shade_rasters(rows: &LayerRows, spec: &proto::RasterMark) -> Result<Vec<CachedRaster>> {
-    let transpose = raster::is_transposed(spec);
+fn shade_rasters(rows: &LayerRows, spec: RasterSpec) -> Result<Vec<CachedRaster>> {
+    let transpose = spec.transpose;
     let Some((widths, heights)) = raster_dimensions(rows.chart, rows.mark, &rows.table)? else {
         return Ok(Vec::new());
     };
@@ -1540,9 +1705,15 @@ fn shade_rasters(rows: &LayerRows, spec: &proto::RasterMark) -> Result<Vec<Cache
             weight_grid.as_ref(),
         ),
         _ => match weight_grid {
-            Some(weight_col) => {
-                shade_categorical(rows, transpose, &widths, &heights, color_ch, &weight_col)
-            }
+            Some(weight_col) => shade_categorical(
+                rows,
+                spec.geo,
+                transpose,
+                &widths,
+                &heights,
+                color_ch,
+                &weight_col,
+            ),
             None => Ok(Vec::new()),
         },
     }
@@ -1553,6 +1724,7 @@ fn shade_rasters(rows: &LayerRows, spec: &proto::RasterMark) -> Result<Vec<Cache
 /// density through the `weight` scale.
 fn shade_categorical(
     rows: &LayerRows,
+    geo: bool,
     transpose: bool,
     widths: &[Option<i64>],
     heights: &[Option<i64>],
@@ -1590,10 +1762,20 @@ fn shade_categorical(
             ),
         )
     };
-    let x0_bits = bound(Channel::X)?;
-    let x1_bits = bound(Channel::X2)?;
-    let y0_bits = bound(Channel::Y)?;
-    let y1_bits = bound(Channel::Y2)?;
+    let [cx, cx2, cy, cy2] = if geo {
+        [
+            Channel::Longitude,
+            Channel::Longitude2,
+            Channel::Latitude,
+            Channel::Latitude2,
+        ]
+    } else {
+        [Channel::X, Channel::X2, Channel::Y, Channel::Y2]
+    };
+    let x0_bits = bound(cx)?;
+    let x1_bits = bound(cx2)?;
+    let y0_bits = bound(cy)?;
+    let y1_bits = bound(cy2)?;
 
     type GroupKey = (u64, u64, u64, u64, usize, usize);
     let mut group_order: Vec<GroupKey> = Vec::new();
@@ -1789,7 +1971,7 @@ fn build_color_lut(scale: &ConfiguredScale) -> Option<ColorLut> {
 #[allow(clippy::too_many_arguments)]
 fn shade_continuous(
     rows: &LayerRows,
-    spec: &proto::RasterMark,
+    spec: RasterSpec,
     transpose: bool,
     widths: &[Option<i64>],
     heights: &[Option<i64>],
@@ -1798,7 +1980,7 @@ fn shade_continuous(
     weight_grid: Option<&ArrayRef>,
 ) -> Result<Vec<CachedRaster>> {
     let len = rows.len();
-    let zero_transparent = spec.zero_transparent == Some(true);
+    let zero_transparent = spec.zero_transparent;
     let color_scale = rows.scale_for(color_ch);
     let is_log_color = color_scale.is_some_and(|s| s.scale_impl.scale_type() == "log");
     let weight_scale = rows.scale_for(Channel::Weight);

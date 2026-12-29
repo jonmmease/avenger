@@ -259,6 +259,7 @@ message GeoLayer {
     GeoImageMark image = 15;
     GeoPathMark path = 16;
     GeoShapeMark shape = 17;
+    GeoRasterMark raster = 22;
   }
   // The class names of the layer, which a stylesheet selects with `.name`, as the HTML `class`
   // attribute lists them. Each is not empty and holds no whitespace.

@@ -86,7 +86,9 @@ pub(super) fn mark_functions(
                     let required = annotations.is_required(mark_name, field.name());
                     // Place `raster` first so `mark_raster(r, ...)` accepts positional `r`,
                     // while keeping it optional for explicit low-level channel calls.
-                    let first = mark_name.ends_with(".RasterMark") && field.name() == "raster";
+                    let first = (mark_name.ends_with(".RasterMark")
+                        || mark_name.ends_with(".GeoRasterMark"))
+                        && field.name() == "raster";
                     (!required && !first, required, field.number(), index)
                 })
                 .collect();
