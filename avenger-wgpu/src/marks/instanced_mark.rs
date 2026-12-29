@@ -40,6 +40,8 @@ pub trait InstancedMarkShader {
 pub struct MarkUniform {
     pub adjustment_scale: [f32; 2],
     pub adjustment_offset: [f32; 2],
+    pub origin: [f32; 2],
+    pub _pad: [f32; 2],
 }
 
 pub struct InstancedMarkRenderer {
@@ -52,7 +54,6 @@ pub struct InstancedMarkRenderer {
     pub texture: wgpu::Texture,
     pub texture_size: wgpu::Extent3d,
     pub texture_bind_group: wgpu::BindGroup,
-    pub clip: Clip,
     pub scale: f32,
     pub mark_uniform_buffer: wgpu::Buffer,
 }
@@ -67,7 +68,6 @@ impl InstancedMarkRenderer {
         device: &Device,
         pipeline: &InstancedMarkPipeline,
         mark_shader: Box<dyn InstancedMarkShader<Instance = I, Vertex = V, Uniform = U>>,
-        clip: Clip,
         scale: f32,
     ) -> Self
     where
@@ -86,6 +86,8 @@ impl InstancedMarkRenderer {
         let mark_uniform = MarkUniform {
             adjustment_scale: [1.0, 1.0],
             adjustment_offset: [0.0, 0.0],
+            origin: [0.0, 0.0],
+            _pad: [0.0, 0.0],
         };
 
         let mark_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -174,12 +176,12 @@ impl InstancedMarkRenderer {
             texture,
             texture_size: mark_shader.texture_size(),
             texture_bind_group,
-            clip,
             scale,
             mark_uniform_buffer,
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn encode_into(
         &self,
         device: &Device,
@@ -187,6 +189,8 @@ impl InstancedMarkRenderer {
         target: PassTarget<'_>,
         x_adjustment: Option<LinearScaleAdjustment>,
         y_adjustment: Option<LinearScaleAdjustment>,
+        origin: [f32; 2],
+        clip: &Clip,
     ) {
         // Update mark uniforms
         let adjustment_scale = [
@@ -200,6 +204,8 @@ impl InstancedMarkRenderer {
         let mark_uniform = MarkUniform {
             adjustment_scale,
             adjustment_offset,
+            origin,
+            _pad: [0.0, 0.0],
         };
 
         let temp_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -268,7 +274,7 @@ impl InstancedMarkRenderer {
                         y,
                         width,
                         height,
-                    } = self.clip
+                    } = *clip
                     {
                         let [x, y, width, height] =
                             target.clip_scissor(x, y, width, height, self.scale);
@@ -467,6 +473,7 @@ pub trait InstancedMarkFingerprint {
     /// Fingerprint that identifies the mark content used by an instance renderer.
     ///
     /// A renderer cache must combine this fingerprint with any immutable render context
-    /// stored in uniforms, such as the mark origin, canvas dimensions, and effective clip.
+    /// stored in uniforms, such as the canvas dimensions. `origin`, `clip`, and scale
+    /// adjustments are updated per-frame through `MarkUniform`.
     fn instanced_fingerprint(&self) -> u64;
 }

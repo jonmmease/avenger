@@ -51,21 +51,17 @@ pub struct CanvasResizeFrame {
 
 fn instanced_symbol_renderer_cache_key(
     mark: &SceneSymbolMark,
-    origin: [f32; 2],
     dimensions: CanvasDimensions,
-    clip: &Clip,
 ) -> u64 {
     let mut hasher = DefaultHasher::new();
 
-    // The mark fingerprint covers the geometry and per-instance data. The remaining
-    // values are baked into immutable renderer uniforms and therefore must also match
-    // before an existing renderer can be reused.
+    // The mark fingerprint covers the geometry and per-instance data. Canvas dimensions are
+    // baked into immutable renderer uniforms; `origin`, `clip`, and scale adjustments are
+    // supplied dynamically per-frame.
     "symbol".hash(&mut hasher);
     mark.instanced_fingerprint().hash(&mut hasher);
-    origin.map(f32::to_bits).hash(&mut hasher);
     dimensions.size.map(f32::to_bits).hash(&mut hasher);
     dimensions.scale.to_bits().hash(&mut hasher);
-    clip.hash(&mut hasher);
 
     hasher.finish()
 }
@@ -100,6 +96,8 @@ pub trait Canvas {
         fingerprint: u64,
         x_adjustment: Option<LinearScaleAdjustment>,
         y_adjustment: Option<LinearScaleAdjustment>,
+        origin: [f32; 2],
+        clip: Clip,
     );
     fn clear_mark_renderer(&mut self);
 
@@ -186,29 +184,18 @@ pub trait Canvas {
         let (origin, group_clip) = (context.origin, context.clip);
         if symbol_mark_is_instanced_eligible(mark, group_clip) {
             let effective_clip = group_clip.maybe_clip(mark.clip);
-            let fingerprint = instanced_symbol_renderer_cache_key(
-                mark,
-                origin,
-                self.dimensions(),
-                &effective_clip,
-            );
+            let fingerprint = instanced_symbol_renderer_cache_key(mark, self.dimensions());
             let renderer = if let Some(renderer) = self.get_instanced_renderer(fingerprint) {
                 renderer
             } else {
-                let shader = Box::new(SymbolShader::from_symbol_mark(
-                    mark,
-                    self.dimensions(),
-                    origin,
-                )?);
+                let shader = Box::new(SymbolShader::from_symbol_mark(mark, self.dimensions())?);
 
-                let renderer = Arc::new(InstancedMarkRenderer::new(
+                Arc::new(InstancedMarkRenderer::new(
                     self.device(),
                     &self.symbol_pipeline(),
                     shader,
-                    effective_clip,
                     self.dimensions().scale,
-                ));
-                renderer
+                ))
             };
 
             self.add_instanced_mark_renderer(
@@ -216,6 +203,8 @@ pub trait Canvas {
                 fingerprint,
                 mark.x_adjustment,
                 mark.y_adjustment,
+                origin,
+                effective_clip,
             );
         } else {
             self.get_multi_renderer().add_symbol_mark(mark, context)?;
@@ -786,12 +775,16 @@ impl Canvas for PngCanvas {
         fingerprint: u64,
         x_adjustment: Option<LinearScaleAdjustment>,
         y_adjustment: Option<LinearScaleAdjustment>,
+        origin: [f32; 2],
+        clip: Clip,
     ) {
         self.layers.bottom_mut().add_instanced_mark_renderer(
             mark_renderer,
             fingerprint,
             x_adjustment,
             y_adjustment,
+            origin,
+            clip,
         );
     }
 

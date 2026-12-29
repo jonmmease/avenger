@@ -27,18 +27,16 @@ const STROKE_KIND: u32 = 1;
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct SymbolUniform {
     pub size: [f32; 2],
-    pub origin: [f32; 2],
     pub scale: f32,
-    _pad: [f32; 5],
+    _pad: f32,
 }
 
 impl SymbolUniform {
-    pub fn new(dimensions: CanvasDimensions, origin: [f32; 2]) -> Self {
+    pub fn new(dimensions: CanvasDimensions) -> Self {
         Self {
             size: dimensions.size,
             scale: dimensions.scale,
-            origin,
-            _pad: [0.0, 0.0, 0.0, 0.0, 0.0],
+            _pad: 0.0,
         }
     }
 }
@@ -142,7 +140,6 @@ impl SymbolShader {
     pub fn from_symbol_mark(
         mark: &SceneSymbolMark,
         dimensions: CanvasDimensions,
-        origin: [f32; 2],
     ) -> Result<Self, AvengerWgpuError> {
         let shapes = &mark.shapes;
         let max_size = mark.max_size();
@@ -190,7 +187,7 @@ impl SymbolShader {
             verts,
             indices,
             instances,
-            uniform: SymbolUniform::new(dimensions, origin),
+            uniform: SymbolUniform::new(dimensions),
             batches,
             texture_size,
         })

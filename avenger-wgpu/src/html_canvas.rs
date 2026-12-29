@@ -242,12 +242,16 @@ impl Canvas for HtmlCanvasCanvas {
         fingerprint: u64,
         x_adjustment: Option<LinearScaleAdjustment>,
         y_adjustment: Option<LinearScaleAdjustment>,
+        origin: [f32; 2],
+        clip: avenger_scenegraph::marks::group::Clip,
     ) {
         self.layers.bottom_mut().add_instanced_mark_renderer(
             mark_renderer,
             fingerprint,
             x_adjustment,
             y_adjustment,
+            origin,
+            clip,
         );
     }
 
