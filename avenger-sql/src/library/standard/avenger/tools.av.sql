@@ -1,5 +1,18 @@
 MODULE avenger.tools OPTIONS (description = 'Interactive tools that draw over a plot through `tools => [...]`, such as crosshairs.');
 
+CREATE PRIVATE TYPE CrosshairPoint AS STRUCT<
+  x FLOAT64,
+  y FLOAT64,
+  x_lo FLOAT64,
+  x_hi FLOAT64,
+  y_lo FLOAT64,
+  y_hi FLOAT64
+>;
+
+CREATE PRIVATE TYPE PinState AS
+  STRUCT<kind 'unpinned'>
+  | STRUCT<kind 'pinned', point CrosshairPoint>;
+
 CREATE PUBLIC TOOL crosshair(
   OUT x STREAM (value FLOAT64) DEFAULT NULL
     OPTIONS (description = 'Stream receiving the active x coordinate in data units: the pinned coordinate while pinned, otherwise the hovered coordinate, or `NULL` when inactive.'),
@@ -28,65 +41,83 @@ OPTIONS (
   description = 'Draws hover and click-to-pin hairlines across a plot and writes the active data coordinates to `x` and `y`.'
 )
 BEGIN
+  DECLARE pin_state PinState DEFAULT { kind: 'unpinned' };
+  DECLARE hover_point CrosshairPoint;
+  DECLARE pinned BOOL DEFAULT FALSE;
   DECLARE cur_x FLOAT64;
   DECLARE cur_y FLOAT64;
-  DECLARE px FLOAT64;
-  DECLARE py FLOAT64;
-  DECLARE pinned BOOL DEFAULT FALSE;
-  DECLARE px_lo FLOAT64;
-  DECLARE px_hi FLOAT64;
-  DECLARE py_lo FLOAT64;
-  DECLARE py_hi FLOAT64;
   DECLARE x_lo FLOAT64;
   DECLARE x_hi FLOAT64;
   DECLARE y_lo FLOAT64;
   DECLARE y_hi FLOAT64;
 
-  DECLARE hover_point STRUCT<hx FLOAT64, hy FLOAT64, lx FLOAT64, ux FLOAT64, ly FLOAT64, uy FLOAT64>;
-
   CREATE STREAM taps AS (
     FROM avenger.events
-    |> WHERE event.type = 'click' AND event.button = 'left'
-      AND inverted.probe.x IS NOT NULL AND inverted.probe.y IS NOT NULL
-    |> SELECT inverted.probe.x AS cx, inverted.probe.y AS cy,
-      domain.probe.x[SAFE_OFFSET(0)] AS lx, domain.probe.x[SAFE_OFFSET(1)] AS ux,
-      domain.probe.y[SAFE_OFFSET(0)] AS ly, domain.probe.y[SAFE_OFFSET(1)] AS uy
+    |> MATCH event
+      WHEN { type: 'click', button: 'left', ... } WHERE inverted.probe.x IS NOT NULL AND inverted.probe.y IS NOT NULL THEN (
+        |> SELECT STRUCT(
+          inverted.probe.x AS x, inverted.probe.y AS y,
+          domain.probe.x[SAFE_OFFSET(0)] AS x_lo, domain.probe.x[SAFE_OFFSET(1)] AS x_hi,
+          domain.probe.y[SAFE_OFFSET(0)] AS y_lo, domain.probe.y[SAFE_OFFSET(1)] AS y_hi
+        ) AS point
+      )
+    END
   );
-  SET (px, py, pinned, px_lo, px_hi, py_lo, py_hi) = STREAM_REDUCE(
+  SET pin_state = STREAM_REDUCE(
     taps,
-    STRUCT(
-      avenger.previous.px,
-      avenger.previous.py,
-      pin AND avenger.previous.pinned AS locked,
-      avenger.previous.px_lo,
-      avenger.previous.px_hi,
-      avenger.previous.py_lo,
-      avenger.previous.py_hi
-    ),
-    (s, e) -> IF(pin, STRUCT(e.cx AS px, e.cy AS py, NOT s.locked AS locked, e.lx AS px_lo, e.ux AS px_hi, e.ly AS py_lo, e.uy AS py_hi), s)
+    IF(pin, avenger.previous.pin_state, NEW PinState { kind: 'unpinned' }),
+    (s, e) -> IF(pin, MATCH s
+      WHEN { kind: 'unpinned' } THEN NEW PinState { kind: 'pinned', point: e.point }
+      WHEN { kind: 'pinned', ... } THEN NEW PinState { kind: 'unpinned' }
+    END, s)
   );
 
   -- Track hover while pinned, so unpinning reveals the current pointer.
   CREATE STREAM moves AS (
     FROM avenger.events
-    |> WHERE event.type IN ('cursor_moved', 'cursor_left', 'reload')
-    |> EXTEND event.type = 'cursor_moved' AND inverted.probe.x IS NOT NULL AND inverted.probe.y IS NOT NULL AS inside
-    |> SELECT IF(inside, inverted.probe.x, NULL) AS hx, IF(inside, inverted.probe.y, NULL) AS hy,
-      domain.probe.x[SAFE_OFFSET(0)] AS lx, domain.probe.x[SAFE_OFFSET(1)] AS ux,
-      domain.probe.y[SAFE_OFFSET(0)] AS ly, domain.probe.y[SAFE_OFFSET(1)] AS uy
+    |> MATCH event
+      WHEN { type: 'cursor_moved', ... } THEN (
+        |> SELECT STRUCT(
+          IF(inverted.probe.x IS NOT NULL AND inverted.probe.y IS NOT NULL, inverted.probe.x, NULL) AS x,
+          IF(inverted.probe.x IS NOT NULL AND inverted.probe.y IS NOT NULL, inverted.probe.y, NULL) AS y,
+          domain.probe.x[SAFE_OFFSET(0)] AS x_lo, domain.probe.x[SAFE_OFFSET(1)] AS x_hi,
+          domain.probe.y[SAFE_OFFSET(0)] AS y_lo, domain.probe.y[SAFE_OFFSET(1)] AS y_hi
+        ) AS point
+      )
+      WHEN { type: 'cursor_left' } | { type: 'reload' } THEN (
+        |> SELECT STRUCT(
+          CAST(NULL AS FLOAT64) AS x, CAST(NULL AS FLOAT64) AS y,
+          domain.probe.x[SAFE_OFFSET(0)] AS x_lo, domain.probe.x[SAFE_OFFSET(1)] AS x_hi,
+          domain.probe.y[SAFE_OFFSET(0)] AS y_lo, domain.probe.y[SAFE_OFFSET(1)] AS y_hi
+        ) AS point
+      )
+    END
   );
   SET hover_point = STREAM_REDUCE(
     moves,
     avenger.previous.hover_point,
-    (_, e) -> STRUCT(e.hx, e.hy, e.lx, e.ux, e.ly, e.uy)
+    (_, e) -> e.point
   );
-  SET (cur_x, cur_y, x_lo, x_hi, y_lo, y_hi) = STRUCT(
-    IF(pinned, px, hover_point.hx), IF(pinned, py, hover_point.hy),
-    IF(pinned, COALESCE(px_lo, hover_point.lx), hover_point.lx),
-    IF(pinned, COALESCE(px_hi, hover_point.ux), hover_point.ux),
-    IF(pinned, COALESCE(py_lo, hover_point.ly), hover_point.ly),
-    IF(pinned, COALESCE(py_hi, hover_point.uy), hover_point.uy)
-  );
+  SET (pinned, cur_x, cur_y, x_lo, x_hi, y_lo, y_hi) = MATCH pin_state
+    WHEN { kind: 'pinned', point } THEN STRUCT(
+      TRUE,
+      point.x,
+      point.y,
+      COALESCE(point.x_lo, hover_point.x_lo),
+      COALESCE(point.x_hi, hover_point.x_hi),
+      COALESCE(point.y_lo, hover_point.y_lo),
+      COALESCE(point.y_hi, hover_point.y_hi)
+    )
+    WHEN { kind: 'unpinned' } THEN STRUCT(
+      FALSE,
+      hover_point.x,
+      hover_point.y,
+      hover_point.x_lo,
+      hover_point.x_hi,
+      hover_point.y_lo,
+      hover_point.y_hi
+    )
+  END;
 
   INSERT INTO x
   FROM STREAM_NEW(STREAM_CHANGES(cur_x))
