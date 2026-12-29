@@ -1269,3 +1269,183 @@ async fn braced_union_constructors() {
         4
     );
 }
+
+#[tokio::test]
+async fn pipe_where_narrowing_rename_and_boundaries() {
+    let header = "
+        CREATE TYPE Status AS
+            STRUCT<kind 'idle'>
+            | STRUCT<kind 'ready', n INT64>
+            | STRUCT<kind 'failed', msg STRING>;
+        CREATE TABLE t (id INT64, item Status) AS (
+            FROM UNNEST([
+                STRUCT(1 AS id, NEW Status { kind: 'idle' } AS item),
+                STRUCT(2 AS id, NEW Status { kind: 'ready', n: 10 } AS item),
+                STRUCT(3 AS id, NEW Status { kind: 'failed', msg: 'boom' } AS item),
+                STRUCT(4 AS id, NEW Status { kind: 'ready', n: 25 } AS item)
+            ]) AS s
+            |> SELECT s.id, s.item
+        );
+    ";
+    let sql = format!(
+        "{header}
+        CREATE STREAM src (item Status);
+        CREATE STREAM ready_s AS (FROM src |> WHERE item.kind = 'ready');
+        DECLARE stream_total INT64 DEFAULT 0;
+        SET stream_total = STREAM_REDUCE(ready_s, 0, (s, e) -> s + e.item.n);
+        FROM one_row
+        |> WITH ready_cte AS (FROM t |> WHERE item.kind = 'ready')
+        |> SELECT
+            (FROM t |> WHERE item.kind = 'ready' |> AGGREGATE SUM(item.n)) AS direct_sum,
+            (FROM t |> WHERE item.kind = 'ready' |> EXTEND 1 AS k |> AGGREGATE SUM(item.n + k)) AS ext_sum,
+            (FROM t AS a |> WHERE a.item.kind = 'ready' |> AGGREGATE SUM(item.n)) AS var_to_col,
+            (FROM t |> WHERE item.kind = 'ready' |> AS b |> AGGREGATE SUM(b.item.n)) AS col_to_var,
+            (FROM t |> WHERE item.kind = 'ready' |> RENAME item AS renamed |> AGGREGATE SUM(renamed.n)) AS renamed_sum,
+            (FROM (FROM t |> WHERE item.kind = 'ready') AS sub |> AGGREGATE SUM(sub.item.n)) AS sub_sum,
+            (FROM ready_cte |> AGGREGATE SUM(item.n)) AS cte_sum,
+            stream_total;
+        "
+    );
+    let batches = pass::run(&sql)
+        .await
+        .expect("pipe WHERE narrowing and boundaries succeed");
+    let get_i64 = |col: usize| {
+        batches[0]
+            .column(col)
+            .as_primitive::<arrow::datatypes::Int64Type>()
+            .value(0)
+    };
+    assert_eq!(get_i64(0), 35);
+    assert_eq!(get_i64(1), 37);
+    assert_eq!(get_i64(2), 35);
+    assert_eq!(get_i64(3), 35);
+    assert_eq!(get_i64(4), 35);
+    assert_eq!(get_i64(5), 35);
+    assert_eq!(get_i64(6), 35);
+    assert_eq!(get_i64(7), 0);
+
+    // Shadowing / outer-join / physical-identity / rename / boundary invalidation regressions.
+    for bad in [
+        "FROM t |> WHERE item.kind = 'ready' |> SET item = NEW Status { kind: 'idle' } |> SELECT item.n",
+        "FROM t |> WHERE item.kind = 'ready' |> RIGHT JOIN (FROM one_row |> SELECT 2 AS rid) AS r ON id = rid |> SELECT item.n",
+        "FROM t |> WHERE item.kind = 'ready' |> FULL JOIN (FROM one_row |> SELECT 2 AS rid) AS r ON id = rid |> SELECT item.n",
+        // SET / DROP before WHERE breaks physical identity between column and range var.
+        "FROM t |> SET item = NEW Status { kind: 'ready', n: 42 } |> WHERE item.kind = 'ready' |> SELECT t.item.n",
+        "FROM t |> SET item = NEW Status { kind: 'idle' } |> WHERE t.item.kind = 'ready' |> SELECT item.n",
+        "DECLARE item Status DEFAULT NEW Status { kind: 'ready', n: 1 }; FROM t |> DROP item |> WHERE item.kind = 'ready' |> SELECT t.item.n",
+        // Uncorrelated CTE must not inherit outer pipe narrowing onto a same-named script variable.
+        "DECLARE item Status DEFAULT NEW Status { kind: 'idle' }; FROM t |> WHERE item.kind = 'ready' |> WITH c AS (FROM one_row |> SELECT item.n) |> SELECT (FROM c |> AGGREGATE SUM(n)) AS s",
+        // RENAME must not migrate narrowing onto range var `t.b` and must drop stale `a` on swap.
+        "FROM t |> WHERE item.kind = 'ready' |> RENAME item AS b |> SELECT t.b.n",
+        "FROM t |> EXTEND NEW Status { kind: 'idle' } AS other |> WHERE item.kind = 'ready' |> RENAME item AS other, other AS item |> SELECT item.n",
+        // JOIN RHS alias shadowing outer narrowed column in ON clause.
+        "FROM t |> WHERE item.kind = 'ready' |> JOIN (FROM one_row |> SELECT 2 AS id) AS item ON item.n = 2 |> SELECT id",
+        // Stream MATCH_RECOGNIZE replacing `item` invalidates narrowing.
+        "FROM src |> WHERE item.kind = 'ready' |> MATCH_RECOGNIZE (MEASURES NEW Status { kind: 'idle' } AS item PATTERN (a) DEFINE a AS true) |> SELECT item.n",
+    ] {
+        let errs = pass::errors(&format!("{header} {bad};"));
+        assert!(!errs.is_empty(), "expected shadowing error for `{bad}`");
+    }
+
+    // Subquery materialization with ORDER BY keeps hidden sort keys intact; RENAME keeps `t.item` valid.
+    let extra_ok = format!(
+        "{header}
+        FROM one_row |> SELECT
+            (FROM (FROM t |> WHERE item.kind = 'ready' |> ORDER BY item.n) AS sub |> AGGREGATE SUM(sub.item.n)) AS ordered_sub,
+            (FROM (FROM t |> WHERE item.kind = 'ready' |> ORDER BY id |> DROP id) AS sub |> AGGREGATE SUM(sub.item.n)) AS dropped_order,
+            (FROM t |> WHERE item.kind = 'ready' |> RENAME item AS b |> AGGREGATE SUM(t.item.n)) AS var_kept,
+            (FROM t |> EXTEND NEW Status {{ kind: 'idle' }} AS other |> WHERE item.kind = 'ready' |> RENAME item AS other, other AS item |> AGGREGATE SUM(other.n)) AS swap_ok;"
+    );
+    let batches = pass::run(&extra_ok)
+        .await
+        .expect("materialized ORDER BY and RENAME swap regressions pass");
+    for col in 0..4 {
+        assert_eq!(
+            batches[0]
+                .column(col)
+                .as_primitive::<arrow::datatypes::Int64Type>()
+                .value(0),
+            35,
+            "column {col}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn grouped_discriminant_narrowing_and_complement() {
+    let header = "
+        CREATE TYPE Input AS
+            STRUCT<kind 'down' | 'up' | 'click', button 'left' | 'right', x FLOAT64>
+            | STRUCT<kind 'key_press', key STRING>
+            | STRUCT<kind 'reload'>;
+        CREATE TABLE inputs (id INT64, item Input) AS (
+            FROM UNNEST([
+                STRUCT(1 AS id, NEW Input { kind: 'down', button: 'left', x: 1.0 } AS item),
+                STRUCT(2 AS id, NEW Input { kind: 'click', button: 'right', x: 5.0 } AS item),
+                STRUCT(3 AS id, NEW Input { kind: 'up', button: 'left', x: 9.0 } AS item),
+                STRUCT(4 AS id, NEW Input { kind: 'key_press', key: 'Enter' } AS item),
+                STRUCT(5 AS id, NEW Input { kind: 'reload' } AS item)
+            ]) AS s
+            |> SELECT s.id, s.item
+        );
+    ";
+    let sql = format!(
+        "{header}
+        FROM inputs
+        |> ORDER BY id
+        |> SELECT
+            id,
+            CASE item.kind
+                WHEN 'click' THEN FORMAT('click:%.0f:%s', item.x, item.button)
+                WHEN 'down' THEN FORMAT('down:%.0f', item.x)
+                WHEN 'up' THEN FORMAT('up:%.0f', item.x)
+                ELSE CASE item.kind
+                    WHEN 'key_press' THEN CONCAT('key:', item.key)
+                    ELSE item.kind
+                END
+            END AS label;
+        "
+    );
+    let batches = pass::run(&sql)
+        .await
+        .expect("grouped discriminant narrowing succeeds");
+    let labels: Vec<&str> = (0..5)
+        .map(|i| batches[0].column(1).as_string_view().value(i))
+        .collect();
+    assert_eq!(labels, ["down:1", "click:5:right", "up:9", "key:Enter", "reload"]);
+
+    // `|> WHERE item.kind IN ('down', 'click')` narrows both `item` and `item.kind`.
+    let in_sql = format!(
+        "{header}
+        FROM inputs
+        |> WHERE item.kind IN ('down', 'click')
+        |> ORDER BY id
+        |> SELECT item.x, item.kind;
+        "
+    );
+    let batches = pass::run(&in_sql)
+        .await
+        .expect("IN narrowing on grouped discriminant succeeds");
+    assert_eq!(batches[0].num_rows(), 2);
+    assert_eq!(batches[0].column(1).as_string_view().value(0), "down");
+    assert_eq!(batches[0].column(1).as_string_view().value(1), "click");
+
+    // Narrowed discriminant rejects disjoint literal comparisons statically.
+    for bad in [
+        "FROM inputs |> WHERE item.kind = 'click' |> SELECT item.kind = 'down';",
+        "FROM inputs |> WHERE item.kind IN ('down', 'click') |> SELECT item.kind = 'up';",
+        "FROM inputs |> SELECT CASE item.kind
+            WHEN 'click' THEN 'c'
+            WHEN 'down' THEN 'd'
+            WHEN 'up' THEN 'u'
+            ELSE CASE WHEN item.kind = 'click' THEN 'x' ELSE 'y' END
+        END;",
+        "FROM inputs |> WHERE item.kind != 'click' |> WHERE item IS STRUCT<kind 'key_press', key STRING> |> SELECT item.kind IN ('down');",
+    ] {
+        let errs = pass::errors(&format!("{header} {bad}"));
+        assert!(
+            errs.iter().any(|(m, _)| m.contains("no overlapping values")),
+            "expected zero-overlap error for `{bad}`, got {errs:?}"
+        );
+    }
+}

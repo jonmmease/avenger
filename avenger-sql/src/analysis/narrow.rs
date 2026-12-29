@@ -62,6 +62,13 @@ impl NarrowPath {
             last.as_str(),
         ))
     }
+
+    pub(super) fn prefixed(&self, root: String) -> Self {
+        let mut fields = Vec::with_capacity(1 + self.fields.len());
+        fields.push(self.root.clone());
+        fields.extend(self.fields.iter().cloned());
+        Self { root, fields }
+    }
 }
 
 /// Narrowed union state for a single `NarrowPath`.
@@ -116,6 +123,14 @@ impl Narrowings {
         self.0.get(path)
     }
 
+    pub(super) fn insert(&mut self, path: NarrowPath, narrowing: Narrowing) {
+        self.0.insert(path, narrowing);
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = (&NarrowPath, &Narrowing)> {
+        self.0.iter()
+    }
+
     /// Find the longest prefix of `path` present in `self`.
     pub(super) fn longest_prefix(&self, path: &NarrowPath) -> Option<(&NarrowPath, &Narrowing)> {
         self.0
@@ -146,6 +161,11 @@ impl Narrowings {
         }
         let mut out = a.0.clone();
         for (path, nb) in &b.0 {
+            // If `b` narrows `path`, drop any stale strictly-longer child narrowings from `a`
+            // unless `b` also supplies an updated narrowing for that child.
+            out.retain(|existing, _| {
+                existing == path || !path.is_prefix_of(existing) || b.0.contains_key(existing)
+            });
             match out.get(path) {
                 Some(na) if same_type(&na.origin_ty, &nb.origin_ty) => {
                     let set_b: BTreeSet<usize> = nb.variants.iter().copied().collect();
@@ -198,6 +218,61 @@ impl Narrowings {
             return;
         }
         self.0.retain(|p, _| !shadowed.contains(&p.root));
+    }
+
+    /// Simultaneously migrate unqualified column narrowings from `old` to `new` (never
+    /// touching range-variable paths `var.<col>`), dropping any ambiguous or overwritten targets.
+    pub(super) fn rename_columns(
+        &mut self,
+        renames: &[(String, String)],
+        ambiguous_targets: &BTreeSet<String>,
+    ) {
+        if renames.is_empty() && ambiguous_targets.is_empty() {
+            return;
+        }
+        let rename_map: BTreeMap<String, String> = renames
+            .iter()
+            .map(|(o, n)| (o.to_ascii_lowercase(), n.to_ascii_lowercase()))
+            .collect();
+        let target_names: BTreeSet<String> = rename_map.values().cloned().collect();
+        let entries = std::mem::take(&mut self.0);
+        let mut next = BTreeMap::new();
+        for (path, narrowing) in entries {
+            if let Some(new_root) = rename_map.get(&path.root) {
+                if !ambiguous_targets.contains(new_root) {
+                    next.insert(
+                        NarrowPath {
+                            root: new_root.clone(),
+                            fields: path.fields,
+                        },
+                        narrowing,
+                    );
+                }
+            } else if target_names.contains(&path.root) || ambiguous_targets.contains(&path.root) {
+                continue;
+            } else {
+                next.insert(path, narrowing);
+            }
+        }
+        self.0 = next;
+    }
+
+    /// Mirror column-level narrowings (`root == col`) onto `var.<col>` when binding a new alias.
+    pub(super) fn mirror_into_var(&mut self, var: &str, col_names: &[String]) {
+        let var_lc = var.to_ascii_lowercase();
+        if var_lc.is_empty() {
+            return;
+        }
+        let cols_lc: BTreeSet<String> = col_names.iter().map(|c| c.to_ascii_lowercase()).collect();
+        let mirrored: Vec<(NarrowPath, Narrowing)> = self
+            .0
+            .iter()
+            .filter(|(p, _)| cols_lc.contains(&p.root))
+            .map(|(p, n)| (p.prefixed(var_lc.clone()), n.clone()))
+            .collect();
+        for (path, n) in mirrored {
+            self.0.insert(path, n);
+        }
     }
 }
 
@@ -692,52 +767,166 @@ impl Pass<'_> {
                     let Ty::Union(orig_vs) = &origin_ty else {
                         unreachable!()
                     };
-                    let mut possibly_matches = Vec::new();
-                    let mut definitely_matches = BTreeSet::new();
-                    let mut all_valid = true;
-                    for &i in &active {
-                        let Ty::Struct(fields) = &orig_vs[i] else {
-                            all_valid = false;
-                            break;
+                    fn variant_field_lits(
+                        variant: &Ty,
+                        field_name: &str,
+                    ) -> Option<Option<BTreeSet<String>>> {
+                        let Ty::Struct(fields) = variant else {
+                            return None;
                         };
-                        let Some((_, f_ty)) = fields
+                        let (_, f_ty) = fields
                             .iter()
-                            .find(|(n, _)| n.eq_ignore_ascii_case(field_name))
-                        else {
-                            all_valid = false;
-                            break;
-                        };
+                            .find(|(n, _)| n.eq_ignore_ascii_case(field_name))?;
                         match f_ty {
-                            Ty::StringLiteral(s) => {
-                                if target_strs.contains(s) {
-                                    possibly_matches.push(i);
-                                    definitely_matches.insert(i);
+                            Ty::StringLiteral(s) => Some(Some([s.clone()].into_iter().collect())),
+                            Ty::Union(f_vs) if f_ty.is_string_enum() => Some(Some(
+                                f_vs.iter()
+                                    .filter_map(|v| match v {
+                                        Ty::StringLiteral(s) => Some(s.clone()),
+                                        _ => None,
+                                    })
+                                    .collect(),
+                            )),
+                            Ty::String => Some(None),
+                            _ => None,
+                        }
+                    }
+                    let mut all_valid = true;
+                    let mut has_plain_string = false;
+                    let mut per_variant_lits: Vec<(usize, Option<BTreeSet<String>>)> =
+                        Vec::with_capacity(active.len());
+                    for &i in &active {
+                        match variant_field_lits(&orig_vs[i], field_name) {
+                            Some(lits) => {
+                                if lits.is_none() {
+                                    has_plain_string = true;
                                 }
+                                per_variant_lits.push((i, lits));
                             }
-                            Ty::Union(f_vs) if f_ty.is_string_enum() => {
-                                let any = f_vs.iter().any(|v| {
-                                    matches!(v, Ty::StringLiteral(s) if target_strs.contains(s))
-                                });
-                                let all = f_vs.iter().all(|v| {
-                                    matches!(v, Ty::StringLiteral(s) if target_strs.contains(s))
-                                });
-                                if any {
-                                    possibly_matches.push(i);
-                                }
-                                if all {
-                                    definitely_matches.insert(i);
-                                }
-                            }
-                            Ty::String => {
-                                possibly_matches.push(i);
-                            }
-                            _ => {
+                            None => {
                                 all_valid = false;
                                 break;
                             }
                         }
                     }
+                    if all_valid && !has_plain_string {
+                        // Compute the canonical full literal union for `field_name` across
+                        // `origin_ty` so OR/union across branches always compares identical origins.
+                        let mut full_lits = BTreeSet::new();
+                        let mut full_ok = true;
+                        for ov in orig_vs {
+                            match variant_field_lits(ov, field_name) {
+                                Some(Some(lits)) => full_lits.extend(lits),
+                                _ => {
+                                    full_ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if full_ok && !full_lits.is_empty() {
+                            let field_origin_ty = if full_lits.len() == 1 {
+                                Ty::StringLiteral(full_lits.iter().next().unwrap().clone())
+                            } else {
+                                Ty::union(
+                                    full_lits.iter().cloned().map(Ty::StringLiteral).collect(),
+                                )
+                                .unwrap_or(Ty::String)
+                            };
+                            let variant_lits: BTreeSet<String> = per_variant_lits
+                                .iter()
+                                .filter_map(|(_, lits)| lits.as_ref())
+                                .flatten()
+                                .cloned()
+                                .collect();
+                            let active_field_lits: BTreeSet<String> = self
+                                .effective_narrowings(scope)
+                                .and_then(|n| n.get(path).cloned())
+                                .map(|n| {
+                                    let from_field: BTreeSet<String> = match n.narrowed_ty {
+                                        Ty::Null => BTreeSet::new(),
+                                        Ty::StringLiteral(s) => [s].into_iter().collect(),
+                                        Ty::Union(vs) => vs
+                                            .into_iter()
+                                            .filter_map(|v| match v {
+                                                Ty::StringLiteral(s) => Some(s),
+                                                _ => None,
+                                            })
+                                            .collect(),
+                                        _ => variant_lits.clone(),
+                                    };
+                                    from_field.intersection(&variant_lits).cloned().collect()
+                                })
+                                .unwrap_or(variant_lits);
+                            let true_lits: BTreeSet<String> = active_field_lits
+                                .intersection(target_strs)
+                                .cloned()
+                                .collect();
+                            let false_lits: BTreeSet<String> = active_field_lits
+                                .difference(target_strs)
+                                .cloned()
+                                .collect();
+                            let variants_for = |lits: &BTreeSet<String>| -> Vec<usize> {
+                                per_variant_lits
+                                    .iter()
+                                    .filter_map(|(i, s)| {
+                                        s.as_ref().is_some_and(|s| !s.is_disjoint(lits)).then_some(*i)
+                                    })
+                                    .collect()
+                            };
+                            let build = |lits: &BTreeSet<String>| {
+                                let mut out = Narrowings::single(
+                                    parent.clone(),
+                                    Narrowing::new(origin_ty.clone(), variants_for(lits)),
+                                );
+                                if let Ty::Union(orig_f_vs) = &field_origin_ty {
+                                    if lits.len() < full_lits.len() {
+                                        let idxs = orig_f_vs
+                                            .iter()
+                                            .enumerate()
+                                            .filter_map(|(idx, v)| match v {
+                                                Ty::StringLiteral(s) if lits.contains(s) => {
+                                                    Some(idx)
+                                                }
+                                                _ => None,
+                                            })
+                                            .collect();
+                                        out.insert(
+                                            path.clone(),
+                                            Narrowing::new(field_origin_ty.clone(), idxs),
+                                        );
+                                    }
+                                }
+                                out
+                            };
+                            let positive = if all_items_literal {
+                                build(&true_lits)
+                            } else {
+                                Narrowings::default()
+                            };
+                            let negative = build(&false_lits);
+                            return if negated {
+                                (negative, positive)
+                            } else {
+                                (positive, negative)
+                            };
+                        }
+                    }
                     if all_valid {
+                        let mut possibly_matches = Vec::new();
+                        let mut definitely_matches = BTreeSet::new();
+                        for (i, lits) in per_variant_lits {
+                            match lits {
+                                Some(f_lits) => {
+                                    if !f_lits.is_disjoint(target_strs) {
+                                        possibly_matches.push(i);
+                                    }
+                                    if f_lits.is_subset(target_strs) {
+                                        definitely_matches.insert(i);
+                                    }
+                                }
+                                None => possibly_matches.push(i),
+                            }
+                        }
                         let without_definite: Vec<usize> = active
                             .iter()
                             .copied()

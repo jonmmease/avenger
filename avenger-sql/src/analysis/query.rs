@@ -31,6 +31,7 @@ use super::{
     group_rows,
     lifting::{self, Lifting},
     model::{Definition, PlaceKind},
+    narrow,
     print, recursive,
     rows::{self, plan_name, Col, Item, RangeVar, Rows},
     Pass,
@@ -116,11 +117,24 @@ fn unknown() -> Expr {
 impl Pass<'_> {
     /// The rows of `query`, before its result's sort.
     pub(super) fn query(&mut self, query: &ast::Query) -> Rows {
+        self.query_with_narrowing(query).0
+    }
+
+    /// The rows of `query` together with the active pipe narrowings at its exit.
+    pub(super) fn query_with_narrowing(&mut self, query: &ast::Query) -> (Rows, narrow::Narrowings) {
         // The names of the pipe `WITH`s of the query are in scope until its end.
         let with_names = self.with_names.len();
+        self.narrowing_stack.push(narrow::Narrowings::default());
         let rows = self.query_rows(query);
+        let narrowings = self.narrowing_stack.pop().unwrap_or_default();
         self.with_names.truncate(with_names);
-        rows
+        (rows, narrowings)
+    }
+
+    /// The rows of `query` with any surviving pipe narrowings materialized at a relation boundary.
+    pub(super) fn query_materialized(&mut self, query: &ast::Query, range: TextRange) -> Rows {
+        let (rows, narrowings) = self.query_with_narrowing(query);
+        self.materialize_narrowed_columns(rows, &narrowings, range)
     }
 
     fn query_rows(&mut self, query: &ast::Query) -> Rows {
@@ -1197,16 +1211,108 @@ impl Pass<'_> {
         alias: Option<ast::Alias>,
         ordered: bool,
     ) -> Rows {
+        let range = paren.syntax().text_range();
         let inner = match paren.query() {
-            Some(query) => self.query(&query),
+            Some(query) => self.query_materialized(&query, range),
             None => Rows::failed(Vec::new(), Vec::new()),
         };
-        self.close(
-            inner,
-            alias_name(alias),
-            ordered,
-            paren.syntax().text_range(),
-        )
+        self.close(inner, alias_name(alias), ordered, range)
+    }
+
+    /// Project any surviving output column that still carries a compile-time narrowing overlay
+    /// onto its narrowed physical type at a relation boundary (`CREATE STREAM`, CTE, or subquery).
+    pub(super) fn materialize_narrowed_columns(
+        &mut self,
+        rows: Rows,
+        narrowings: &narrow::Narrowings,
+        range: TextRange,
+    ) -> Rows {
+        if narrowings.is_empty() {
+            return rows;
+        }
+        let Some(plan) = rows.plan.clone() else {
+            return rows;
+        };
+        let schema = plan.schema().clone();
+        let mut to_narrow: std::collections::HashMap<Column, narrow::Narrowing> =
+            std::collections::HashMap::new();
+        for col in &rows.columns {
+            let mut found = None;
+            let unique_name = !col.name.is_empty()
+                && rows
+                    .columns
+                    .iter()
+                    .filter(|c| c.name.eq_ignore_ascii_case(&col.name))
+                    .count()
+                    == 1;
+            if unique_name {
+                let path = narrow::NarrowPath {
+                    root: col.name.to_ascii_lowercase(),
+                    fields: Vec::new(),
+                };
+                found = narrowings.get(&path);
+            }
+            if found.is_none() && !col.name.is_empty() {
+                for var in &rows.vars {
+                    if var.value.is_some() || var.name.is_empty() {
+                        continue;
+                    }
+                    if var.columns.iter().any(|c| c.column == col.column) {
+                        let path = narrow::NarrowPath {
+                            root: var.name.to_ascii_lowercase(),
+                            fields: vec![col.name.to_ascii_lowercase()],
+                        };
+                        if let Some(n) = narrowings.get(&path) {
+                            found = Some(n);
+                            break;
+                        }
+                    }
+                }
+            }
+            if let Some(n) = found.filter(|n| {
+                schema
+                    .field_from_column(&col.column)
+                    .ok()
+                    .and_then(|f| crate::library::Ty::of_field(f))
+                    .is_some_and(|ty| {
+                        crate::library::form::same_type(&ty, &n.origin_ty)
+                            && !crate::library::form::same_type(&ty, &n.narrowed_ty)
+                    })
+            }) {
+                to_narrow.insert(col.column.clone(), n.clone());
+            }
+        }
+        if to_narrow.is_empty() {
+            return rows;
+        }
+        // Project every schema column so hidden ORDER BY sort keys, `rows.hidden`, and
+        // `value_var` columns stay intact.
+        let exprs: Vec<Expr> = plan
+            .schema()
+            .columns()
+            .into_iter()
+            .map(|col| {
+                let base = Expr::Column(col.clone());
+                match to_narrow.get(&col) {
+                    Some(n) => narrow::apply_narrowing(base, n, false)
+                        .alias_qualified(col.relation.clone(), &col.name),
+                    None => base,
+                }
+            })
+            .collect();
+        match LogicalPlanBuilder::from(plan)
+            .project(exprs)
+            .and_then(|b| b.build())
+        {
+            Ok(plan) => Rows {
+                plan: Some(plan),
+                ..rows
+            },
+            Err(error) => {
+                self.datafusion_error(range, error);
+                rows.fail()
+            }
+        }
     }
 
     /// The rows of a query, `inner`, as a source: its visible columns under a qualifier of their
@@ -1383,6 +1489,17 @@ impl Pass<'_> {
                 Rows::failed(columns, vars)
             }
             (_, Some(ast::JoinCondition::OnCondition(on))) => {
+                let saved_narrowing = self.narrowing_stack.clone();
+                if let Some(frame) = self.narrowing_stack.last_mut() {
+                    let right_roots: Vec<&str> = right
+                        .columns
+                        .iter()
+                        .map(|c| c.name.as_str())
+                        .chain(right.vars.iter().map(|v| v.name.as_str()))
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    frame.shadow(right_roots);
+                }
                 let condition = {
                     let scope = Scope {
                         columns: &columns,
@@ -1402,6 +1519,7 @@ impl Pass<'_> {
                     on.expr()
                         .and_then(|expr| self.condition(&expr, scope, "JOIN ON clause"))
                 };
+                self.narrowing_stack = saved_narrowing;
                 let (Some(l), Some(r), Some(condition), true) =
                     (left.plan, right.plan, condition, ok)
                 else {
@@ -1612,6 +1730,67 @@ impl Pass<'_> {
         let (Some(predicate), true) = (predicate, rows.plan.is_some()) else {
             return rows.fail();
         };
+        let (when_true, _) = self.extract_narrowings(&condition, scope);
+        if !when_true.is_empty() {
+            let mut mirrored = when_true.clone();
+            fn unique_col<'a>(cols: &'a [Col], name: &str) -> Option<&'a Col> {
+                let mut m = cols.iter().filter(|c| c.name.eq_ignore_ascii_case(name));
+                match (m.next(), m.next()) {
+                    (Some(c), None) => Some(c),
+                    _ => None,
+                }
+            }
+            let var_names: std::collections::HashSet<String> = rows
+                .vars
+                .iter()
+                .filter(|v| !v.name.is_empty())
+                .map(|v| v.name.to_ascii_lowercase())
+                .collect();
+            for (path, narrowing) in when_true.iter() {
+                // Mirror unqualified column narrowings onto owning table range variables only
+                // when both sides uniquely resolve to the exact same physical `Column`.
+                for var in &rows.vars {
+                    if var.value.is_some() || var.name.is_empty() {
+                        continue;
+                    }
+                    let var_lc = var.name.to_ascii_lowercase();
+                    if !var_names.contains(&path.root) {
+                        if let (Some(rc), Some(vc)) = (
+                            unique_col(&rows.columns, &path.root),
+                            unique_col(&var.columns, &path.root),
+                        ) {
+                            if rc.column == vc.column {
+                                let target = path.prefixed(var_lc.clone());
+                                mirrored = narrow::Narrowings::intersect(
+                                    &mirrored,
+                                    &narrow::Narrowings::single(target, narrowing.clone()),
+                                );
+                            }
+                        }
+                    } else if path.root == var_lc && !path.fields.is_empty() {
+                        let col_name = &path.fields[0];
+                        if let (Some(rc), Some(vc)) = (
+                            unique_col(&rows.columns, col_name),
+                            unique_col(&var.columns, col_name),
+                        ) {
+                            if rc.column == vc.column {
+                                let target = narrow::NarrowPath {
+                                    root: col_name.clone(),
+                                    fields: path.fields[1..].to_vec(),
+                                };
+                                mirrored = narrow::Narrowings::intersect(
+                                    &mirrored,
+                                    &narrow::Narrowings::single(target, narrowing.clone()),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(frame) = self.narrowing_stack.last_mut() {
+                *frame = narrow::Narrowings::intersect(frame, &mirrored);
+            }
+        }
         let fallback = rows.clone().fail();
         self.built(rows::filter(rows, predicate), at, fallback)
     }
@@ -3766,19 +3945,61 @@ fn shadow_pipe_operator_narrowings(
         | ast::PipeOperator::PipeWith(_) => return,
         ast::PipeOperator::PipeSet(_)
         | ast::PipeOperator::PipeDrop(_)
-        | ast::PipeOperator::PipeRename(_)
         | ast::PipeOperator::PipeExtend(_)
         | ast::PipeOperator::PipeCase(_)
         | ast::PipeOperator::PipeIf(_) => {
             diff_columns(input, output, &mut roots);
         }
+        ast::PipeOperator::PipeRename(_) => {
+            let mut counts: std::collections::HashMap<String, usize> =
+                std::collections::HashMap::new();
+            for col in &output.columns {
+                if !col.name.is_empty() {
+                    *counts.entry(col.name.to_ascii_lowercase()).or_default() += 1;
+                }
+            }
+            let var_names: std::collections::BTreeSet<String> = input
+                .vars
+                .iter()
+                .chain(&output.vars)
+                .filter(|v| !v.name.is_empty())
+                .map(|v| v.name.to_ascii_lowercase())
+                .collect();
+            let ambiguous_targets: std::collections::BTreeSet<String> = counts
+                .into_iter()
+                .filter_map(|(k, n)| (n > 1).then_some(k))
+                .collect();
+            let renames: Vec<(String, String)> = input
+                .columns
+                .iter()
+                .zip(&output.columns)
+                .filter(|(in_col, out_col)| {
+                    !in_col.name.is_empty()
+                        && !out_col.name.is_empty()
+                        && !in_col.name.eq_ignore_ascii_case(&out_col.name)
+                        && !var_names.contains(&in_col.name.to_ascii_lowercase())
+                })
+                .map(|(in_col, out_col)| (in_col.name.clone(), out_col.name.clone()))
+                .collect();
+            narrow.rename_columns(&renames, &ambiguous_targets);
+            return;
+        }
         ast::PipeOperator::PipeAs(_) => {
-            for var in &input.vars {
-                roots.push(var.name.clone());
+            let old_vars: Vec<&str> = input.vars.iter().map(|v| v.name.as_str()).collect();
+            let new_vars: Vec<&str> = output.vars.iter().map(|v| v.name.as_str()).collect();
+            narrow.shadow(old_vars.into_iter().chain(new_vars));
+            if let [new_var] = output.vars.as_slice() {
+                if new_var.value.is_none() && !new_var.name.is_empty() {
+                    let col_names: Vec<String> = output
+                        .columns
+                        .iter()
+                        .filter(|c| !c.name.is_empty())
+                        .map(|c| c.name.clone())
+                        .collect();
+                    narrow.mirror_into_var(&new_var.name, &col_names);
+                }
             }
-            for var in &output.vars {
-                roots.push(var.name.clone());
-            }
+            return;
         }
         ast::PipeOperator::PipeJoin(op) => {
             let right_or_full = op
@@ -3794,14 +4015,7 @@ fn shadow_pipe_operator_narrowings(
                     roots.push(var.name.clone());
                 }
             }
-            for col in output.columns.iter().skip(input.columns.len()) {
-                if !col.name.is_empty() {
-                    roots.push(col.name.clone());
-                }
-            }
-            for var in output.vars.iter().skip(input.vars.len()) {
-                roots.push(var.name.clone());
-            }
+            diff_columns(input, output, &mut roots);
         }
         _ => {
             // Row-replacing operators (SELECT, AGGREGATE, PIVOT, UNPIVOT, CALL, SET OP, etc.):

@@ -760,7 +760,7 @@ impl Pass<'_> {
                     );
                     self.query(query).fail()
                 }
-                (false, None) => self.query(query),
+                (false, None) => self.query_materialized(query, query.syntax().text_range()),
             };
             // A query that reads its own name without `RECURSIVE` reads a table of that name.
             if !recursive {
