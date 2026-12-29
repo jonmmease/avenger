@@ -246,8 +246,11 @@ impl Dimension<'_> {
         let Some(scale) = self.scale() else {
             return Some(period);
         };
-        if !matches!(scale.scale_impl.scale_type(), "linear" | "time") {
+        if !matches!(scale.scale_impl.scale_type(), "linear" | "time" | "longitude") {
             return None;
+        }
+        if scale.scale_impl.scale_type() == "longitude" {
+            return Some(360.0);
         }
         let [low, _] = self.extent();
         let [a, b] = [low, low + period].map(|position| self.value(position).ok());
@@ -256,6 +259,16 @@ impl Dimension<'_> {
 
     /// Whether the data increase with the position.
     pub fn increasing(&self) -> bool {
+        if let Some(scale) = self.scale() {
+            if scale.scale_impl.scale_type() == "longitude" {
+                if let (Ok((d0, d1)), Ok((r0, r1))) = (
+                    scale.config.numeric_interval_domain(),
+                    scale.config.numeric_interval_range(),
+                ) {
+                    return (r1 - r0) * (d1 - d0) >= 0.0;
+                }
+            }
+        }
         let [low, high] = self.extent();
         match (self.value(low), self.value(high)) {
             (Ok(low), Ok(high)) => low <= high,

@@ -226,3 +226,139 @@ fn outlines_and_planar_maps() {
     assert!(a < b && c < d);
     assert_eq!(planar.path([0.0, 0.0], [5.0, 5.0]).concat().len(), 2);
 }
+
+#[test]
+fn geo_coords_exposes_orthogonal_scales_matching_projector_pixels() {
+    use std::sync::Arc;
+
+    use arrow::array::{Array, ArrayRef, Float64Array};
+    use avenger_coords::{geo_coords, PlotCoords};
+    use avenger_geo::projections::{CylindricalEqualArea, Mercator, Miller};
+    use avenger_geo::SphericalClip;
+
+    let lons: ArrayRef = Arc::new(Float64Array::from(vec![
+        -179.0, -122.4, -74.0, -0.1, 37.6, 139.7, 179.0,
+    ]));
+    let lats: ArrayRef = Arc::new(Float64Array::from(vec![
+        -75.0, -33.9, 0.0, 35.7, 40.7, 51.5, 72.0,
+    ]));
+
+    let projections = [
+        Projection::new(Mercator).with_view(120.0, [400.0, 300.0]),
+        Projection::new(Mercator)
+            .with_view(60.0, [400.0, 300.0])
+            .with_rotate([100.0, 0.0, 0.0]),
+        Projection::new(Mercator)
+            .with_view(200.0, [350.0, 250.0])
+            .with_center(-74.0, 40.7),
+        Projection::new(Equirectangular)
+            .with_view(90.0, [400.0, 300.0])
+            .with_rotate([180.0, 0.0, 0.0]),
+        Projection::new(Miller).with_view(80.0, [400.0, 300.0]),
+        Projection::new(CylindricalEqualArea::new(30.0)).with_view(100.0, [400.0, 300.0]),
+    ];
+
+    let size = [800.0_f32, 600.0_f32];
+    for proj in projections {
+        let mut proj = proj;
+        proj.clip_extent = Some([[0.0, 0.0], [800.0, 600.0]]);
+        let projector = proj.build().unwrap();
+        let raw = Arc::new(GeoProjection::new(projector, size));
+        let coords = geo_coords(raw.clone(), size);
+        assert!(coords.scale(0).is_some() && coords.scale(1).is_some());
+        assert_eq!(coords.scale(0).unwrap().scale_impl.scale_type(), "longitude");
+        assert_eq!(coords.dimension(0).data_period(), Some(360.0));
+        assert!(coords.dimension(0).increasing());
+
+        let [got_x, got_y] = coords.pixels([&lons, &lats]).unwrap();
+        let [exp_x, exp_y] = PlotCoords::new(raw.clone(), [None, None])
+            .pixels([&lons, &lats])
+            .unwrap();
+        let lon_vals = lons.as_any().downcast_ref::<Float64Array>().unwrap();
+        let lat_vals = lats.as_any().downcast_ref::<Float64Array>().unwrap();
+        for i in 0..lons.len() {
+            let (gx, gy) = (got_x.value(i), got_y.value(i));
+            if exp_x.is_valid(i) {
+                let (ex, ey) = (exp_x.value(i), exp_y.value(i));
+                assert!(
+                    (gx - ex).abs() < 1e-2 && (gy - ey).abs() < 1e-2,
+                    "row {i}: got ({gx}, {gy}) vs expected ({ex}, {ey})"
+                );
+            } else {
+                // Clipped rows return null in GeoProjection::pixels; orthogonal scales still
+                // match the unclipped Projector::project_point coordinates.
+                let (px, py) = raw
+                    .projector()
+                    .project_point(lon_vals.value(i), lat_vals.value(i))
+                    .unwrap();
+                assert!(
+                    (f64::from(gx) - px).abs() < 1e-2 && (f64::from(gy) - py).abs() < 1e-2,
+                    "row {i} (clipped): got ({gx}, {gy}) vs project_point ({px}, {py})"
+                );
+            }
+        }
+
+        // Datum readout agrees at the plot center.
+        let center_px = [400.0_f32, 300.0_f32];
+        if let Some(pos) = coords.projection().position(center_px) {
+            let exp_place = raw.position(center_px).unwrap();
+            let got_lon = coords.value(0, pos[0]).unwrap();
+            let got_lat = coords.value(1, pos[1]).unwrap();
+            assert!((got_lon - exp_place[0]).abs() < 1e-3);
+            assert!((got_lat - exp_place[1]).abs() < 1e-3);
+        }
+    }
+
+    // Planar identity projection exposes two linear scales.
+    for (rx, ry) in [(false, false), (true, false), (false, true), (true, true)] {
+        let planar = Projection::planar(rx, ry)
+            .with_view(2.5, [100.0, 120.0])
+            .build()
+            .unwrap();
+        let raw = Arc::new(GeoProjection::new(planar, size));
+        let coords = geo_coords(raw.clone(), size);
+        assert_eq!(coords.scale(0).unwrap().scale_impl.scale_type(), "linear");
+        assert_eq!(coords.scale(1).unwrap().scale_impl.scale_type(), "linear");
+        assert_eq!(coords.dimension(0).period(), None);
+        let [gx, gy] = coords.pixels([&lons, &lats]).unwrap();
+        let [ex, ey] = PlotCoords::new(raw, [None, None])
+            .pixels([&lons, &lats])
+            .unwrap();
+        for i in 0..lons.len() {
+            assert!((gx.value(i) - ex.value(i)).abs() < 1e-2);
+            assert!((gy.value(i) - ey.value(i)).abs() < 1e-2);
+        }
+    }
+
+    // Enclosed lasso across the antimeridian matches GeoProjection.
+    let antimeridian = Projection::new(Equirectangular)
+        .with_view(180.0 / PI, [180.0, 90.0])
+        .with_rotate([180.0, 0.0, 0.0])
+        .build()
+        .unwrap();
+    let raw = Arc::new(GeoProjection::new(antimeridian, SIZE));
+    let coords = geo_coords(raw.clone(), SIZE);
+    let path = [[170.0, 80.0], [190.0, 80.0], [190.0, 100.0], [170.0, 100.0]];
+    let polygons = coords.enclosed(&path);
+    assert_eq!(polygons.len(), 2);
+    assert!(polygons
+        .iter()
+        .any(|ring| avenger_geo::polygon_contains(std::slice::from_ref(ring), [175.0, 0.0])));
+    assert!(polygons
+        .iter()
+        .any(|ring| avenger_geo::polygon_contains(std::slice::from_ref(ring), [-175.0, 0.0])));
+
+    // Non-orthogonal projections keep [None, None] scales.
+    for proj in [
+        Projection::new(Orthographic).with_view(80.0, [180.0, 90.0]),
+        Projection::new(Mercator)
+            .with_view(80.0, [180.0, 90.0])
+            .with_rotate([0.0, 20.0, 0.0]),
+        Projection::new(Mercator)
+            .with_view(80.0, [180.0, 90.0])
+            .with_clip(Some(SphericalClip::Circle { angle: 60.0 })),
+    ] {
+        let coords = geo_coords(Arc::new(GeoProjection::new(proj.build().unwrap(), SIZE)), SIZE);
+        assert!(coords.scale(0).is_none() && coords.scale(1).is_none());
+    }
+}

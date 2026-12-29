@@ -577,10 +577,11 @@ impl GeoFit {
         self.projection.projector()
     }
 
-    /// The plot's coordinates: its projection, whose positions are longitudes and latitudes, or
-    /// the coordinates of a geo plot of the projection `identity`, without scales.
+    /// The plot's coordinates: separable pixel-output scales on [`OrthogonalGeoProjection`]
+    /// for unrotated cylindrical and planar projections, or [`GeoProjection`] without scales
+    /// otherwise.
     pub(crate) fn coords(&self) -> PlotCoords {
-        PlotCoords::new(self.projection.clone(), [None, None])
+        avenger_coords::geo_coords(self.projection.clone(), self.size)
     }
 
     /// The rows of a mark at places that the projection's clip keeps, with their projected
