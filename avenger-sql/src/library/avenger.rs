@@ -434,7 +434,7 @@ fn ty_of(accepts: &[ChartAccept]) -> Accept {
     match accepts {
         [accept] => match &accept.shape {
             Shape::Enum { values, .. } | Shape::Names(values) => {
-                Accept::OneOf(values.iter().map(|value| value.name.to_string()).collect())
+                Accept::Value(Ty::string_enum(values.iter().map(|value| value.name)))
             }
             shape => Accept::Value(shape_ty(shape)),
         },
@@ -1330,7 +1330,7 @@ fn selected() -> Function {
         "A writer id or array of ids. Skip only clauses whose partition matches the current row's grouping columns.",
     )
     .form(
-        "(selection: ANY[, empty => ONEOF('all', 'none')][, exclude => ANY][, exclude_partition => ANY]) -> BOOL",
+        "(selection: ANY[, empty => CONST 'all' | 'none'][, exclude => ANY][, exclude_partition => ANY]) -> BOOL",
         planned_by_the_pass,
     )
 }
@@ -1387,7 +1387,7 @@ fn lump() -> Function {
     )
     .form(
         "(category: ANY[, weight => MEASURE<ANY>][, n => CONST INT64][, keep => BOOL][, other => \
-         CONST STRING][, null_category => ONEOF('keep', 'other', 'drop')]) -> STRUCT<value ANY, \
+         CONST STRING][, null_category => CONST 'keep' | 'other' | 'drop']) -> STRUCT<value ANY, \
          other STRING, weight FLOAT64, category_count INT64>",
         planned_by_the_pass,
     )
@@ -1408,7 +1408,7 @@ fn lump() -> Function {
 
 /// The arguments of `impute` after its input, which a pipe `CALL` passes.
 const IMPUTE_ARGS: &str = "key: ANY, group_columns: ARRAY<ANY>, column: ANY[, value => ANY][, \
-     method => ONEOF('avg', 'median', 'min', 'max')][, frame => ARRAY<INT64>][, keys => \
+     method => CONST 'avg' | 'median' | 'min' | 'max'][, frame => ARRAY<INT64>][, keys => \
      ARRAY<ANY>][, extra_keys => ARRAY<ANY>][, fill_gaps => ANY][, flag => CONST STRING][, \
      partition_by => ARRAY<ANY>]";
 
@@ -1585,16 +1585,16 @@ fn rasterize() -> Function {
     )
     .form(
         "(aggregate: MEASURE<ANY>, x => ANY, width => INT64[, x_domain => ARRAY<ANY>][, x_scale => \
-         ONEOF('linear', 'log', 'sqrt', 'pow', 'symlog', 'time')]) -> STRUCT<width INT64, \
+         'linear' | 'log' | 'sqrt' | 'pow' | 'symlog' | 'time']) -> STRUCT<width INT64, \
          x_domain ARRAY<ANY>, x_scale STRUCT<type STRING, base FLOAT64, exponent FLOAT64, \
          constant FLOAT64>, values ARRAY<ANY>>",
         planned_by_the_pass,
     )
     .form(
         "(aggregate: MEASURE<ANY>, x => ANY, width => INT64, y => ANY, height => INT64[, x_domain => \
-         ARRAY<ANY>][, x_scale => ONEOF('linear', 'log', 'sqrt', 'pow', 'symlog', 'time')][, \
-         y_domain => ARRAY<ANY>][, y_scale => ONEOF('linear', 'log', 'sqrt', 'pow', 'symlog', \
-         'time')]) -> STRUCT<width INT64, height INT64, x_domain ARRAY<ANY>, x_scale STRUCT<type \
+         ARRAY<ANY>][, x_scale => 'linear' | 'log' | 'sqrt' | 'pow' | 'symlog' | 'time'][, \
+         y_domain => ARRAY<ANY>][, y_scale => 'linear' | 'log' | 'sqrt' | 'pow' | 'symlog' | \
+         'time']) -> STRUCT<width INT64, height INT64, x_domain ARRAY<ANY>, x_scale STRUCT<type \
          STRING, base FLOAT64, exponent FLOAT64, constant FLOAT64>, y_domain ARRAY<ANY>, y_scale \
          STRUCT<type STRING, base FLOAT64, exponent FLOAT64, constant FLOAT64>, values \
          ARRAY<ANY>>",

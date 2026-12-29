@@ -513,7 +513,7 @@ async fn errors_of_a_constant_call_fail_at_planning() {
         (
             "axis",
             "axis(orient => 'up')",
-            "`orient` takes one of 'bottom', 'top', 'left', 'right'",
+            "`orient` takes one of 'bottom', 'left', 'right', 'top'",
         ),
         (
             "scale",
@@ -538,7 +538,7 @@ async fn errors_of_a_constant_call_fail_at_planning() {
         (
             "scale",
             "scale(pin => 1000)",
-            "`pin` takes `pin => pin(value: ANY, position => 'low' | 'mid' | 'high')`, not a \
+            "`pin` takes `pin => pin(value: ANY, position => 'high' | 'low' | 'mid')`, not a \
              number",
         ),
         ("axis", "axis(grid => 'yes')", "no form of axis takes"),

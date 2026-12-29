@@ -806,7 +806,6 @@ impl Function {
             }
             let target = match &arg.accept {
                 Accept::Value(ty) | Accept::Const(ty) => ty,
-                Accept::OneOf(_) => &Ty::String,
                 _ => return false,
             };
             let Some(input) = &input else {
@@ -1123,11 +1122,12 @@ impl Function {
             .map(String::as_str)
             .collect();
         for arg in (self.forms.iter()).flat_map(|form| &form.signature.args) {
-            if let (true, Accept::OneOf(set)) = (arg.param.eq_ignore_ascii_case(name), &arg.accept)
-            {
-                for value in set {
-                    if !values.contains(&value.as_str()) {
-                        values.push(value);
+            if arg.param.eq_ignore_ascii_case(name) {
+                if let Some(set) = arg.accept.string_enum_values() {
+                    for value in set {
+                        if !values.contains(&value) {
+                            values.push(value);
+                        }
                     }
                 }
             }
@@ -1295,7 +1295,9 @@ impl Function {
             enums: (binding.iter().enumerate())
                 .filter_map(|(at, &slot)| {
                     let arg = &form.signature.args[slot];
-                    matches!(arg.accept, Accept::OneOf(_)).then(|| (at, arg.param.clone()))
+                    arg.accept
+                        .is_string_enum()
+                        .then(|| (at, arg.param.clone()))
                 })
                 .collect(),
         };
@@ -1433,37 +1435,47 @@ impl Function {
                     Arg::DatePart(part)
                 }
                 Arg::Value(expr) => {
+                    let enum_mismatch = |values: &[&str]| {
+                        let list: Vec<String> = values.iter().map(|v| format!("'{v}'")).collect();
+                        CallError::arg(
+                            at,
+                            format!("`{}` takes one of {}", form_arg.param, list.join(", ")),
+                        )
+                    };
                     match &form_arg.accept {
+                        // An explicit NULL must reach ARRAY_FIND / ARRAY_OFFSET.
+                        Accept::Value(ty) | Accept::Const(ty)
+                            if ty.is_narrow_string()
+                                && matches!(self.name.as_str(), "ARRAY_FIND" | "ARRAY_OFFSET")
+                                && index == 2
+                                && matches!(expr, Expr::Literal(ScalarValue::Null, _)) => {}
+                        Accept::Const(ty) if ty.is_narrow_string() => {
+                            if !is_parameter(&expr) {
+                                let values = ty.string_enum_values().unwrap_or_default();
+                                let value = match &expr {
+                                    Expr::Literal(value, _) => value.try_as_str().flatten(),
+                                    _ => None,
+                                };
+                                if !value.is_some_and(|value| values.contains(&value)) {
+                                    return Err(enum_mismatch(&values));
+                                }
+                            }
+                        }
                         Accept::Const(_) if !matches!(expr, Expr::Literal(..)) => {
                             return Err(CallError::arg(
                                 at,
                                 format!("`{}` takes a literal", form_arg.param),
                             ))
                         }
-                        // An explicit NULL must reach the array function.
-                        Accept::OneOf(_)
-                            if matches!(self.name.as_str(), "ARRAY_FIND" | "ARRAY_OFFSET")
-                                && index == 2
-                                && matches!(expr, Expr::Literal(ScalarValue::Null, _)) => {}
-                        // A parameter's value is checked by the function that reads it, when
-                        // the query runs.
-                        Accept::OneOf(_) if is_parameter(&expr) => {}
-                        Accept::OneOf(values) => {
-                            let value = match &expr {
-                                Expr::Literal(value, _) => value.try_as_str().flatten(),
-                                _ => None,
-                            };
-                            if !value.is_some_and(|value| values.iter().any(|v| v == value)) {
-                                let values: Vec<String> =
-                                    values.iter().map(|v| format!("'{v}'")).collect();
-                                return Err(CallError::arg(
-                                    at,
-                                    format!(
-                                        "`{}` takes one of {}",
-                                        form_arg.param,
-                                        values.join(", ")
-                                    ),
-                                ));
+                        Accept::Value(ty) if ty.is_narrow_string() => {
+                            if let Expr::Literal(value, _) = &expr {
+                                if !value.is_null() {
+                                    let values = ty.string_enum_values().unwrap_or_default();
+                                    let found = value.try_as_str().flatten();
+                                    if !found.is_some_and(|v| values.contains(&v)) {
+                                        return Err(enum_mismatch(&values));
+                                    }
+                                }
                             }
                         }
                         _ => {}
