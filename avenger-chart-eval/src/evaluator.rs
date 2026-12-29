@@ -1202,7 +1202,22 @@ impl ChartEvaluator {
                     (false, LayerRef::Geo(layer), _) => {
                         let mark = layer.mark.as_ref().expect("a valid layer has a mark");
                         let fit = geo_fit.expect("a geo plot fits its projection");
-                        if ortho_geo_symbol {
+                        if let avenger_chart::proto::geo_layer::Mark::Raster(raster) = mark {
+                            geo::rasters_cached(
+                                &rows,
+                                raster,
+                                fit,
+                                &mut self.raster_cache[index],
+                                &mut self.carry_raster_cache,
+                                crate::raster::RasterSelections {
+                                    states: &self.state.selections,
+                                    owners: &owners(plot_ref, &resolved.tree.layers[index]),
+                                    sources: &sources,
+                                    path: &resolved.tree.layers[index].path,
+                                    warnings: &mut warnings,
+                                },
+                            )?
+                        } else if ortho_geo_symbol {
                             geo::symbols_cached(
                                 &rows,
                                 fit,
@@ -2645,12 +2660,38 @@ fn member_values(
     let Some(encoding) = mark.encoding(channel) else {
         return Ok(None);
     };
-    if let avenger_chart::layer::LayerRef::Cartesian(cartesian) = layer {
-        if let Some(avenger_chart::proto::cartesian_layer::Mark::Raster(raster_spec)) =
-            cartesian.mark.as_ref()
-        {
-            return raster_member_values(chart, raster_spec, mark, channel, encoding, table, kind);
+    match layer {
+        avenger_chart::layer::LayerRef::Cartesian(cartesian) => {
+            if let Some(avenger_chart::proto::cartesian_layer::Mark::Raster(raster_spec)) =
+                cartesian.mark.as_ref()
+            {
+                return raster_member_values(
+                    chart,
+                    crate::raster::RasterSpec::from_cartesian(raster_spec),
+                    mark,
+                    channel,
+                    encoding,
+                    table,
+                    kind,
+                );
+            }
         }
+        avenger_chart::layer::LayerRef::Geo(geo) => {
+            if let Some(avenger_chart::proto::geo_layer::Mark::Raster(raster_spec)) =
+                geo.mark.as_ref()
+            {
+                return raster_member_values(
+                    chart,
+                    crate::raster::RasterSpec::from_geo(raster_spec),
+                    mark,
+                    channel,
+                    encoding,
+                    table,
+                    kind,
+                );
+            }
+        }
+        _ => {}
     }
     let base = match encoding.kind.as_ref() {
         Some(encoding::Kind::ScaledField(name)) => (table.column_by_name(name))
@@ -2757,7 +2798,7 @@ fn park_raster_cache(
 
 fn raster_member_values(
     chart: &Chart,
-    spec: &avenger_chart::proto::RasterMark,
+    spec: crate::raster::RasterSpec,
     mark: &dyn MarkMessage,
     channel: Channel,
     encoding: &avenger_chart::proto::Encoding,
@@ -2766,7 +2807,7 @@ fn raster_member_values(
 ) -> Result<Option<ArrayRef>> {
     use arrow::array::Float64Array;
     use avenger_chart::raster;
-    let transpose = raster::is_transposed(spec);
+    let transpose = spec.transpose;
     match channel {
         Channel::X | Channel::X2 | Channel::Y | Channel::Y2 => {
             if let Some(name) = raster::field_name(encoding) {
@@ -2786,7 +2827,7 @@ fn raster_member_values(
                             encoding.scale.as_ref().and_then(|s| s.r#type.as_ref()),
                             Some(avenger_chart::proto::scale::Type::Log(_))
                         );
-                        let zero_transparent = spec.zero_transparent == Some(true);
+                        let zero_transparent = spec.zero_transparent;
                         if !zero_transparent && !is_log && kind != FitKind::Interval {
                             return Ok(raster::flatten_list(&list_col));
                         }
@@ -2834,24 +2875,34 @@ fn raster_member_values(
 /// returns all strictly positive summed pixel weights across rows in each grid.
 fn raster_categorical_totals(
     chart: &Chart,
-    spec: &avenger_chart::proto::RasterMark,
+    spec: crate::raster::RasterSpec,
     mark: &dyn MarkMessage,
     table: &RecordBatch,
     list_col: &ArrayRef,
     interval_only: bool,
 ) -> Result<Vec<f64>> {
     use avenger_chart::raster;
-    let transpose = raster::is_transposed(spec);
+    let transpose = spec.transpose;
     let num_rows = table.num_rows();
 
     let Some((widths, heights)) = crate::raster::raster_dimensions(chart, mark, table)? else {
         return Ok(Vec::new());
     };
+    let [cx, cx2, cy, cy2] = if spec.geo {
+        [
+            Channel::Longitude,
+            Channel::Longitude2,
+            Channel::Latitude,
+            Channel::Latitude2,
+        ]
+    } else {
+        [Channel::X, Channel::X2, Channel::Y, Channel::Y2]
+    };
     let (Some(x0_bits), Some(x1_bits), Some(y0_bits), Some(y1_bits)) = (
-        crate::raster::raster_bound_bits(chart, mark, table, transpose, Channel::X)?,
-        crate::raster::raster_bound_bits(chart, mark, table, transpose, Channel::X2)?,
-        crate::raster::raster_bound_bits(chart, mark, table, transpose, Channel::Y)?,
-        crate::raster::raster_bound_bits(chart, mark, table, transpose, Channel::Y2)?,
+        crate::raster::raster_bound_bits(chart, mark, table, transpose, cx)?,
+        crate::raster::raster_bound_bits(chart, mark, table, transpose, cx2)?,
+        crate::raster::raster_bound_bits(chart, mark, table, transpose, cy)?,
+        crate::raster::raster_bound_bits(chart, mark, table, transpose, cy2)?,
     ) else {
         return Ok(Vec::new());
     };

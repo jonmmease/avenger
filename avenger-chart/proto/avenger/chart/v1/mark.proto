@@ -726,6 +726,36 @@ message GeoShapeMark {
   Encoding pattern = 128;
 }
 
+// A 2D geographic pixel raster placed by longitude/latitude bounds (either from a `GeoRaster`
+// struct column or explicit `longitude`, `longitude2`, `latitude`, `latitude2`, `width`, and
+// `height` encodings). Reuses the shading, weight, opacity, and caching semantics of `RasterMark`.
+message GeoRasterMark {
+  // How the raster image is filtered when scaled: `pixelated` keeps cells sharp and `smooth`
+  // filters them. Defaults to `pixelated` for raster marks.
+  ImageRendering image_rendering = 1;
+  // Swaps row and column indexing when true.
+  optional bool transpose = 2;
+  // When true, numeric `0` cells in continuous `fill`/`color` mode are excluded from domain
+  // fitting and rendered transparent. Defaults to false.
+  optional bool zero_transparent = 3;
+
+  // Optional `GeoRaster` struct column supplying default `longitude`, `longitude2`, `latitude`,
+  // `latitude2`, `width`, `height`, `coord`, and cell `values`.
+  Encoding raster = 135;
+  Encoding longitude = 109;
+  Encoding latitude = 110;
+  Encoding longitude2 = 111;
+  Encoding latitude2 = 112;
+  Encoding color = 117;
+  Encoding fill = 118;
+  Encoding opacity = 120;
+  Encoding weight = 136;
+  // The width of each raster in pixels, when not read from a `GeoRaster` column.
+  Encoding width = 131;
+  // The height of each raster in pixels, when not read from a `GeoRaster` column.
+  Encoding height = 132;
+}
+
 enum Orient {
   // Unset, so the comment of the mark gives its orient.
   ORIENT_UNSPECIFIED = 0;

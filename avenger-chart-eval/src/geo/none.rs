@@ -142,6 +142,17 @@ pub(crate) fn symbols_cached(
     match *fit {}
 }
 
+pub(crate) fn rasters_cached(
+    _rows: &LayerRows,
+    _spec: &avenger_chart::proto::GeoRasterMark,
+    fit: &GeoFit,
+    _cache: &mut Option<crate::raster::CachedRasterLayer>,
+    _carry: &mut std::collections::HashMap<u64, Vec<crate::raster::CachedRaster>>,
+    _selections: crate::raster::RasterSelections<'_>,
+) -> Result<Vec<Drawn>> {
+    match *fit {}
+}
+
 pub(crate) fn marks(
     _rows: &LayerRows,
     _mark: &geo_layer::Mark,

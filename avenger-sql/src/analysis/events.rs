@@ -474,7 +474,9 @@ impl Pass<'_> {
             keys
         };
         // A layout exposes its keys without offering plot coordinates.
-        let is_raster = function.eq_ignore_ascii_case("mark_raster");
+        let is_raster = function.eq_ignore_ascii_case("mark_raster")
+            || function.eq_ignore_ascii_case("mark_geo_raster");
+        let is_geo_raster = function.eq_ignore_ascii_case("mark_geo_raster");
         let raster_transpose = is_raster
             && matches!(
                 named(list, "transpose"),
@@ -502,7 +504,13 @@ impl Pass<'_> {
                         if !is_raster {
                             return None;
                         }
-                        let field_name = if (channel == "x") != raster_transpose {
+                        let field_name = if is_geo_raster {
+                            if (channel == "longitude") != raster_transpose {
+                                "longitude_domain"
+                            } else {
+                                "latitude_domain"
+                            }
+                        } else if (channel == "x") != raster_transpose {
                             "x_domain"
                         } else {
                             "y_domain"
@@ -512,7 +520,12 @@ impl Pass<'_> {
                             .find_map(|src| {
                                 let v = written.iter().find(|v| v.channel == src)?;
                                 let ty = self.type_of(&v.value, scope)?;
-                                if !avenger_chart::raster::is_raster_2d(&ty) {
+                                let matched = if is_geo_raster {
+                                    avenger_chart::raster::is_geo_raster(&ty)
+                                } else {
+                                    avenger_chart::raster::is_raster_2d(&ty)
+                                };
+                                if !matched {
                                     return None;
                                 }
                                 let DataType::Struct(fields) = ty else {

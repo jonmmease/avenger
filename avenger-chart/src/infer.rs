@@ -73,6 +73,81 @@ fn mark(mark: &mut dyn MarkMessage, table: Option<&RecordBatch>, values: &[Array
     infer_channel_scales(mark, table, values, mark_type, kind, false);
 }
 
+fn infer_geo_raster_mark(
+    mark: &mut dyn MarkMessage,
+    transpose: bool,
+    table: Option<&RecordBatch>,
+    values: &[ArrayRef],
+) {
+    if let Some(table) = table {
+        if let Some(source_name) = raster::grid_source_field(mark, table) {
+            for (first, partner) in [
+                (Channel::Longitude, Channel::Longitude2),
+                (Channel::Latitude, Channel::Latitude2),
+            ] {
+                if mark.encoding(first).is_none() {
+                    if let Some(slot @ None) = mark.encoding_slot(first) {
+                        *slot = Some(proto::Encoding {
+                            kind: Some(encoding::Kind::DirectField(source_name.clone())),
+                            ..Default::default()
+                        });
+                    }
+                    if let Some(slot @ None) = mark.encoding_slot(partner) {
+                        *slot = Some(proto::Encoding {
+                            kind: Some(encoding::Kind::DirectField(source_name.clone())),
+                            ..Default::default()
+                        });
+                    }
+                }
+            }
+            if mark.encoding(Channel::Fill).is_none() && mark.encoding(Channel::Color).is_none() {
+                if let Some(slot @ None) = mark.encoding_slot(Channel::Fill) {
+                    *slot = Some(proto::Encoding {
+                        kind: Some(encoding::Kind::ScaledField(source_name.clone())),
+                        ..Default::default()
+                    });
+                }
+            } else if mark.encoding(Channel::Weight).is_none() {
+                let color_is_grid = raster::color_channel(mark)
+                    .and_then(|ch| mark.encoding(ch))
+                    .is_some_and(|enc| raster::encoding_is_grid(enc, table));
+                if !color_is_grid {
+                    if let Some(slot @ None) = mark.encoding_slot(Channel::Weight) {
+                        *slot = Some(proto::Encoding {
+                            kind: Some(encoding::Kind::ScaledField(source_name.clone())),
+                            ..Default::default()
+                        });
+                    }
+                }
+            }
+        }
+        for (first, partner) in [
+            (Channel::Longitude, Channel::Longitude2),
+            (Channel::Latitude, Channel::Latitude2),
+        ] {
+            if mark.encoding(partner).is_some() {
+                continue;
+            }
+            let kind = mark.encoding(first).and_then(|enc| {
+                let name = raster::field_name(enc)?;
+                let col = table.column_by_name(name)?;
+                (raster::is_geo_raster(col.data_type()) || raster::is_domain_pair(col.data_type()))
+                    .then(|| enc.kind.clone())
+            });
+            if let Some(kind) = kind {
+                if let Some(slot @ None) = mark.encoding_slot(partner) {
+                    *slot = Some(proto::Encoding {
+                        kind,
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+    }
+    let kind = mark.kind();
+    infer_channel_scales(mark, table, values, MarkType::Raster, kind, transpose);
+}
+
 fn infer_raster_mark(
     mark: &mut dyn MarkMessage,
     transpose: bool,
@@ -374,7 +449,12 @@ fn infer_plot(plot: &mut proto::Plot, tables: &[RecordBatch], values: &[ArrayRef
                     .table
                     .and_then(|table| tables.get(table.index as usize));
                 if let Some(mark) = layer.mark.as_mut() {
-                    self::mark(mark, table, values);
+                    if let proto::geo_layer::Mark::Raster(spec) = mark {
+                        let transpose = raster::is_geo_transposed(spec);
+                        infer_geo_raster_mark(mark, transpose, table, values);
+                    } else {
+                        self::mark(mark, table, values);
+                    }
                 }
             }
         }
