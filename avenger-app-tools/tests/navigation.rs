@@ -762,3 +762,70 @@ async fn a_navigation_moves_the_views_of_a_view_model() {
     send(&mut app, double_click()).await;
     assert_eq!(app.state().rotation, 0.0);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn wheel_settle_defers_while_dragging_and_fires_on_release() {
+    let tool = pan_zoom().on_settle(|state: &mut Views| {
+        state.settled.push(1);
+        Rebuild::none()
+    });
+    let mut app = app(|builder| builder.tool(tool)).await;
+    app.state_mut().builds.clear();
+
+    // Wheel zoom, then immediately press and drag before the 100 ms wheel settle fires.
+    let start = [100.0, 90.0];
+    send(
+        &mut app,
+        [
+            moved(start),
+            wheel(1.0),
+            mouse(ElementState::Pressed),
+            moved([120.0, 90.0]),
+        ],
+    )
+    .await;
+    // Keep dragging past the 100 ms wheel settle delay (moving every 20 ms so drag Pause does not
+    // fire) — WheelStop must be deferred while the drag is active.
+    for step in 1..=8 {
+        std::thread::sleep(Duration::from_millis(20));
+        app.update(&moved([120.0 + step as f32 * 2.0, 90.0]), Instant::now())
+            .await;
+    }
+    assert!(
+        !app.state().builds.iter().any(|&tree| tree),
+        "unexpected mid-drag tree rebuild: {:?}",
+        app.state().builds
+    );
+    assert!(app.state().settled.is_empty());
+
+    // Releasing the drag settles once with a tree rebuild.
+    send(&mut app, [mouse(ElementState::Released)]).await;
+    assert_eq!(app.state().settled, [1]);
+    assert_eq!(app.state().builds.last().copied(), Some(true));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn wheel_settle_defers_during_press_without_drag_and_fires_on_release() {
+    let tool = pan_zoom().on_settle(|state: &mut Views| {
+        state.settled.push(1);
+        Rebuild::none()
+    });
+    let mut app = app(|builder| builder.tool(tool)).await;
+    app.state_mut().builds.clear();
+
+    // Wheel zoom, press without moving (no drag far enough to pan), hold past settle delay.
+    let start = [100.0, 90.0];
+    send(&mut app, [moved(start), wheel(1.0), mouse(ElementState::Pressed)]).await;
+    settle(&mut app).await;
+    assert!(
+        !app.state().builds.iter().any(|&tree| tree),
+        "unexpected tree rebuild during press: {:?}",
+        app.state().builds
+    );
+    assert!(app.state().settled.is_empty());
+
+    // Releasing the press must still flush the deferred wheel settle.
+    send(&mut app, [mouse(ElementState::Released)]).await;
+    assert_eq!(app.state().settled, [1]);
+    assert_eq!(app.state().builds.last().copied(), Some(true));
+}

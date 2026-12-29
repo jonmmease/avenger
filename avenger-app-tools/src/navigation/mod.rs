@@ -54,6 +54,8 @@ pub struct NavigationState<K, V> {
     dragged: Option<K>,
     /// The areas whose views the wheel has zoomed since they last settled.
     zoomed: Vec<K>,
+    /// Whether wheel scrolling stopped during an active drag and its settle waits for drag end.
+    wheel_settled: bool,
     first: Vec<(K, V)>,
     /// Whether the pointer is over an area.
     over: bool,
@@ -65,6 +67,7 @@ impl<K, V> Default for NavigationState<K, V> {
             drag: None,
             dragged: None,
             zoomed: Vec::new(),
+            wheel_settled: false,
             first: Vec::new(),
             over: false,
         }
@@ -72,6 +75,25 @@ impl<K, V> Default for NavigationState<K, V> {
 }
 
 impl<K: PartialEq, V> NavigationState<K, V> {
+    /// Drain pending settle keys when a drag pauses, releases, or cancels, merging any wheel
+    /// settle that was deferred while the drag was active.
+    fn take_drag_settle(&mut self) -> Vec<K> {
+        let dragged = self.dragged.take();
+        if let Some(ref key) = dragged {
+            self.zoomed.retain(|zoomed| zoomed != key);
+        }
+        let mut keys: Vec<K> = dragged.into_iter().collect();
+        if self.wheel_settled {
+            self.wheel_settled = false;
+            for key in std::mem::take(&mut self.zoomed) {
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+        }
+        keys
+    }
+
     /// Return a closed-hand cursor during a drag, an open hand over an area, or `None`.
     fn cursor(&self) -> Option<CursorIcon> {
         if self.drag.is_some() {
@@ -424,8 +446,8 @@ where
             }
             (Gesture::Pause, SceneGraphEvent::CursorMoved(moved)) => {
                 self.pan(app, own, moved.position);
-                let dragged = own.dragged.take().into_iter().collect();
-                self.rest(app, dragged)
+                let keys = own.take_drag_settle();
+                self.rest(app, keys)
             }
             (Gesture::Release, SceneGraphEvent::MouseUp(release)) => {
                 if release.button != MouseButton::Left || own.drag.is_none() {
@@ -433,15 +455,15 @@ where
                 }
                 self.pan(app, own, release.position);
                 own.drag = None;
-                let dragged = own.dragged.take().into_iter().collect();
-                self.rest(app, dragged)
+                let keys = own.take_drag_settle();
+                self.rest(app, keys)
             }
             (Gesture::Cancel, _) => {
                 if own.drag.take().is_none() {
                     return Rebuild::none();
                 }
-                let dragged = own.dragged.take().into_iter().collect();
-                self.rest(app, dragged)
+                let keys = own.take_drag_settle();
+                self.rest(app, keys)
             }
             (Gesture::Wheel, SceneGraphEvent::MouseWheel(wheel)) => {
                 let notches = notches(wheel.delta);
@@ -474,9 +496,17 @@ where
                 if !own.zoomed.contains(&key) {
                     own.zoomed.push(key);
                 }
+                own.wheel_settled = false;
                 Rebuild::scene(&self.scene)
             }
             (Gesture::WheelStop, _) => {
+                if own.drag.is_some() {
+                    if !own.zoomed.is_empty() {
+                        own.wheel_settled = true;
+                    }
+                    return Rebuild::none();
+                }
+                own.wheel_settled = false;
                 let zoomed = std::mem::take(&mut own.zoomed);
                 self.rest(app, zoomed)
             }
@@ -491,6 +521,9 @@ where
                     own.dragged = None;
                 }
                 own.zoomed.retain(|zoomed| zoomed != &key);
+                if own.zoomed.is_empty() {
+                    own.wheel_settled = false;
+                }
                 self.rest(app, vec![key])
             }
             _ => Rebuild::none(),
