@@ -1041,6 +1041,152 @@ pub fn supertype(observed: &[(Ty, bool)]) -> Option<Ty> {
         .map(|(_, ty)| ty)
 }
 
+/// Flatten `Ty::Union` variants across `candidates`, deduplicating with [`same_type`], and
+/// construct a canonical closed union.
+fn flatten_variants<'a>(ty: &'a Ty, out: &mut Vec<&'a Ty>) {
+    match ty {
+        Ty::Union(variants) => {
+            for v in variants {
+                flatten_variants(v, out);
+            }
+        }
+        other => out.push(other),
+    }
+}
+
+fn literal_set<'a>(ty: &'a Ty) -> Option<Vec<&'a str>> {
+    match ty {
+        Ty::StringLiteral(s) => Some(vec![s.as_str()]),
+        Ty::Union(vs) if ty.is_string_enum() => Some(
+            vs.iter()
+                .filter_map(|v| match v {
+                    Ty::StringLiteral(s) => Some(s.as_str()),
+                    _ => None,
+                })
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+/// Whether every pair of distinct struct variants across `candidates` (from different candidates)
+/// is separated by a named literal/string-enum discriminant field whose value sets are disjoint.
+pub(crate) fn has_disjoint_literal_discriminant(candidates: &[&Ty]) -> bool {
+    let mut structs: Vec<(usize, &[(String, Ty)])> = Vec::new();
+    for (origin, candidate) in candidates.iter().enumerate() {
+        let mut flat = Vec::new();
+        flatten_variants(candidate, &mut flat);
+        for v in flat {
+            match v {
+                Ty::Struct(fs) => structs.push((origin, fs.as_slice())),
+                _ => return false,
+            }
+        }
+    }
+    if structs.len() < 2 {
+        return false;
+    }
+    for i in 0..structs.len() {
+        for j in (i + 1)..structs.len() {
+            if structs[i].0 == structs[j].0 {
+                continue;
+            }
+            let same = structs[i].1.len() == structs[j].1.len()
+                && structs[i]
+                    .1
+                    .iter()
+                    .zip(structs[j].1)
+                    .all(|((na, ta), (nb, tb))| na.eq_ignore_ascii_case(nb) && same_type(ta, tb));
+            if same {
+                continue;
+            }
+            let disjoint = structs[i].1.iter().any(|(name_a, ty_a)| {
+                let Some(set_a) = literal_set(ty_a) else {
+                    return false;
+                };
+                let Some((_, ty_b)) = structs[j]
+                    .1
+                    .iter()
+                    .find(|(name_b, _)| name_b.eq_ignore_ascii_case(name_a))
+                else {
+                    return false;
+                };
+                let Some(set_b) = literal_set(ty_b) else {
+                    return false;
+                };
+                set_a.iter().all(|a| !set_b.contains(a))
+            });
+            if !disjoint {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Widen compatible string literals/enums, disjointly-tagged structs/sub-unions, or values
+/// already contained in a superset union. Rejects unrelated mixed types such as `'a' | 'b'` +
+/// `INT64`, tagged struct union + `INT64`, or untagged incompatible structs.
+pub(crate) fn union_widen(candidates: &[&Ty]) -> Option<Ty> {
+    if candidates.len() < 2
+        || candidates
+            .iter()
+            .any(|t| matches!(t, Ty::Any | Ty::Table | Ty::OpenStruct(_) | Ty::Null))
+    {
+        return None;
+    }
+    let contains_ty = |sup_vs: &[Ty], target: &Ty| {
+        sup_vs.iter().any(|sv| {
+            same_type(sv, target) || (*sv == Ty::String && matches!(target, Ty::StringLiteral(_)))
+        })
+    };
+    let has_superset_union = candidates.iter().any(|cand| {
+        let Ty::Union(sup_vs) = cand else {
+            return false;
+        };
+        candidates.iter().all(|other| {
+            let mut flat = Vec::new();
+            flatten_variants(other, &mut flat);
+            flat.into_iter().all(|v| contains_ty(sup_vs, v))
+        })
+    });
+    if candidates.iter().all(|t| t.is_narrow_string())
+        || (candidates
+            .iter()
+            .all(|t| matches!(t, Ty::Struct(_)) || t.is_tagged_union())
+            && has_disjoint_literal_discriminant(candidates))
+        || has_superset_union
+    {
+        return Ty::union(candidates.iter().copied().cloned().collect()).ok();
+    }
+    None
+}
+
+/// Common column supertype for `STREAM_MERGE` and set operations (`UNION`, `INTERSECT`, `EXCEPT`).
+/// Pure string-literal/enum inputs widen to a string-enum union, mixed `STRING` widens to `STRING`,
+/// standard numeric coercions stay intact, and compatible tagged structs or sub-unions widen to a
+/// canonical closed union.
+pub fn column_supertype(observed: &[(Ty, bool)]) -> Option<Ty> {
+    let mut candidates: Vec<&Ty> = Vec::new();
+    for (ty, _) in observed {
+        if *ty != Ty::Null && !candidates.contains(&ty) {
+            candidates.push(ty);
+        }
+    }
+    if candidates.is_empty() {
+        return Some(Ty::Int64);
+    }
+    if candidates.len() == 1 {
+        return Some(candidates[0].clone());
+    }
+    if candidates.iter().all(|t| t.is_narrow_string())
+        || has_disjoint_literal_discriminant(&candidates)
+    {
+        return union_widen(&candidates);
+    }
+    supertype(observed).or_else(|| union_widen(&candidates))
+}
+
 /// The resolution of a call to a form: its cost, the type of each variable, and the type to
 /// which each value argument coerces.
 #[derive(Clone, Debug, PartialEq)]

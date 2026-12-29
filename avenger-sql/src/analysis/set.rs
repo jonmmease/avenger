@@ -22,7 +22,7 @@ use super::{
     rows::{Col, Item, Rows},
     Pass,
 };
-use crate::library::{form::supertype, Ty};
+use crate::library::{form::column_supertype, Ty};
 
 /// How the set operation chooses the names of its result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,7 +114,7 @@ impl Pass<'_> {
                     }
                 }
             }
-            match supertype(&observed) {
+            match column_supertype(&observed) {
                 Some(ty) => {
                     if !(kind == Kind::Union && all)
                         && self.interval_key(&ty, range, text).is_none()

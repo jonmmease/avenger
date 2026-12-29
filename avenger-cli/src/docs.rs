@@ -258,6 +258,22 @@ fn module_page(library: &Library, module: &ModuleReference) -> Page {
         };
         markdown.push_str(&line);
     }
+    if !module.types.is_empty() {
+        markdown.push_str("\nIts public types:\n\n");
+        for ty in &module.types {
+            if ty.description.is_empty() {
+                markdown.push_str(&format!(
+                    "- `{}{}` = `{}`\n",
+                    ty.short_name, ty.parameters, ty.expansion
+                ));
+            } else {
+                markdown.push_str(&format!(
+                    "- `{}{}` = `{}`: {}\n",
+                    ty.short_name, ty.parameters, ty.expansion, ty.description
+                ));
+            }
+        }
+    }
     Page {
         kind: "module",
         name: module.path.clone(),

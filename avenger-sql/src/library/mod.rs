@@ -1848,6 +1848,8 @@ pub struct Library {
     /// The references of the standard modules other than the prelude, whose functions a call
     /// reaches only through an import, so [`Library::get`] does not find them.
     modules: Vec<standard::ModuleReference>,
+    /// Public type aliases re-exported by `avenger.prelude`.
+    prelude_types: Vec<standard::TypeReference>,
     /// The owner of each argument of a call of a function outside the library.
     outside: Function,
     /// The owner of the options of a channel function in the `OPTIONS (...)` of a column.
@@ -1895,6 +1897,7 @@ impl Library {
             places: HashMap::new(),
             written: Default::default(),
             modules: Vec::new(),
+            prelude_types: Vec::new(),
             outside: avenger::outside(),
             column_options: avenger::column_options(),
         };
@@ -1918,6 +1921,7 @@ impl Library {
         }
         avenger::fill_forms(&mut library.functions, &mut library.constructors);
         library.modules = standard::module_references(&library.constructors);
+        library.prelude_types = standard::prelude_types();
         library.places = library.find_places();
         library.written = library.find_written();
         library
@@ -2053,6 +2057,11 @@ impl Library {
     /// The reference of the standard module at the dotted path `path`, without case.
     pub fn module(&self, path: &str) -> Option<&standard::ModuleReference> {
         (self.modules.iter()).find(|module| module.path.eq_ignore_ascii_case(path))
+    }
+
+    /// The public type aliases re-exported by `avenger.prelude`.
+    pub fn prelude_types(&self) -> &[standard::TypeReference] {
+        &self.prelude_types
     }
 
     /// Offer an import only when the written name identifies one public export.

@@ -866,6 +866,8 @@ impl Pass<'_> {
                         PipeExtend(_) => "EXTEND",
                         PipeDrop(_) => "DROP",
                         PipeRename(_) => "RENAME",
+                        PipeCase(_) => "CASE",
+                        PipeIf(_) => "IF",
                         PipeMatchRecognize(_) => match stream.recognition.as_ref() {
                             Some(m) => match (&m.output, m.partition.is_some()) {
                                 (MatchOutput::Live(_), true) => {
@@ -971,21 +973,39 @@ impl Pass<'_> {
         result
     }
 
-    fn resolve_stream_body(&mut self, name: String, query: &ast::Query) -> Option<Stream> {
-        let Input {
-            mut rows,
-            inputs,
-            align,
-        } = self.stream_input(query)?;
-        let at = query.syntax().text_range();
-        let mut recognition = None;
-        let mut partition_range = None;
-        for op in query.pipe_operators() {
+    pub(super) fn stream_pipe_operators(
+        &mut self,
+        mut rows: Rows,
+        ops: impl IntoIterator<Item = ast::PipeOperator>,
+        allow_match_recognize: bool,
+        recognition: &mut Option<Recognition>,
+        partition_range: &mut Option<TextRange>,
+    ) -> Option<Rows> {
+        for op in ops {
             use ast::PipeOperator::*;
             let range = op.syntax().text_range();
             match &op {
-                PipeWhere(_) | PipeExtend(_) => (),
+                PipeWhere(_) | PipeExtend(_) | PipeCase(_) => (),
                 PipeSelect(select) if select.distinct_kw().is_none() => (),
+                PipeIf(if_op) => {
+                    let input = rows.clone();
+                    let selected = self.choice(if_op)?;
+                    if let Some(branch) = selected {
+                        self.record_active_arm(&branch);
+                        let with_names = self.with_names.len();
+                        let result = self.stream_pipe_operators(
+                            rows,
+                            branch.pipe_operators(),
+                            false,
+                            recognition,
+                            partition_range,
+                        );
+                        self.with_names.truncate(with_names);
+                        rows = result?;
+                    }
+                    self.record_operator(range, Some(&input), &rows);
+                    continue;
+                }
                 PipeDrop(drop) => {
                     for node in drop.syntax().children() {
                         if let Some(nr) = ast::NameRef::cast(node) {
@@ -1022,6 +1042,13 @@ impl Pass<'_> {
                     }
                 }
                 PipeMatchRecognize(m) => {
+                    if !allow_match_recognize {
+                        self.error(
+                            range,
+                            "MATCH_RECOGNIZE cannot appear inside a streaming CASE or IF branch",
+                        );
+                        return None;
+                    }
                     let c = m.match_recognize_clause()?;
                     if let Some(order) = c.order_by() {
                         self.error(
@@ -1053,7 +1080,7 @@ impl Pass<'_> {
                             );
                             return None;
                         }
-                        partition_range = c.partition_by().map(|p| p.syntax().text_range());
+                        *partition_range = c.partition_by().map(|p| p.syntax().text_range());
                         let (after, spec) = self.stream_match(rows, &c, range)?;
                         if let Some(frame) = self.narrowing_stack.last_mut() {
                             if !frame.is_empty() {
@@ -1068,7 +1095,7 @@ impl Pass<'_> {
                             }
                         }
                         rows = after;
-                        recognition = Some(spec);
+                        *recognition = Some(spec);
                         continue;
                     }
                     return None;
@@ -1076,7 +1103,7 @@ impl Pass<'_> {
                 _ => {
                     self.error(
                         range,
-                        "A stream supports WHERE, EXTEND, SELECT, DROP, RENAME, and one pipe MATCH_RECOGNIZE. Use STREAM_NEW in SET, CREATE TABLE, or INSERT INTO for other operators.",
+                        "A stream supports WHERE, EXTEND, SELECT, DROP, RENAME, CASE, IF, and one pipe MATCH_RECOGNIZE. Use STREAM_NEW in SET, CREATE TABLE, or INSERT INTO for other operators.",
                     );
                     return None;
                 }
@@ -1100,6 +1127,25 @@ impl Pass<'_> {
                 }
             }
         }
+        Some(rows)
+    }
+
+    fn resolve_stream_body(&mut self, name: String, query: &ast::Query) -> Option<Stream> {
+        let Input {
+            rows,
+            inputs,
+            align,
+        } = self.stream_input(query)?;
+        let at = query.syntax().text_range();
+        let mut recognition = None;
+        let mut partition_range = None;
+        let mut rows = self.stream_pipe_operators(
+            rows,
+            query.pipe_operators(),
+            true,
+            &mut recognition,
+            &mut partition_range,
+        )?;
         if let Some(narrowings) = self.narrowing_stack.last().cloned() {
             rows = self.materialize_narrowed_columns(rows, &narrowings, at);
         }
@@ -1127,9 +1173,7 @@ impl Pass<'_> {
                 return None;
             }
             if col.name.eq_ignore_ascii_case("seq") {
-                if col.column.name != "seq"
-                    || !is_input_seq(&plan, &col.column, recognition.as_ref())
-                {
+                if !is_input_seq(&plan, &col.column, recognition.as_ref()) {
                     self.error(
                         col.definition.unwrap_or(at),
                         "A stream assigns its own seq. Rename the computed field.",
