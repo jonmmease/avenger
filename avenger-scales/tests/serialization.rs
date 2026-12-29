@@ -4,9 +4,7 @@ use arrow::array::{ArrayRef, AsArray, Float64Array};
 use arrow::datatypes::Float64Type;
 use avenger_scales::error::AvengerScaleError;
 use avenger_scales::scales::band::BandScale;
-use avenger_scales::scales::geo::{
-    LongitudeScale, MercatorLatScale, MillerLatScale, SinLatScale,
-};
+use avenger_scales::scales::geo::{LongitudeScale, MercatorLatScale, MillerLatScale, SinLatScale};
 use avenger_scales::scales::linear::LinearScale;
 use avenger_scales::scales::log::LogScale;
 use avenger_scales::scales::nested_band::NestedBandScale;
@@ -27,7 +25,7 @@ fn built_in_scales_round_trip_under_their_scale_type() {
         Box::new(BandScale),
         Box::new(LinearScale),
         Box::new(LogScale),
-        Box::new(LongitudeScale::default()),
+        Box::new(LongitudeScale),
         Box::new(MercatorLatScale),
         Box::new(MillerLatScale),
         Box::new(NestedBandScale),

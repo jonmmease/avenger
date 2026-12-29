@@ -214,7 +214,9 @@ fn scale_lat<T: LatTransform>(
         (false, true) => unary(array, |v| {
             (origin + slope * (T::forward(v) - t_start)).round() as f32
         }),
-        (false, false) => unary(array, |v| (origin + slope * (T::forward(v) - t_start)) as f32),
+        (false, false) => unary(array, |v| {
+            (origin + slope * (T::forward(v) - t_start)) as f32
+        }),
     };
     Ok(Arc::new(scaled))
 }
@@ -310,7 +312,8 @@ fn zoom_lat<T: LatTransform>(
     let t_max = T::forward(T::max_lat());
     let t_min = T::forward(-T::max_lat());
     let t_anchor = t_start + anchor * (t_end - t_start);
-    let new_start = T::inverse((t_anchor + (t_start - t_anchor) * scale_factor).clamp(t_min, t_max));
+    let new_start =
+        T::inverse((t_anchor + (t_start - t_anchor) * scale_factor).clamp(t_min, t_max));
     let new_end = T::inverse((t_anchor + (t_end - t_anchor) * scale_factor).clamp(t_min, t_max));
     Ok(ScaleConfig {
         domain: Arc::new(Float64Array::from(vec![new_start, new_end])),
@@ -606,7 +609,14 @@ impl LongitudeScale {
         check_affine_options(&from.config, &to.config)?;
         let (from_start, from_end) = from.config.numeric_interval_domain()?;
         let (to_start, to_end) = to.config.numeric_interval_domain()?;
-        let adj = affine_adjust(from_start, from_end, &from.config, to_start, to_end, &to.config)?;
+        let adj = affine_adjust(
+            from_start,
+            from_end,
+            &from.config,
+            to_start,
+            to_end,
+            &to.config,
+        )?;
 
         let from_center = from.config.option_f64("wrap_center", 0.0);
         let to_center = to.config.option_f64("wrap_center", 0.0);
@@ -863,7 +873,14 @@ impl ScaleImpl for LongitudeScale {
         }
         let (from_start, from_end) = from_config.numeric_interval_domain()?;
         let (to_start, to_end) = to_config.numeric_interval_domain()?;
-        affine_adjust(from_start, from_end, from_config, to_start, to_end, to_config)
+        affine_adjust(
+            from_start,
+            from_end,
+            from_config,
+            to_start,
+            to_end,
+            to_config,
+        )
     }
 }
 
@@ -938,14 +955,8 @@ mod tests {
             }
 
             // Guards reject clamp, round, zero-span domains, and mismatched scale types.
-            assert!(from
-                .clone()
-                .with_option("clamp", true)
-                .adjust(&to)
-                .is_err());
-            assert!(from
-                .adjust(&to.clone().with_option("round", true))
-                .is_err());
+            assert!(from.clone().with_option("clamp", true).adjust(&to).is_err());
+            assert!(from.adjust(&to.clone().with_option("round", true)).is_err());
         }
 
         assert!(MercatorLatScale::configured((10.0, 10.0), (0.0, 100.0))
@@ -969,7 +980,8 @@ mod tests {
         let p0 = from.scale(&lons).unwrap();
         let p1_same = to_same.scale(&lons).unwrap();
         for i in 0..lons.len() {
-            let actual = adj_same.scale * p0.as_primitive::<Float32Type>().value(i) + adj_same.offset;
+            let actual =
+                adj_same.scale * p0.as_primitive::<Float32Type>().value(i) + adj_same.offset;
             assert_close(
                 f64::from(actual),
                 f64::from(p1_same.as_primitive::<Float32Type>().value(i)),

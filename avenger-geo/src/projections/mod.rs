@@ -51,6 +51,16 @@ use crate::projector::SphericalClip;
 use serde::{Deserialize, Serialize};
 use std::fmt::Debug;
 
+/// Separable cylindrical projection families whose screen coordinates decompose
+/// into independent longitude and latitude scales when unrotated.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OrthogonalProjectionKind {
+    Equirectangular,
+    Mercator,
+    Miller,
+    CylindricalEqualArea { cos_phi0: f64 },
+}
+
 /// A kind of projection: maps longitude and latitude in radians to unit-scale,
 /// y-up planar coordinates.
 ///
@@ -66,6 +76,12 @@ use std::fmt::Debug;
 #[typetag::serde(tag = "type", content = "fields")]
 pub trait ProjectionImpl: Debug + Send + Sync + 'static {
     fn project(&self, lambda: f64, phi: f64) -> (f64, f64);
+
+    /// The separable cylindrical family of this projection, if its screen x and y
+    /// depend only on longitude and latitude respectively.
+    fn orthogonal_kind(&self) -> Option<OrthogonalProjectionKind> {
+        None
+    }
 
     /// The `(lambda, phi)` that projects to `(x, y)`, or `None` where there is
     /// none. The default solves [`project`](Self::project) with

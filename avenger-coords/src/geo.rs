@@ -1,17 +1,28 @@
 //! Geographic projections, whose positions are the places that a geo plot's projector draws: the
 //! longitudes and latitudes of a spherical projector, or the planar coordinates of a planar one.
 
-use std::f64::consts::PI;
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+use std::sync::Arc;
 use std::sync::OnceLock;
 
 use arrow::array::Float32Array;
+use arrow::buffer::{NullBuffer, ScalarBuffer};
+use avenger_scales::scales::{
+    geo::{LongitudeScale, MercatorLatScale, MillerLatScale, SinLatScale, MERCATOR_MAX_LAT},
+    linear::LinearScale,
+    ConfiguredScale,
+};
 use geo::{algorithm::bool_ops::FillRule, BooleanOps, InteriorPoint};
 use geo_types::{Geometry, LineString, MultiPolygon, Point, Polygon};
 
+use crate::coords::PlotCoords;
 use crate::positions::Positions;
 use crate::projection::{densified, short_way, PlotProjection};
 use avenger_geo::projections::Equirectangular;
-use avenger_geo::{polygon_contains, Projection, Projector};
+use avenger_geo::{
+    polygon_contains, OrthogonalGeo, OrthogonalProjectionKind, OrthogonalSurface, Projection,
+    Projector,
+};
 
 /// The largest step between the places of a path, in degrees, as a graticule densifies its
 /// parallels, so that the projection follows a parallel and not a great circle.
@@ -406,4 +417,325 @@ impl PlotProjection for Planar {
     fn is_linear(&self) -> bool {
         true
     }
+}
+
+/// Parameters for converting between projected-y values and degrees for a separable cylindrical
+/// projection family.
+fn spherical_y_params(kind: OrthogonalProjectionKind) -> (f64, f64, f64) {
+    match kind {
+        OrthogonalProjectionKind::Equirectangular => (FRAC_PI_2, 1.0, 90.0),
+        OrthogonalProjectionKind::Mercator => (PI, 1.0, MERCATOR_MAX_LAT),
+        OrthogonalProjectionKind::Miller => {
+            let max_y = 1.25 * (FRAC_PI_4 + 0.4 * FRAC_PI_2).tan().ln();
+            (max_y, 1.0, 90.0)
+        }
+        OrthogonalProjectionKind::CylindricalEqualArea { cos_phi0 } => {
+            (1.0 / cos_phi0, cos_phi0, 90.0)
+        }
+    }
+}
+
+fn forward_proj_y(kind: OrthogonalProjectionKind, lat_deg: f64) -> f64 {
+    match kind {
+        OrthogonalProjectionKind::Equirectangular => lat_deg.to_radians(),
+        OrthogonalProjectionKind::Mercator => (FRAC_PI_4 + 0.5 * lat_deg.to_radians()).tan().ln(),
+        OrthogonalProjectionKind::Miller => {
+            1.25 * (FRAC_PI_4 + 0.4 * lat_deg.to_radians()).tan().ln()
+        }
+        OrthogonalProjectionKind::CylindricalEqualArea { cos_phi0 } => {
+            lat_deg.to_radians().sin() / cos_phi0
+        }
+    }
+}
+
+fn inverse_proj_y(kind: OrthogonalProjectionKind, proj_y: f64) -> f64 {
+    match kind {
+        OrthogonalProjectionKind::Equirectangular => proj_y.to_degrees(),
+        OrthogonalProjectionKind::Mercator => (2.0 * proj_y.exp().atan() - FRAC_PI_2).to_degrees(),
+        OrthogonalProjectionKind::Miller => {
+            (2.5 * (0.8 * proj_y).exp().atan() - 0.625 * PI).to_degrees()
+        }
+        OrthogonalProjectionKind::CylindricalEqualArea { cos_phi0 } => {
+            (proj_y * cos_phi0).clamp(-1.0, 1.0).asin().to_degrees()
+        }
+    }
+}
+
+fn make_lat_scale(
+    kind: OrthogonalProjectionKind,
+    domain: (f64, f64),
+    range: (f64, f64),
+) -> ConfiguredScale {
+    match kind {
+        OrthogonalProjectionKind::Equirectangular => LinearScale::configured(domain, range),
+        OrthogonalProjectionKind::Mercator => MercatorLatScale::configured(domain, range),
+        OrthogonalProjectionKind::Miller => MillerLatScale::configured(domain, range),
+        OrthogonalProjectionKind::CylindricalEqualArea { .. } => {
+            SinLatScale::configured(domain, range)
+        }
+    }
+}
+
+/// Build the separable `[x_scale, y_scale]` mapping data coordinates directly to plot pixels
+/// for an orthogonal geo projection at `size`.
+pub fn orthogonal_geo_scales(ortho: &OrthogonalGeo, size: [f32; 2]) -> [ConfiguredScale; 2] {
+    let [raw_w, raw_h] = size.map(f64::from);
+    let w = if raw_w > 0.0 { raw_w } else { 1.0 };
+    let h = if raw_h > 0.0 { raw_h } else { 1.0 };
+    let k = ortho.scale;
+    match ortho.surface {
+        OrthogonalSurface::Planar {
+            reflect_x,
+            reflect_y,
+        } => {
+            let sx = if reflect_x { -k } else { k };
+            let sy = if reflect_y { -k } else { k };
+            let u0 = (0.0 - ortho.dx) / sx;
+            let u1 = (w - ortho.dx) / sx;
+            let v0 = (0.0 - ortho.dy) / sy;
+            let v1 = (h - ortho.dy) / sy;
+            [
+                LinearScale::configured((u0, u1), (0.0, w)),
+                LinearScale::configured((v0, v1), (0.0, h)),
+            ]
+        }
+        OrthogonalSurface::Spherical {
+            kind,
+            rotate_lon_deg,
+        } => {
+            let (_, cx, max_lat) = spherical_y_params(kind);
+            let px_per_deg_x = k * cx * PI / 180.0;
+            let wrap_center = -rotate_lon_deg;
+            let lon_left = wrap_center + (0.0 - ortho.dx) / px_per_deg_x;
+            let lon_right = wrap_center + (w - ortho.dx) / px_per_deg_x;
+            let x_scale =
+                LongitudeScale::configured_wrapped((lon_left, lon_right), (0.0, w), wrap_center);
+
+            let (max_proj_y, _, _) = spherical_y_params(kind);
+            let y_top_proj = (ortho.dy - 0.0) / k;
+            let y_bot_proj = (ortho.dy - h) / k;
+            let c_top = y_top_proj.clamp(-max_proj_y, max_proj_y);
+            let c_bot = y_bot_proj.clamp(-max_proj_y, max_proj_y);
+            let y_scale = if (c_top - c_bot).abs() > 1e-12 {
+                let lat_top = inverse_proj_y(kind, c_top);
+                let lat_bot = inverse_proj_y(kind, c_bot);
+                let r_top = ortho.dy - k * c_top;
+                let r_bot = ortho.dy - k * c_bot;
+                make_lat_scale(kind, (lat_top, lat_bot), (r_top, r_bot))
+            } else {
+                let r_top = ortho.dy - k * max_proj_y;
+                let r_bot = ortho.dy + k * max_proj_y;
+                make_lat_scale(kind, (max_lat, -max_lat), (r_top, r_bot))
+            };
+            [x_scale, y_scale]
+        }
+    }
+}
+
+/// Plot projection for orthogonal geo coordinate systems (planar or unrotated cylindrical)
+/// whose [`PlotCoords`] carry pixel-output `[x_scale, y_scale]`.
+///
+/// Positions are plot pixels, matching [`CartesianProjection`], while geometric methods
+/// (`outline`, `bounds`, `path`, `route`, `iso_line`, `polygon`, `enclosed`) delegate to the
+/// underlying [`GeoProjection`] in geographic/planar coordinates so great circles, antimeridian
+/// cuts, and RFC 7946 lasso winding stay exact.
+#[derive(Debug)]
+pub struct OrthogonalGeoProjection {
+    inner: Arc<GeoProjection>,
+    ortho: OrthogonalGeo,
+    extent: [[f64; 2]; 2],
+    period_x: Option<f64>,
+}
+
+impl OrthogonalGeoProjection {
+    pub fn new(inner: Arc<GeoProjection>, ortho: OrthogonalGeo, size: [f32; 2]) -> Self {
+        let [w, h] = size.map(f64::from);
+        let (extent, period_x) = match ortho.surface {
+            OrthogonalSurface::Planar { .. } => ([[0.0, w], [0.0, h]], None),
+            OrthogonalSurface::Spherical { kind, .. } => {
+                let (max_proj_y, cx, _) = spherical_y_params(kind);
+                let half_w = PI * ortho.scale * cx;
+                let x_ext = [ortho.dx - half_w, ortho.dx + half_w];
+                let y_ext = [
+                    ortho.dy - ortho.scale * max_proj_y,
+                    ortho.dy + ortho.scale * max_proj_y,
+                ];
+                ([x_ext, y_ext], Some(2.0 * half_w))
+            }
+        };
+        Self {
+            inner,
+            ortho,
+            extent,
+            period_x,
+        }
+    }
+
+    /// Underlying geographic projection.
+    pub fn inner(&self) -> &Arc<GeoProjection> {
+        &self.inner
+    }
+
+    /// Orthogonal parameters of the built projector.
+    pub fn orthogonal(&self) -> &OrthogonalGeo {
+        &self.ortho
+    }
+
+    /// Convert a pixel position to `(lon, lat)` degrees (or planar coordinates), without wrapping
+    /// longitudes into `[-180, 180]`.
+    fn pos_to_data(&self, [px, py]: [f64; 2]) -> [f64; 2] {
+        let k = self.ortho.scale;
+        match self.ortho.surface {
+            OrthogonalSurface::Planar {
+                reflect_x,
+                reflect_y,
+            } => [
+                (px - self.ortho.dx) / if reflect_x { -k } else { k },
+                (py - self.ortho.dy) / if reflect_y { -k } else { k },
+            ],
+            OrthogonalSurface::Spherical {
+                kind,
+                rotate_lon_deg,
+            } => {
+                let (_, cx, _) = spherical_y_params(kind);
+                let lon = -rotate_lon_deg + (px - self.ortho.dx) / (k * cx * PI / 180.0);
+                let proj_y = (self.ortho.dy - py) / k;
+                let lat = inverse_proj_y(kind, proj_y);
+                [lon, lat]
+            }
+        }
+    }
+
+    /// Convert `(lon, lat)` degrees (or planar coordinates) to unwrapped pixel position.
+    fn data_to_pos(&self, [x, y]: [f64; 2]) -> [f64; 2] {
+        let k = self.ortho.scale;
+        match self.ortho.surface {
+            OrthogonalSurface::Planar {
+                reflect_x,
+                reflect_y,
+            } => [
+                self.ortho.dx + if reflect_x { -k } else { k } * x,
+                self.ortho.dy + if reflect_y { -k } else { k } * y,
+            ],
+            OrthogonalSurface::Spherical {
+                kind,
+                rotate_lon_deg,
+            } => {
+                let (_, cx, _) = spherical_y_params(kind);
+                let px = self.ortho.dx + k * cx * (x + rotate_lon_deg) * PI / 180.0;
+                let py = self.ortho.dy - k * forward_proj_y(kind, y);
+                [px, py]
+            }
+        }
+    }
+}
+
+impl PlotProjection for OrthogonalGeoProjection {
+    fn position(&self, pixel: [f32; 2]) -> Option<[f64; 2]> {
+        self.inner.position(pixel)?;
+        Some(pixel.map(f64::from))
+    }
+
+    fn pixel(&self, position: [f64; 2]) -> Option<[f32; 2]> {
+        Some(position.map(|v| v as f32))
+    }
+
+    fn pixels(&self, positions: [Positions<'_>; 2]) -> [Float32Array; 2] {
+        let [x, y] = positions;
+        assert_eq!(
+            x.len(),
+            y.len(),
+            "the dimensions of positions have one length"
+        );
+        let nulls = NullBuffer::union(x.nulls(), y.nulls());
+        [x, y].map(|positions| {
+            let values: ScalarBuffer<f32> = match positions {
+                Positions::F32(array) => array.values().clone(),
+                Positions::F64(array) => array.values().iter().map(|v| *v as f32).collect(),
+            };
+            Float32Array::new(values, nulls.clone())
+        })
+    }
+
+    fn extent(&self) -> [[f64; 2]; 2] {
+        self.extent
+    }
+
+    fn period(&self, dimension: usize) -> Option<f64> {
+        (dimension == 0).then_some(self.period_x).flatten()
+    }
+
+    fn is_linear(&self) -> bool {
+        true
+    }
+
+    fn outline(&self) -> Vec<Vec<[f32; 2]>> {
+        self.inner.outline()
+    }
+
+    fn bounds(&self) -> Option<[[f32; 2]; 2]> {
+        self.inner.bounds()
+    }
+
+    fn tangents(&self, _position: [f64; 2]) -> Option<[[f32; 2]; 2]> {
+        Some([[1.0, 0.0], [0.0, 1.0]])
+    }
+
+    fn path(&self, from: [f64; 2], to: [f64; 2]) -> Vec<Vec<[f32; 2]>> {
+        self.inner
+            .path(self.pos_to_data(from), self.pos_to_data(to))
+    }
+
+    fn route(&self, from: [f64; 2], to: [f64; 2]) -> Vec<Vec<[f32; 2]>> {
+        self.inner
+            .route(self.pos_to_data(from), self.pos_to_data(to))
+    }
+
+    fn iso_line(&self, dimension: usize, value: f64, span: Option<[f64; 2]>) -> Vec<Vec<[f32; 2]>> {
+        match dimension {
+            0 => {
+                let lon = self.pos_to_data([value, 0.0])[0];
+                let lat_span = span
+                    .map(|[a, b]| [self.pos_to_data([0.0, a])[1], self.pos_to_data([0.0, b])[1]]);
+                self.inner.iso_line(0, lon, lat_span)
+            }
+            1 => {
+                let lat = self.pos_to_data([0.0, value])[1];
+                let lon_span = span
+                    .map(|[a, b]| [self.pos_to_data([a, 0.0])[0], self.pos_to_data([b, 0.0])[0]]);
+                self.inner.iso_line(1, lat, lon_span)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn polygon(&self, ring: &[[f64; 2]]) -> Vec<Vec<[f32; 2]>> {
+        let data_ring: Vec<[f64; 2]> = ring.iter().map(|&p| self.pos_to_data(p)).collect();
+        self.inner.polygon(&data_ring)
+    }
+
+    fn enclosed(&self, path: &[[f32; 2]]) -> Vec<Vec<[f64; 2]>> {
+        self.inner
+            .enclosed(path)
+            .into_iter()
+            .map(|ring| ring.into_iter().map(|d| self.data_to_pos(d)).collect())
+            .collect()
+    }
+}
+
+/// Build [`PlotCoords`] for a geo projection at `size`.
+///
+/// Unrotated separable cylindrical projections (`Mercator`, `Equirectangular`, `Miller`,
+/// `CylindricalEqualArea`) and `Planar` projections expose pixel-output scales paired with
+/// [`OrthogonalGeoProjection`]. All other projections keep `[None, None]` scales on
+/// [`GeoProjection`].
+pub fn geo_coords(projection: Arc<GeoProjection>, size: [f32; 2]) -> PlotCoords {
+    let Some(ortho) = projection.projector().orthogonal() else {
+        return PlotCoords::new(projection, [None, None]);
+    };
+    let [x_scale, y_scale] = orthogonal_geo_scales(&ortho, size);
+    PlotCoords::new(
+        Arc::new(OrthogonalGeoProjection::new(projection, ortho, size)),
+        [Some(x_scale), Some(y_scale)],
+    )
 }

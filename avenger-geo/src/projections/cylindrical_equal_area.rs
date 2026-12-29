@@ -3,7 +3,7 @@
 //! Ported from d3-geo-projection `src/cylindricalEqualArea.js` (ISC),
 //! <https://github.com/d3/d3-geo-projection>
 
-use super::ProjectionImpl;
+use super::{OrthogonalProjectionKind, ProjectionImpl};
 use crate::error::AvengerGeoError;
 use crate::math::{asin, RADIANS};
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,12 @@ impl ProjectionImpl for CylindricalEqualArea {
     fn project(&self, lambda: f64, phi: f64) -> (f64, f64) {
         let cos_phi0 = self.cos_phi0();
         (lambda * cos_phi0, phi.sin() / cos_phi0)
+    }
+
+    fn orthogonal_kind(&self) -> Option<OrthogonalProjectionKind> {
+        Some(OrthogonalProjectionKind::CylindricalEqualArea {
+            cos_phi0: self.cos_phi0(),
+        })
     }
 
     fn invert(&self, x: f64, y: f64) -> Option<(f64, f64)> {
