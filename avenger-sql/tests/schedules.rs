@@ -1,7 +1,6 @@
 //! The `SET` with a schedule, `SET name = value OPTIONS (every = ...)`: its two periods, the
-//! run at the first tick that `immediate = TRUE` asks for, the rows of the events that
-//! `events = TRUE` asks for, its errors, and a run of a script that happens once, which is the
-//! first tick.
+//! run at the first tick that `immediate = TRUE` asks for, its errors, and a run of a script
+//! that happens once, which is the first tick.
 
 mod pass;
 
@@ -182,19 +181,6 @@ fn a_misuse_of_a_schedule_is_an_error_at_its_place() {
         );
         assert_eq!(errors.len(), 1, "{text}: {errors:?}");
     }
-}
-
-#[test]
-fn a_schedule_rejects_removed_events_option() {
-    let errors = pass::errors(
-        "DECLARE gap FLOAT64 DEFAULT 0.5;\n\
-         SET gap = RAND() OPTIONS (every = 1500, events = TRUE);\n\
-         FROM one_row |> SELECT gap",
-    );
-    assert!(
-        errors.iter().any(|(msg, _)| msg.contains("STREAM_CHANGES")),
-        "{errors:?}"
-    );
 }
 
 /// A statement with a schedule asks for a run at the first tick with `immediate = TRUE`, a

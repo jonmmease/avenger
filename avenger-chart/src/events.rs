@@ -4,10 +4,7 @@
 //! A frame of events is a batch of [`schema`]. A log numbers the rows in a column `seq` before
 //! these columns. The columns of [`SCRIPT_COLUMNS`] are the same in every script. The other
 //! columns hold text that no script reads: a query gets their values as the typed fields of the
-//! marks, of the facets, and of the variables that it names.
-//!
-//! A row of the type [`types::SET`] is no input of a window: the graph of the document's queries
-//! writes it for a new value of a variable whose `SET` asks for its rows.
+//! marks and of the facets that it names.
 
 use std::sync::Arc;
 
@@ -52,8 +49,6 @@ pub const INSTANCE: &str = "instance";
 /// The id of the instance of a component, or of the widget, that has the keyboard focus, or NULL
 /// when nothing in the chart has it.
 pub const FOCUSED: &str = "focused";
-/// The name of the variable that a row of [`types::SET`] sets, as its `DECLARE` writes it.
-pub const VARIABLE: &str = "variable";
 
 /// The `id` of the mark of each layer of the plot under the pointer, in the order of the layers,
 /// with a NULL for a mark without one.
@@ -74,8 +69,6 @@ pub const DOMAIN_MARKS: &str = "domain_marks";
 /// values for each layer, in the order of the dimensions of its coordinate system, with a NULL
 /// for a dimension without a scale.
 pub const DOMAIN_TEXTS: &str = "domain_texts";
-/// The value that a row of [`types::SET`] gives its variable, or NULL for the value NULL.
-pub const VALUE_TEXT: &str = "value_text";
 /// The `id` of each element whose dimensions [`SIZE_WIDTHS`], [`SIZE_HEIGHTS`], [`PLOT_WIDTHS`],
 /// and [`PLOT_HEIGHTS`] hold.
 pub const SIZE_MARKS: &str = "size_marks";
@@ -113,12 +106,9 @@ pub const DOMAIN: &str = "domain";
 /// plot area of each element in a field of its `id`, from [`SIZE_WIDTHS`], [`SIZE_HEIGHTS`],
 /// [`PLOT_WIDTHS`], [`PLOT_HEIGHTS`], and [`PIXEL_RATIO`].
 pub const SIZE: &str = "size";
-/// The struct column of a read of the table, which holds the value that a row gives its
-/// variable in a field of the variable's name, from [`VALUE_TEXT`].
-pub const VALUE: &str = "value";
 
 /// The columns of the table of events that are the same in every script, after `seq`.
-pub const SCRIPT_COLUMNS: [&str; 20] = [
+pub const SCRIPT_COLUMNS: [&str; 19] = [
     TS,
     TYPE,
     BUTTON,
@@ -137,7 +127,6 @@ pub const SCRIPT_COLUMNS: [&str; 20] = [
     MARK_ROLE,
     INSTANCE,
     FOCUSED,
-    VARIABLE,
     POPUP_SESSION,
 ];
 
@@ -167,8 +156,6 @@ pub mod types {
     pub const BLUR: &str = "blur";
     /// The live document was rebuilt after an edit.
     pub const RELOAD: &str = "reload";
-    /// A new value of a variable, which no input of a window is.
-    pub const SET: &str = "set";
 }
 
 /// The type of [`TS`].
@@ -247,7 +234,6 @@ pub fn schema() -> SchemaRef {
         text(MARK_ROLE),
         Field::new(INSTANCE, DataType::Int64, true),
         text(FOCUSED),
-        text(VARIABLE),
         list(PLOT_MARKS),
         list(PLOT_FACETS),
         list(KEY_TEXTS),
@@ -255,7 +241,6 @@ pub fn schema() -> SchemaRef {
         list(INVERTED_TEXTS),
         list(DOMAIN_MARKS),
         Field::new(DOMAIN_TEXTS, DataType::new_list(texts(), true), true),
-        text(VALUE_TEXT),
         Field::new(PANEL, DataType::Binary, true),
         Field::new(FOCUS_PANEL, DataType::Binary, true),
         list(TOOL_RECIPIENTS),
@@ -302,7 +287,6 @@ pub struct Event {
     pub tool_recipients: Option<Vec<String>>,
     pub cancel_tool: Option<String>,
     pub canceled_key: bool,
-    pub variable: Option<String>,
     /// The values of [`PLOT_MARKS`], [`PLOT_FACETS`], [`KEY_TEXTS`], [`FACET_TEXTS`],
     /// [`INVERTED_TEXTS`], [`DOMAIN_MARKS`], and [`DOMAIN_TEXTS`].
     pub plot_marks: Vec<Option<String>>,
@@ -318,7 +302,6 @@ pub struct Event {
     pub plot_widths: Vec<Option<f64>>,
     pub plot_heights: Vec<Option<f64>>,
     pub pixel_ratio: Option<f64>,
-    pub value_text: Option<String>,
     pub popup_session: Option<String>,
     /// Delivery metadata, never a column of the SQL event log.
     pub edit_revision: u64,
@@ -373,7 +356,6 @@ pub fn frame(events: &[Event]) -> RecordBatch {
             events.iter().map(|event| event.instance),
         )),
         text(&|event| event.focused.as_deref()),
-        text(&|event| event.variable.as_deref()),
         list(&|event| &event.plot_marks),
         list(&|event| &event.plot_facets),
         list(&|event| &event.key_texts),
@@ -395,7 +377,6 @@ pub fn frame(events: &[Event]) -> RecordBatch {
             }
             Arc::new(builder.finish())
         },
-        text(&|event| event.value_text.as_deref()),
         Arc::new(arrow::array::BinaryArray::from_iter(
             events.iter().map(|e| e.panel.as_deref()),
         )),

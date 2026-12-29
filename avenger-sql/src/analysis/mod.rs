@@ -356,9 +356,6 @@ pub enum StatementPlan {
         /// script open runs again. The plans of one such `SET` of several variables stand side
         /// by side with one schedule and the range of their statement.
         every: Option<Every>,
-        /// Whether the schedule asks for a row of the table of events for each new value,
-        /// with `events = TRUE`.
-        events: bool,
         /// Whether the schedule asks for a run in the tick where the statement is enabled,
         /// with `immediate = TRUE`.
         immediate: bool,
@@ -1101,7 +1098,6 @@ impl Analysis {
                         every: table.every.clone(),
                         enabled: table.enabled.clone(),
                         immediate: table.immediate,
-                        events: false,
                         skip_initial_if_empty: false,
                         variables,
                         sets: Vec::new(),
@@ -1114,7 +1110,6 @@ impl Analysis {
                             every: sets[0].every.clone().expect("the SET has a schedule"),
                             enabled: sets[0].enabled.clone(),
                             immediate: sets[0].immediate,
-                            events: sets[0].events,
                             skip_initial_if_empty: sets[0].skip_initial_if_empty,
                             variables,
                             sets,
@@ -1456,34 +1451,21 @@ impl Analysis {
         let mut at = None;
         // Whether the statement at hand is enabled, which its plans share.
         let mut on = true;
-        // Graph startup owns the complete delivery when a timer can publish
-        // at frame zero. Bind types and defaults here without sampling live
-        // input or running a dependent expression against a partial snapshot.
+        // Graph startup owns tick-0 INSERT delivery.
         let statements: Vec<_> = statements.collect();
-        let defer_eval = overrides.is_empty()
+        let deferred = overrides.is_empty()
             && statements.iter().any(|statement| match &statement.plan {
-                StatementPlan::Variable {
-                    every: Some(every),
-                    events: true,
+                StatementPlan::Insert {
+                    plan,
+                    every,
                     immediate,
                     ..
-                } => every.runs_first(*immediate),
+                } => match every {
+                    Some(every) => every.runs_first(*immediate),
+                    None => !reads_new_events(plan),
+                },
                 _ => false,
             });
-        let deferred = defer_eval
-            || (overrides.is_empty()
-                && statements.iter().any(|statement| match &statement.plan {
-                    StatementPlan::Insert {
-                        plan,
-                        every,
-                        immediate,
-                        ..
-                    } => match every {
-                        Some(every) => every.runs_first(*immediate),
-                        None => !reads_new_events(plan),
-                    },
-                    _ => false,
-                }));
         // Tick-0 in-memory writable streams for standalone `Analysis::run` / `Analysis::dataframe`
         // execution (so `INSERT INTO s VALUES (...)` -> `STREAM_NEW(s)` / `STREAM_REDUCE(s, ...)` works
         // even without constructing a `ChartGraph`).
@@ -1495,14 +1477,12 @@ impl Analysis {
                 i64,
             ),
         > = Default::default();
-        let mut dynamic = std::collections::HashSet::new();
         for statement in statements {
             if at != Some(statement.index) {
                 values.extend(assigned.drain(..));
                 initial.extend(initial_assigned.drain(..));
                 at = Some(statement.index);
-                on = !defer_eval
-                    && match &statement.plan {
+                on = match &statement.plan {
                         StatementPlan::Variable {
                             enabled: Some(enabled),
                             ..
@@ -1638,7 +1618,6 @@ impl Analysis {
                 id,
                 plan,
                 every,
-                events,
                 immediate,
                 enabled,
                 default,
@@ -1676,24 +1655,7 @@ impl Analysis {
                         Some(one_value(&held_plan, before, &initial, ctx).await?)
                     }
                 };
-                let dependent = defer_eval
-                    && !*default
-                    && (!scheduled_reads(&plan).is_empty()
-                        || reads_new_events(&plan)
-                        || self
-                            .event_reads
-                            .iter()
-                            .any(|&r| statement.range.contains_range(r))
-                        || placeholders(&plan).iter().any(|p| dynamic.contains(p))
-                        || !selection::reads(&plan).is_empty());
-                if defer_eval && (every.is_some() || dependent) {
-                    dynamic.insert(id.clone());
-                    dynamic.insert(previous_id(name));
-                }
                 let value = match (overrides.get(name), &unchanged) {
-                    _ if dependent && every.is_none() => {
-                        ScalarValue::try_from(plan.schema().field(0).data_type())?
-                    }
                     (Some(value), _) => value.clone(),
                     (None, Some(unchanged)) if *default => unchanged.clone(),
                     (None, _) => one_value(&held_plan, before, &values, ctx).await?,
@@ -1717,7 +1679,6 @@ impl Analysis {
                     plan,
                     value,
                     every: every.clone(),
-                    events: *events,
                     immediate: *immediate,
                     enabled: enabled.clone(),
                     default: *default,
@@ -1916,8 +1877,6 @@ pub struct PlannedVariable {
     /// value of one run of it when it runs at the first tick, as [`Every::runs_first`] tells,
     /// and otherwise the value that the variable has before it.
     pub every: Option<Every>,
-    /// Whether the schedule asks for a row of the table of events for each new value.
-    pub events: bool,
     /// Whether the schedule asks for a run in the tick where the statement is enabled, with
     /// `immediate = TRUE`.
     pub immediate: bool,
@@ -2109,10 +2068,6 @@ pub struct PlannedSchedule {
     /// of the statement are.
     pub enabled: Option<LogicalPlan>,
     pub immediate: bool,
-    /// Whether a host that keeps the events of the script adds a row of
-    /// [`avenger_chart::events::types::SET`] to them for each new value of a variable of the
-    /// `SET`, which its `OPTIONS` ask for with `events = TRUE`.
-    pub events: bool,
     /// When true (unscheduled `STREAM_REDUCE` / `WITH STREAM`), skip tick-0 evaluation
     /// when the source stream has 0 unread rows.
     pub skip_initial_if_empty: bool,

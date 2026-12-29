@@ -53,7 +53,6 @@ fn a_read_has_the_columns_that_every_script_reads() {
             "mark_role Utf8",
             "instance Int64",
             "focused Utf8",
-            "variable Utf8",
             "popup_session Utf8",
         ]
     );
@@ -66,10 +65,12 @@ fn a_read_has_the_columns_that_every_script_reads() {
         "{:?}",
         analysis.diagnostics
     );
-    // A column of the log that no script reads is not a column of the table.
-    let errors = pass::errors("CREATE STREAM bad AS (FROM avenger.events |> SELECT plot_marks);");
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert_eq!(errors[0].1, "plot_marks");
+    // Removed or unread columns of the log are not columns of the table.
+    for missing in ["plot_marks", "variable", "value"] {
+        let errors = pass::errors(&format!("CREATE STREAM bad AS (FROM avenger.events |> SELECT {missing});"));
+        assert_eq!(errors.len(), 1, "{missing}: {errors:?}");
+        assert_eq!(errors[0].1, missing);
+    }
 }
 
 #[tokio::test]

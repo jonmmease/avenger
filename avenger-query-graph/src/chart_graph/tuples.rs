@@ -172,7 +172,6 @@ mod tests {
                     enabled: None,
                     immediate: false,
                     first,
-                    events: false,
                     previous: None,
                     new_events: None,
                     skip_initial_if_empty: false,

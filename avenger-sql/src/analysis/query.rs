@@ -865,9 +865,6 @@ impl Pass<'_> {
                     events::MARK_ID | events::FOCUSED if !self.instances.is_empty() => self
                         .event_name(logged, &qualifier, col.name == events::FOCUSED)
                         .alias_qualified(Some(qualifier.clone()), col.name.clone()),
-                    events::VARIABLE if self.instance.is_some() => self
-                        .instance_variable_names(logged)
-                        .alias_qualified(Some(qualifier.clone()), events::VARIABLE),
                     _ => logged,
                 }
             })
@@ -918,25 +915,6 @@ impl Pass<'_> {
         }];
         Rows::new(plan, columns, vars)
     }
-    /// The `variable` of a read of the events in a body: the body's name of each variable that
-    /// its instance binds, and `NULL` for another variable.
-    fn instance_variable_names(&self, logged: Expr) -> Expr {
-        let names = (self.instance)
-            .and_then(|instance| self.bindings[instance].as_ref())
-            .map(|bindings| bindings.names.clone())
-            .unwrap_or_default();
-        let mut names = names.into_iter();
-        let Some((local, bound)) = names.next() else {
-            return lit(datafusion::scalar::ScalarValue::Utf8(None));
-        };
-        let of = |bound: String| logged.clone().eq(self.event_variable(bound));
-        let case = names.fold(
-            datafusion::logical_expr::when(of(bound), lit(local)),
-            |mut case, (local, bound)| case.when(of(bound), lit(local)),
-        );
-        case.end().unwrap_or(logged)
-    }
-
     /// Recipients travel with the input. An event log can cross several
     /// resizes before a stream reads it. A cancellation caused by hiding one
     /// tool ends only that tool's gesture, even for raw empty-space listeners.

@@ -866,7 +866,6 @@ async fn the_run_after_a_tick_takes_the_values_of_the_tick() {
             enabled: None,
             immediate: false,
             first: ScalarValue::from(0_i64),
-            events: false,
             previous: None,
             new_events: None,
             skip_initial_if_empty: false,
