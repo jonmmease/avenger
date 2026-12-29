@@ -394,7 +394,7 @@ pub(crate) struct TempFunction {
     /// parameter's type, after the cast to its `RETURNS` type. `None` for a function whose body
     /// the pass plans at each call, of a parameter of any type or a table, or a table function,
     /// and for a body with errors.
-    pub result: Option<DataType>,
+    pub result: Option<Field>,
 }
 
 /// A function or a constant of a module, from its declaration until the pass resolves it.
@@ -989,7 +989,7 @@ impl Pass<'_> {
         let empty = DFSchema::empty();
         let scope = Scope::constant(&empty, "SET");
         let expected = match variables.as_slice() {
-            [variable] => Some(variable.ty.data_type().clone()),
+            [variable] => Some(variable.ty.clone()),
             _ => None,
         };
         let expected_ty = match variables.as_slice() {
@@ -1093,7 +1093,12 @@ impl Pass<'_> {
         let at = expr.syntax().text_range();
         let empty = DFSchema::empty();
         let scope = Scope::constant(&empty, "OPTIONS");
-        self.place(at, PlaceKind::Variable, &scope, Some(ty.clone()));
+        self.place(
+            at,
+            PlaceKind::Variable,
+            &scope,
+            Some(crate::types::plain(ty.clone())),
+        );
         let reads = self.statement_new_events.len();
         self.option = true;
         let value = self.expr(expr, scope);
@@ -1305,7 +1310,7 @@ impl Pass<'_> {
             Definition::Variable {
                 name: variable.name.clone(),
                 definition: Some(variable.definition),
-                ty: Some(variable.ty.data_type().clone()),
+                ty: Some(variable.ty.clone()),
                 description: variable.description.clone(),
             },
         );
@@ -2851,7 +2856,7 @@ impl Pass<'_> {
                 return false;
             };
             if kind != Kind::Table {
-                function.result = Some(def.output().arrow());
+                function.result = Some(crate::types::plain(def.output().arrow()));
             }
             function.external = Some(def);
             return true;
@@ -2864,13 +2869,13 @@ impl Pass<'_> {
             .filter_map(|(parameter, param)| {
                 let ty = match &param.ty {
                     ParamTy::Value(ty) => {
-                        (!generic::symbolic(ty) && !ty.contains_open_struct()).then(|| ty.arrow())
+                        (!generic::symbolic(ty) && !ty.contains_open_struct()).then(|| ty.field(""))
                     }
                     ParamTy::Any => None,
                     ParamTy::Measure(inner) => inner
                         .as_ref()
                         .filter(|ty| !generic::symbolic(ty) && !ty.contains_open_struct())
-                        .map(Ty::arrow),
+                        .map(|ty| ty.field("")),
                     ParamTy::Table
                     | ParamTy::Selector(_)
                     | ParamTy::GroupColumns { .. }
@@ -3061,7 +3066,7 @@ impl Pass<'_> {
                     let Some(planned) = planned else {
                         return false;
                     };
-                    function.result = self.type_of(&planned, scope);
+                    function.result = self.field_of(&planned, scope);
                 }
                 Kind::Window => {
                     // A parameter of each row is a column of the rows of the call, so a place
@@ -3116,7 +3121,7 @@ impl Pass<'_> {
                     let Some(planned) = planned else {
                         return false;
                     };
-                    function.result = self.type_of(&planned, scope);
+                    function.result = self.field_of(&planned, scope);
                 }
             }
         }
@@ -4670,8 +4675,8 @@ impl Pass<'_> {
             body = values_guard(arg, allowed, &param.name, body);
         }
         let result = self
-            .type_of(&body, scope)
-            .map(|ty| types::googlesql_name(&ty))
+            .field_of(&body, scope)
+            .map(|f| types::field_name(&f))
             .unwrap_or_default();
         self.model.calls.push(CallForm {
             range,
@@ -5862,11 +5867,12 @@ impl Pass<'_> {
     pub(super) fn constant_definition(&self, constant: &Constant, names: &[String]) -> Definition {
         Definition::Constant {
             names: names.to_vec(),
-            ty: datafusion::logical_expr::ExprSchemable::get_type(
+            ty: datafusion::logical_expr::ExprSchemable::to_field(
                 &constant.expr,
                 &DFSchema::empty(),
             )
-            .ok(),
+            .ok()
+            .map(|(_, f)| f.as_ref().clone()),
             description: constant.description.clone(),
             item: self.module_item(Some(&constant.module), &constant.name),
         }

@@ -152,7 +152,10 @@ fn a_module_has_its_own_analysis() {
     // Its functions have their types.
     let members = &document.module_analysis().unwrap().members;
     assert_eq!(members[0].name, "twice");
-    assert_eq!(members[0].ty, Some(DataType::Int64));
+    assert_eq!(
+        members[0].ty.as_ref().map(|f| f.data_type()),
+        Some(&DataType::Int64)
+    );
     // An error of a body is at its place in the module.
     let text = "MODULE m;\nCREATE PUBLIC FUNCTION f(x INT64) AS (x + nope);";
     let document = Document::new(

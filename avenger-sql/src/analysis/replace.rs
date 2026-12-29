@@ -76,12 +76,12 @@ impl Pass<'_> {
                 at,
                 Definition::Field {
                     name: field.name().clone(),
-                    ty: Some(current_field.data_type().clone()),
+                    ty: Some(current_field.clone()),
                 },
             );
             self.model.field_bases.push(FieldBase {
                 range: TextRange::new(path_range.start(), at.end()),
-                ty: current_field.data_type().clone(),
+                ty: current_field.clone(),
             });
         }
         if fields.is_empty() {
@@ -179,7 +179,6 @@ impl Pass<'_> {
             );
             return None;
         }
-        let ty = root_field.data_type().clone();
         let mut args = vec![root];
         let mut paths: Vec<Path> = Vec::new();
         for argument in arguments {
@@ -194,7 +193,7 @@ impl Pass<'_> {
             };
             self.model.field_bases.push(FieldBase {
                 range: target.as_kw()?.text_range(),
-                ty: ty.clone(),
+                ty: root_field.clone(),
             });
             let path = target.path()?;
             let parts: Vec<ast::NameRef> = path.name_refs().collect();

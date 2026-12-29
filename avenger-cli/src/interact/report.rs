@@ -108,9 +108,10 @@ pub(super) fn table(
 
     let mut text = Vec::new();
     if let Some(first) = batches.first() {
+        let (schema, formatted) = display_union_batches(&first.schema(), shown)?;
         let pretty = datafusion::arrow::util::pretty::pretty_format_batches_with_schema(
-            first.schema(),
-            shown,
+            schema,
+            &formatted,
         )
         .map_err(|e| e.to_string())?;
         text.push(pretty.to_string());
@@ -191,11 +192,89 @@ fn display(value: &Value) -> String {
     }
 }
 
+fn contains_union(field: &datafusion::arrow::datatypes::Field) -> bool {
+    use datafusion::arrow::datatypes::DataType::*;
+    if avenger_sql::types::is_union(field) {
+        return true;
+    }
+    match field.data_type() {
+        List(f) | LargeList(f) | ListView(f) | LargeListView(f) | FixedSizeList(f, _) => {
+            contains_union(f)
+        }
+        Struct(fs) => fs.iter().any(|f| contains_union(f)),
+        _ => false,
+    }
+}
+
+/// Replace columns matching `predicate` with Utf8 text produced by `format_cell`.
+pub(crate) fn format_columns(
+    schema: &datafusion::arrow::datatypes::SchemaRef,
+    batches: &[RecordBatch],
+    predicate: impl Fn(&datafusion::arrow::datatypes::Field) -> bool,
+    format_cell: impl Fn(&ArrayRef, usize) -> String,
+) -> Result<(datafusion::arrow::datatypes::SchemaRef, Vec<RecordBatch>), String> {
+    use datafusion::arrow::{
+        array::StringArray,
+        datatypes::{DataType, Field, Schema},
+    };
+    use std::sync::Arc;
+    let mask: Vec<bool> = schema.fields().iter().map(|f| predicate(f)).collect();
+    if !mask.iter().any(|&m| m) {
+        return Ok((schema.clone(), batches.to_vec()));
+    }
+    let fields: Vec<Field> = schema
+        .fields()
+        .iter()
+        .zip(&mask)
+        .map(|(f, &m)| {
+            if m {
+                Field::new(f.name(), DataType::Utf8, true)
+            } else {
+                f.as_ref().clone()
+            }
+        })
+        .collect();
+    let out_schema = Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone()));
+    let out_batches = batches
+        .iter()
+        .map(|batch| {
+            let cols: Vec<ArrayRef> = batch
+                .columns()
+                .iter()
+                .zip(&mask)
+                .map(|(col, &m)| {
+                    if m {
+                        let vals = (0..col.len())
+                            .map(|row| (!col.is_null(row)).then(|| format_cell(col, row)));
+                        Arc::new(vals.collect::<StringArray>()) as ArrayRef
+                    } else {
+                        col.clone()
+                    }
+                })
+                .collect();
+            RecordBatch::try_new(out_schema.clone(), cols).map_err(|e| e.to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((out_schema, out_batches))
+}
+
+/// Replace any column containing a tagged-struct union with its formatted active variant text
+/// for human-readable table printing.
+pub(crate) fn display_union_batches(
+    schema: &datafusion::arrow::datatypes::SchemaRef,
+    batches: &[RecordBatch],
+) -> Result<(datafusion::arrow::datatypes::SchemaRef, Vec<RecordBatch>), String> {
+    format_columns(schema, batches, contains_union, cell)
+}
+
 fn cell(array: &ArrayRef, i: usize) -> String {
     if array.is_null(i) {
         return "NULL".into();
     }
-    use datafusion::arrow::{array::AsArray, datatypes::DataType::*};
+    use datafusion::arrow::{
+        array::{Array, AsArray},
+        datatypes::{DataType::*, Int8Type},
+    };
     let list = |values: ArrayRef| {
         let items = (0..values.len())
             .map(|i| cell(&values, i))
@@ -206,13 +285,34 @@ fn cell(array: &ArrayRef, i: usize) -> String {
     match array.data_type() {
         List(_) => list(array.as_list::<i32>().value(i)),
         LargeList(_) => list(array.as_list::<i64>().value(i)),
+        ListView(_) => list(array.as_list_view::<i32>().value(i)),
+        LargeListView(_) => list(array.as_list_view::<i64>().value(i)),
         FixedSizeList(_, _) => list(array.as_fixed_size_list().value(i)),
         Struct(fields) => {
             let inner = array.as_struct();
+            if avenger_sql::types::is_union_data_type(array.data_type()) {
+                let tags = inner.column(0).as_primitive::<Int8Type>();
+                if tags.is_null(i) {
+                    return "NULL".into();
+                }
+                if let Some(active) = usize::try_from(tags.value(i))
+                    .ok()
+                    .and_then(|t| t.checked_add(1))
+                    .and_then(|idx| inner.columns().get(idx))
+                {
+                    return cell(active, i);
+                }
+            }
             let items = fields
                 .iter()
                 .zip(inner.columns())
-                .map(|(field, column)| format!("{} AS {}", cell(column, i), field.name()))
+                .map(|(field, column)| {
+                    if field.name().is_empty() {
+                        cell(column, i)
+                    } else {
+                        format!("{} AS {}", cell(column, i), field.name())
+                    }
+                })
                 .collect::<Vec<_>>();
             format!("STRUCT({})", items.join(", "))
         }
@@ -384,5 +484,197 @@ impl Snapshot {
             }
         }
         Ok((Value::Object(fields), lines))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::display_union_batches;
+    use datafusion::arrow::{
+        array::{
+            Array, ArrayRef, AsArray, Int64Array, Int8Array, RecordBatch, StringViewArray,
+            StructArray,
+        },
+        buffer::NullBuffer,
+        datatypes::{DataType, Field, Fields, Schema},
+    };
+    use std::sync::Arc;
+
+    #[test]
+    fn formats_union_values_as_active_variant_not_internal_tag_struct() {
+        let idle_field = Field::new(
+            "_0",
+            DataType::Struct(Fields::from(vec![avenger_sql::types::literal_field(
+                "kind", "idle",
+            )])),
+            true,
+        );
+        let ready_field = Field::new(
+            "_1",
+            DataType::Struct(Fields::from(vec![
+                avenger_sql::types::literal_field("kind", "ready"),
+                Field::new("n", DataType::Int64, true),
+            ])),
+            true,
+        );
+        let union_field = avenger_sql::types::union_field("state", &[idle_field, ready_field]);
+        let DataType::Struct(union_fields) = union_field.data_type() else {
+            unreachable!()
+        };
+        let DataType::Struct(idle_fields) = union_fields[1].data_type() else {
+            unreachable!()
+        };
+        let DataType::Struct(ready_fields) = union_fields[2].data_type() else {
+            unreachable!()
+        };
+
+        let tags: ArrayRef = Arc::new(Int8Array::from(vec![0, 1, 0]));
+        let idle_col: ArrayRef = Arc::new(
+            StructArray::try_new(
+                idle_fields.clone(),
+                vec![Arc::new(StringViewArray::from(vec![Some("idle"), None, None]))],
+                Some(NullBuffer::from(vec![true, false, false])),
+            )
+            .unwrap(),
+        );
+        let ready_col: ArrayRef = Arc::new(
+            StructArray::try_new(
+                ready_fields.clone(),
+                vec![
+                    Arc::new(StringViewArray::from(vec![None, Some("ready"), None])),
+                    Arc::new(Int64Array::from(vec![None, Some(42), None])),
+                ],
+                Some(NullBuffer::from(vec![false, true, false])),
+            )
+            .unwrap(),
+        );
+        let union_arr: ArrayRef = Arc::new(
+            StructArray::try_new(
+                union_fields.clone(),
+                vec![tags, idle_col, ready_col],
+                Some(NullBuffer::from(vec![true, true, false])),
+            )
+            .unwrap(),
+        );
+
+        let schema = Arc::new(Schema::new(vec![union_field]));
+        let batch = RecordBatch::try_new(schema.clone(), vec![union_arr]).unwrap();
+        let (out_schema, out_batches) = display_union_batches(&schema, &[batch]).unwrap();
+        assert_eq!(out_schema.field(0).data_type(), &DataType::Utf8);
+        let col = out_batches[0].column(0).as_string::<i32>();
+        assert_eq!(col.value(0), "STRUCT('idle' AS kind)");
+        assert_eq!(col.value(1), "STRUCT('ready' AS kind, 42 AS n)");
+        assert!(col.is_null(2));
+    }
+
+    #[test]
+    fn formats_nested_and_edge_case_unions_without_panicking() {
+        use datafusion::arrow::array::{ListArray, ListViewArray};
+        use datafusion::arrow::buffer::{OffsetBuffer, ScalarBuffer};
+
+        let anon_field = Field::new(
+            "_0",
+            DataType::Struct(Fields::from(vec![Field::new("", DataType::Int64, true)])),
+            true,
+        );
+        let ready_field = Field::new(
+            "_1",
+            DataType::Struct(Fields::from(vec![avenger_sql::types::literal_field(
+                "kind", "ready",
+            )])),
+            true,
+        );
+        let union_field = avenger_sql::types::union_field("item", &[anon_field, ready_field]);
+        let DataType::Struct(u_fields) = union_field.data_type() else {
+            unreachable!()
+        };
+        let u_fields: Fields = std::iter::once(Arc::new(u_fields[0].as_ref().clone().with_nullable(true)))
+            .chain(u_fields.iter().skip(1).cloned())
+            .collect();
+        let union_field = Field::new("item", DataType::Struct(u_fields.clone()), true)
+            .with_metadata(union_field.metadata().clone());
+        let DataType::Struct(anon_fields) = u_fields[1].data_type() else {
+            unreachable!()
+        };
+        let DataType::Struct(ready_fields) = u_fields[2].data_type() else {
+            unreachable!()
+        };
+
+        let make_union = |tags: Vec<Option<i8>>, anons: Vec<Option<i64>>| -> ArrayRef {
+            let n = tags.len();
+            let valid_anon: Vec<bool> = tags.iter().map(|t| *t == Some(0)).collect();
+            let valid_ready: Vec<bool> = tags.iter().map(|t| *t == Some(1)).collect();
+            Arc::new(
+                StructArray::try_new(
+                    u_fields.clone(),
+                    vec![
+                        Arc::new(Int8Array::from(tags)),
+                        Arc::new(
+                            StructArray::try_new(
+                                anon_fields.clone(),
+                                vec![Arc::new(Int64Array::from(anons))],
+                                Some(NullBuffer::from(valid_anon)),
+                            )
+                            .unwrap(),
+                        ),
+                        Arc::new(
+                            StructArray::try_new(
+                                ready_fields.clone(),
+                                vec![Arc::new(StringViewArray::from(
+                                    valid_ready
+                                        .iter()
+                                        .map(|&v| v.then_some("ready"))
+                                        .collect::<Vec<_>>(),
+                                ))],
+                                Some(NullBuffer::from(valid_ready)),
+                            )
+                            .unwrap(),
+                        ),
+                    ],
+                    Some(NullBuffer::from(vec![true; n])),
+                )
+                .unwrap(),
+            )
+        };
+
+        // Row 0: anonymous field, Row 1: NULL tag, Row 2: negative tag (no overflow panic).
+        let edge_union = make_union(vec![Some(0), None, Some(-1)], vec![Some(7), None, None]);
+        let list_field = Field::new("l", DataType::List(Arc::new(union_field.clone())), true);
+        let list_arr: ArrayRef = Arc::new(ListArray::new(
+            Arc::new(union_field.clone()),
+            OffsetBuffer::new(ScalarBuffer::from(vec![0i32, 2, 2, 2])),
+            edge_union.slice(0, 2),
+            None,
+        ));
+        let lv_field = Field::new(
+            "lv",
+            DataType::ListView(Arc::new(union_field.clone())),
+            true,
+        );
+        let lv_arr: ArrayRef = Arc::new(ListViewArray::new(
+            Arc::new(union_field.clone()),
+            ScalarBuffer::from(vec![0i32, 0, 0]),
+            ScalarBuffer::from(vec![1i32, 0, 0]),
+            edge_union.slice(0, 1),
+            None,
+        ));
+        let mut meta = std::collections::HashMap::new();
+        meta.insert("k".to_string(), "v".to_string());
+        let schema = Arc::new(Schema::new_with_metadata(
+            vec![union_field, list_field, lv_field],
+            meta,
+        ));
+        let batch = RecordBatch::try_new(schema.clone(), vec![edge_union, list_arr, lv_arr])
+            .unwrap();
+        let (out_schema, out_batches) = display_union_batches(&schema, &[batch]).unwrap();
+        assert_eq!(out_schema.metadata().get("k").map(String::as_str), Some("v"));
+        let u_col = out_batches[0].column(0).as_string::<i32>();
+        assert_eq!(u_col.value(0), "STRUCT(7)");
+        assert_eq!(u_col.value(1), "NULL");
+        assert!(u_col.value(2).starts_with("STRUCT("));
+        let l_col = out_batches[0].column(1).as_string::<i32>();
+        assert_eq!(l_col.value(0), "[STRUCT(7), NULL]");
+        let lv_col = out_batches[0].column(2).as_string::<i32>();
+        assert_eq!(lv_col.value(0), "[STRUCT(7)]");
     }
 }

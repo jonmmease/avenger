@@ -749,6 +749,26 @@ pub(crate) fn type_test_expr(
     }
 }
 
+/// Compute the merged type of a shared field across struct-union variants.
+pub(crate) fn shared_field_ty(types: &[Ty]) -> Option<Ty> {
+    if types.iter().all(|t| t.is_narrow_string()) {
+        let mut unique: Vec<Ty> = Vec::new();
+        for f_ty in types {
+            for s in string_literals(f_ty) {
+                let lit_ty = Ty::StringLiteral(s.to_owned());
+                if !unique.iter().any(|u| same_type(u, &lit_ty)) {
+                    unique.push(lit_ty);
+                }
+            }
+        }
+        Ty::union(unique).ok()
+    } else {
+        let observed: Vec<(Ty, Option<&Expr>)> =
+            types.iter().map(|t| (t.clone(), None)).collect();
+        super::structure::positional_supertype(&observed)
+    }
+}
+
 /// Project a shared field `name` across all variants of a tagged-struct `Ty::Union` (or a
 /// narrowed subset `active_indices` of its variants).
 pub(crate) fn shared_field_expr(
@@ -797,25 +817,10 @@ pub(crate) fn shared_field_expr(
         .first()
         .map(|(_, n, _)| n.clone())
         .unwrap_or_else(|| name.to_owned());
-    let all_narrow_strings = entries.iter().all(|(_, _, f_ty)| f_ty.is_narrow_string());
-    let res_ty = if all_narrow_strings {
-        let mut unique: Vec<Ty> = Vec::new();
-        for (_, _, f_ty) in &entries {
-            for s in string_literals(f_ty) {
-                let lit_ty = Ty::StringLiteral(s.to_owned());
-                if !unique.iter().any(|u| same_type(u, &lit_ty)) {
-                    unique.push(lit_ty);
-                }
-            }
-        }
-        Ty::union(unique)?
-    } else {
-        let observed: Vec<(Ty, Option<_>)> =
-            entries.iter().map(|(_, _, t)| (t.clone(), None)).collect();
-        super::structure::positional_supertype(&observed).ok_or_else(|| {
-            format!("Shared field {name} has incompatible types across variants of {union_ty}")
-        })?
-    };
+    let field_tys: Vec<Ty> = entries.iter().map(|(_, _, t)| t.clone()).collect();
+    let res_ty = shared_field_ty(&field_tys).ok_or_else(|| {
+        format!("Shared field {name} has incompatible types across variants of {union_ty}")
+    })?;
     let union_field = union_ty.field("");
     let res_field = res_ty.field(&display_name);
     let null_out = null_of_field(&res_field);
