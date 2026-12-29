@@ -553,6 +553,15 @@ FROM pts |> AGGREGATE mark_geo_datashade(
         .expect("expected 3 antimeridian-filtered scatter points (150, 175, -170)");
     assert!((visible.size.as_vec(1, None)[0] - 48.0).abs() < 1e-4);
     assert!((fill_alpha(visible) - 0.6).abs() < 1e-2);
+    let avenger_color::ColorOrGradient::Color([r, _g, b, _a]) =
+        visible.fill.as_vec(visible.len as usize, None)[0]
+    else {
+        panic!("expected solid fill color");
+    };
+    assert!(
+        r < 0.65 && b > 0.65,
+        "expected mid-blue fill (not pale minimum), got [{r}, {_g}, {b}]"
+    );
 
     // Component stylesheet default applies when scatter overrides are omitted.
     let default_sql = "

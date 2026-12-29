@@ -1563,7 +1563,7 @@ BEGIN
                      |> AGGREGATE mark_geo_symbol(
                           longitude => longitude,
                           latitude => latitude,
-                          fill => fill(datum(1.0), scale => scale(type => 'linear', domain => [1.0, 2.0]), legend => FALSE),
+                          fill => fill(datum(1.5), scale => scale(type => 'linear', domain => [1.0, 2.0]), legend => FALSE),
                           detail => detail,
                           tools => layer_tools(tools),
                           size => scatter.size,
