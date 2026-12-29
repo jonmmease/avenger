@@ -39,6 +39,8 @@ fn shaders_compile_to_glsl_for_gles_and_webgl2() {
         include_str!("../src/marks/image_array.wgsl"),
     );
     let symbol_source = include_str!("../src/marks/symbol.wgsl");
+    let sdf_symbol_source = include_str!("../src/marks/sdf_symbol.wgsl");
+    let sdf_composite_source = include_str!("../src/marks/sdf_composite.wgsl");
 
     let versions = [
         ("webgl2-es300", glsl::Version::new_gles(300)),
@@ -52,10 +54,11 @@ fn shaders_compile_to_glsl_for_gles_and_webgl2() {
         ("desktop-330", glsl::Version::Desktop(330)),
     ];
 
-    for (shader_name, source, entry_points) in [
+    for (shader_name, source, has_srgb_override, entry_points) in [
         (
             "multi",
             multi_source,
+            true,
             vec![
                 (ShaderStage::Vertex, "vs_main"),
                 (ShaderStage::Fragment, "fs_main"),
@@ -65,6 +68,25 @@ fn shaders_compile_to_glsl_for_gles_and_webgl2() {
         (
             "symbol",
             symbol_source,
+            true,
+            vec![
+                (ShaderStage::Vertex, "vs_main"),
+                (ShaderStage::Fragment, "fs_main"),
+            ],
+        ),
+        (
+            "sdf_symbol",
+            sdf_symbol_source,
+            true,
+            vec![
+                (ShaderStage::Vertex, "vs_main"),
+                (ShaderStage::Fragment, "fs_main"),
+            ],
+        ),
+        (
+            "sdf_composite",
+            sdf_composite_source,
+            false,
             vec![
                 (ShaderStage::Vertex, "vs_main"),
                 (ShaderStage::Fragment, "fs_main"),
@@ -83,14 +105,14 @@ fn shaders_compile_to_glsl_for_gles_and_webgl2() {
 
         for (version_name, version) in versions {
             for &(stage, entry_point) in &entry_points {
-                let srgb_values: &[bool] = if entry_point == "fs_main" {
+                let srgb_values: &[bool] = if has_srgb_override && entry_point == "fs_main" {
                     &[false, true]
                 } else {
                     &[false]
                 };
                 for &srgb_target in srgb_values {
                     let mut constants = PipelineConstants::default();
-                    if entry_point == "fs_main" {
+                    if has_srgb_override && entry_point == "fs_main" {
                         constants.insert(
                             "srgb_target".to_string(),
                             if srgb_target { 1.0 } else { 0.0 },

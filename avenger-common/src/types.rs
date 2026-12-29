@@ -294,15 +294,7 @@ impl SymbolShape {
         // See https://github.com/vega/vega/blob/main/packages/vega-scenegraph/src/path/symbols.js
         Ok(match shape.to_ascii_lowercase().as_str() {
             "circle" => SymbolShape::Circle,
-            "square" => {
-                let mut builder = lyon_path::Path::builder();
-                builder.add_rectangle(
-                    &Box2D::new(Point2D::new(-0.5, -0.5), Point2D::new(0.5, 0.5)),
-                    Winding::Negative,
-                );
-                let path = builder.build();
-                SymbolShape::Path(path)
-            }
+            "square" => SymbolShape::Path(unit_square_path()),
             "cross" => {
                 let r = 0.5;
                 let s = r / 2.5;
@@ -522,6 +514,12 @@ impl SymbolShape {
         })
     }
 
+    /// Whether this shape is the built-in unit square (`[-0.5, 0.5]²`).
+    pub fn is_square(&self) -> bool {
+        static UNIT_SQUARE: std::sync::OnceLock<SymbolShape> = std::sync::OnceLock::new();
+        self == UNIT_SQUARE.get_or_init(|| SymbolShape::Path(unit_square_path()))
+    }
+
     pub fn as_path(&self) -> Cow<'_, lyon_path::Path> {
         match self {
             SymbolShape::Circle => {
@@ -540,6 +538,15 @@ impl TryInto<SymbolShape> for &str {
     fn try_into(self) -> Result<SymbolShape, Self::Error> {
         SymbolShape::from_vega_str(self)
     }
+}
+
+fn unit_square_path() -> lyon_path::Path {
+    let mut builder = lyon_path::Path::builder();
+    builder.add_rectangle(
+        &Box2D::new(Point2D::new(-0.5, -0.5), Point2D::new(0.5, 0.5)),
+        Winding::Negative,
+    );
+    builder.build()
 }
 
 #[cfg(test)]
