@@ -62,6 +62,8 @@ pub(crate) struct Variable {
     pub id: String,
     /// The field of its type, without a name: a geometry has its extension.
     pub ty: Field,
+    /// Compile-time struct field defaults attached to the variable's declared type.
+    pub struct_defaults: crate::aliases::StructDefaults,
     pub definition: TextRange,
     /// The `description` of its `OPTIONS`.
     pub description: Option<String>,
@@ -268,6 +270,8 @@ pub(crate) struct Param {
     /// Retain the declared spelling for diagnostics on concrete aliases.
     alias: Option<String>,
     pub ty: ParamTy,
+    /// Compile-time struct field defaults attached to the parameter's declared type.
+    pub struct_defaults: crate::aliases::StructDefaults,
     pub not_aggregate: bool,
     /// The value of a call that omits the argument, a literal in the parameter's type, which its
     /// `DEFAULT` gives.
@@ -370,6 +374,7 @@ pub(crate) struct TempFunction {
     pub kind: Kind,
     pub params: Vec<Param>,
     pub returns: Option<Ty>,
+    pub returns_defaults: crate::aliases::StructDefaults,
     /// An omitted RETURNS TABLE takes the schema of the specialized body.
     table_result: Option<ReturnTable>,
     /// The name of the caller's window of a window function, which its `OVER` gives.
@@ -754,23 +759,29 @@ impl Pass<'_> {
             .names()
             .filter_map(|name| Some((name.text()?, name.syntax().text_range())))
             .collect();
-        let mut declared = match declare.ty() {
-            Some(ty) => match self.type_args.state_type(&self.aliases, &ty) {
-                Ok(ty) => Some(ty),
+        let (mut declared, mut declared_defaults) = match declare.ty() {
+            Some(ty) => match self.type_args.state_type_with_defaults(&self.aliases, &ty) {
+                Ok((ty, defs)) => (Some(ty), defs),
                 Err(error) => {
                     self.error(error.range, error.message);
                     return Vec::new();
                 }
             },
-            None => None,
+            None => (None, crate::aliases::StructDefaults::None),
         };
+        if let Some(ty) = declared.as_ref().and_then(Ty::of_field) {
+            self.validate_struct_defaults(&ty, &declared_defaults);
+        }
         let empty = DFSchema::empty();
         let scope = Scope::constant(&empty, "DECLARE");
         let value = match declare.expr() {
             Some(expr) => {
                 let at = expr.syntax().text_range();
                 let want_ty = declared.as_ref().and_then(Ty::of_field);
-                let Some(planned) = self.typed_child(&expr, want_ty.as_ref(), scope) else {
+                let expected = want_ty
+                    .as_ref()
+                    .map(|t| super::expr::Expected::new(t, &declared_defaults));
+                let Some(planned) = self.typed_child(&expr, expected, scope) else {
                     return Vec::new();
                 };
                 if self.instance.is_some()
@@ -856,6 +867,7 @@ impl Pass<'_> {
                 name: name.clone(),
                 id: id.clone(),
                 ty: ty.clone(),
+                struct_defaults: std::mem::take(&mut declared_defaults),
                 definition,
                 description: description.clone(),
             });
@@ -1000,11 +1012,17 @@ impl Pass<'_> {
             _ => None,
         };
         let expected_ty = match variables.as_slice() {
-            [variable] => Ty::of_field(&variable.ty),
+            [variable] => Ty::of_field(&variable.ty).map(|t| (t, &variable.struct_defaults)),
             _ => None,
         };
         self.place(at, PlaceKind::Variable, &scope, expected);
-        let Some(value) = self.typed_child(&expr, expected_ty.as_ref(), scope) else {
+        let Some(value) = self.typed_child(
+            &expr,
+            expected_ty
+                .as_ref()
+                .map(|(t, d)| super::expr::Expected::new(t, d)),
+            scope,
+        ) else {
             return Vec::new();
         };
         let values: Vec<Expr> = match variables.len() {
@@ -2006,6 +2024,7 @@ impl Pass<'_> {
                             id: format!("${}", variable_placeholder(&text)),
                             name: text,
                             ty: ty.clone(),
+                            struct_defaults: crate::aliases::StructDefaults::None,
                             definition,
                             description: description.clone(),
                         }),
@@ -2239,10 +2258,18 @@ impl Pass<'_> {
                 );
                 return None;
             }
-            let ty = match parameter.param_type() {
+            let (ty, param_defaults) = match parameter.param_type() {
                 Some(ast::ParamType::SelectorType(s)) => {
                     if kind == Kind::Table {
-                        self.selector_type(&create.param_list()?, &parameter, &s, &mut generics)?
+                        (
+                            self.selector_type(
+                                &create.param_list()?,
+                                &parameter,
+                                &s,
+                                &mut generics,
+                            )?,
+                            crate::aliases::StructDefaults::None,
+                        )
                     } else if kind == Kind::Aggregate
                         && s.columns_kw().is_some()
                         && s.of_kw().is_none()
@@ -2265,26 +2292,31 @@ impl Pass<'_> {
                             Some(expr) => Some(self.parse_columns_default(&expr)?),
                             None => None,
                         };
-                        ParamTy::GroupColumns { ty, default }
+                        (
+                            ParamTy::GroupColumns { ty, default },
+                            crate::aliases::StructDefaults::None,
+                        )
                     } else {
                         return None;
                     }
                 }
-                Some(ast::ParamType::OutputNameType(_)) => {
+                Some(ast::ParamType::OutputNameType(_)) => (
                     ParamTy::OutputName(match parameter.expr() {
                         Some(e) => Some(self.output_name(&e, true)?),
                         None => None,
-                    })
-                }
+                    }),
+                    crate::aliases::StructDefaults::None,
+                ),
                 Some(ast::ParamType::Type(ty)) => {
                     let external =
                         create.js_language().is_some() || create.wasm_language().is_some();
-                    let resolved = if external {
-                        generics.pattern(self, &ty)?
+                    let (resolved, defs) = if external {
+                        generics.pattern_with_defaults(self, &ty)?
                     } else {
-                        generics.open_pattern(self, &ty)?
+                        generics.open_pattern_with_defaults(self, &ty)?
                     };
-                    ParamTy::Value(resolved)
+                    self.validate_struct_defaults(&resolved, &defs);
+                    (ParamTy::Value(resolved), defs)
                 }
                 Some(ast::ParamType::MeasureType(measure_ty)) => {
                     let inner = match measure_ty.ty() {
@@ -2301,10 +2333,14 @@ impl Pass<'_> {
                         }
                         None => None,
                     };
-                    ParamTy::Measure(inner)
+                    (ParamTy::Measure(inner), crate::aliases::StructDefaults::None)
                 }
-                Some(ast::ParamType::AnyType(_)) => ParamTy::Any,
-                Some(ast::ParamType::AnyTable(_)) => ParamTy::Table,
+                Some(ast::ParamType::AnyType(_)) => {
+                    (ParamTy::Any, crate::aliases::StructDefaults::None)
+                }
+                Some(ast::ParamType::AnyTable(_)) => {
+                    (ParamTy::Table, crate::aliases::StructDefaults::None)
+                }
                 Some(ast::ParamType::StreamType(_)) => return None,
                 None => return None,
             };
@@ -2327,7 +2363,7 @@ impl Pass<'_> {
                             None => return None,
                         }
                     }
-                    _ => match self.param_default(&default, &ty) {
+                    _ => match self.param_default(&default, &ty, &param_defaults) {
                         Some(default) => Some(default),
                         None => return None,
                     },
@@ -2351,6 +2387,7 @@ impl Pass<'_> {
                 name: param_name,
                 alias,
                 ty,
+                struct_defaults: param_defaults,
                 not_aggregate: parameter.aggregate_kw().is_some(),
                 default_syntax: parameter.expr(),
                 default_origin: parameter
@@ -2378,9 +2415,13 @@ impl Pass<'_> {
                 _ => None,
             }),
         )?;
-        let returns = match create.returns_clause().and_then(|r| r.ty()) {
-            Some(ty) => Some(generics.pattern(self, &ty)?),
-            None => None,
+        let (returns, returns_defaults) = match create.returns_clause().and_then(|r| r.ty()) {
+            Some(ty) => {
+                let (t, d) = generics.pattern_with_defaults(self, &ty)?;
+                self.validate_struct_defaults(&t, &d);
+                (Some(t), d)
+            }
+            None => (None, crate::aliases::StructDefaults::None),
         };
         let body = create.function_body()?;
         let crate::data::FunctionOptions {
@@ -2476,6 +2517,7 @@ impl Pass<'_> {
             kind,
             params,
             returns,
+            returns_defaults,
             table_result,
             window,
             mark_window,
@@ -3552,9 +3594,14 @@ impl Pass<'_> {
             }
             _ => None,
         };
+        let expected_ret = function
+            .returns
+            .as_ref()
+            .filter(|ty| !generic::symbolic(ty))
+            .map(|ty| super::expr::Expected::new(ty, &function.returns_defaults));
         let planned = self.with_body_rows(rows, |pass| {
             pass.in_body(function, bindings, records, bounds, group_columns, |pass| {
-                pass.expr(&expr, body_scope)
+                pass.typed_child(&expr, expected_ret, body_scope)
             })
         })?;
         let Some(returns) = &function.returns else {
@@ -3661,26 +3708,23 @@ impl Pass<'_> {
 
     /// The default of a parameter of the type `ty`: a literal, as GoogleSQL takes one, an array or
     /// a struct of literals, or a cast of one, in the parameter's type, or `None` with an error.
-    pub(super) fn param_default(&mut self, default: &ast::Expr, ty: &ParamTy) -> Option<Expr> {
-        fn literal(expr: &Expr) -> bool {
-            match expr {
-                Expr::Literal(..) => true,
-                Expr::Cast(cast) => literal(&cast.expr),
-                Expr::TryCast(cast) => literal(&cast.expr),
-                Expr::Negative(expr) => literal(expr),
-                // An array or a struct literal, which the analysis plans as a constructor.
-                Expr::ScalarFunction(function) => {
-                    matches!(function.name(), "make_array" | "struct" | "named_struct")
-                        && function.args.iter().all(literal)
-                }
-                _ => false,
-            }
-        }
+    pub(super) fn param_default(
+        &mut self,
+        default: &ast::Expr,
+        ty: &ParamTy,
+        defaults: &crate::aliases::StructDefaults,
+    ) -> Option<Expr> {
         let range = default.syntax().text_range();
         let empty = DFSchema::empty();
         let scope = Scope::constant(&empty, "a parameter's default");
-        let value = self.expr(default, scope)?;
-        if !literal(&value) {
+        let expected = match ty {
+            ParamTy::Value(want) if !generic::symbolic(want) && !want.contains_open_struct() => {
+                Some(super::expr::Expected::new(want, defaults))
+            }
+            _ => None,
+        };
+        let value = self.typed_child(default, expected, scope)?;
+        if !super::expr::is_literal_default(&value) {
             self.error(range, "Function parameter default value must be a literal");
             return None;
         }
@@ -4057,13 +4101,15 @@ impl Pass<'_> {
             strings.push((at, super::expr::string_literal(&expr)));
             // Pass the parameter's concrete type for contextual typing (e.g. `CASE` or `IF`
             // returning variants of a union parameter, or braced struct literals).
-            let expected_param_ty = match &param.ty {
-                ParamTy::Value(t) if !generic::symbolic(t) => Some(t),
+            let expected_param = match &param.ty {
+                ParamTy::Value(t) if !generic::symbolic(t) => {
+                    Some(super::expr::Expected::new(t, &param.struct_defaults))
+                }
                 _ => None,
             };
             // The record of the argument, before its coercion, which would hide its channel
             // function.
-            let planned = (self.typed_child(&expr, expected_param_ty, arg_scope)).and_then(|planned| {
+            let planned = (self.typed_child(&expr, expected_param, arg_scope)).and_then(|planned| {
                 let first = self.records.len();
                 let (value, record) =
                     self.argument_record(&function.name, &expr, planned, arg_scope)?;
@@ -4116,9 +4162,18 @@ impl Pass<'_> {
             }
             for param in &mut function.params {
                 match &mut param.ty {
-                    ParamTy::Value(t)
-                    | ParamTy::Measure(Some(t))
-                    | ParamTy::GroupColumns { ty: Some(t), .. } => {
+                    ParamTy::Value(t) => {
+                        let (ct, cd) = generic::concrete_with_defaults(
+                            self,
+                            t,
+                            &param.struct_defaults,
+                            &types,
+                            range,
+                        )?;
+                        *t = ct;
+                        param.struct_defaults = cd;
+                    }
+                    ParamTy::Measure(Some(t)) | ParamTy::GroupColumns { ty: Some(t), .. } => {
                         *t = generic::concrete(self, t, &types, range)?
                     }
                     _ => {}
@@ -4126,7 +4181,10 @@ impl Pass<'_> {
             }
             self.specialize_group_columns(&mut bound_group_cols, &types, range)?;
             if let Some(t) = &mut function.returns {
-                *t = generic::concrete(self, t, &types, range)?;
+                let (ct, cd) =
+                    generic::concrete_with_defaults(self, t, &function.returns_defaults, &types, range)?;
+                *t = ct;
+                function.returns_defaults = cd;
             }
             function.types = types;
         }

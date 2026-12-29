@@ -5,7 +5,7 @@ use crate::library::{
     Ty,
 };
 use crate::{
-    aliases::{Resolver, MAX_TYPE_DEPTH, MAX_TYPE_NODES},
+    aliases::{Resolver, StructDefaults, MAX_TYPE_DEPTH, MAX_TYPE_NODES},
     types::TypeError,
 };
 use avenger_sql_syntax::SyntaxNode;
@@ -48,17 +48,26 @@ impl TypeScope {
         aliases: &Resolver<'_>,
         syntax: &ast::Type,
     ) -> Result<datafusion::arrow::datatypes::Field, TypeError> {
+        self.state_type_with_defaults(aliases, syntax)
+            .map(|(f, _)| f)
+    }
+
+    pub(super) fn state_type_with_defaults(
+        &self,
+        aliases: &Resolver<'_>,
+        syntax: &ast::Type,
+    ) -> Result<(datafusion::arrow::datatypes::Field, StructDefaults), TypeError> {
         if self.0.is_empty() {
-            return aliases.resolve(syntax);
+            return aliases.resolve_with_defaults(syntax);
         }
-        let ty = self.resolve(aliases, syntax)?;
+        let (ty, defaults) = self.resolve_with_defaults(aliases, syntax)?;
         if has_chart(&ty) {
             return Err(TypeError::new(
                 syntax.range(),
                 "A chart cannot be a private state type",
             ));
         }
-        Ok(ty.field(""))
+        Ok((ty.field(""), defaults))
     }
 
     pub(super) fn resolve(
@@ -70,6 +79,15 @@ impl TypeScope {
         self.resolve_in(aliases, syntax, &mut left, 0)
     }
 
+    pub(super) fn resolve_with_defaults(
+        &self,
+        aliases: &Resolver<'_>,
+        syntax: &ast::Type,
+    ) -> Result<(Ty, StructDefaults), TypeError> {
+        let mut left = crate::aliases::MAX_TYPE_NODES;
+        self.resolve_in_with_defaults(aliases, syntax, &mut left, 0)
+    }
+
     pub(super) fn resolve_in(
         &self,
         aliases: &Resolver<'_>,
@@ -77,8 +95,19 @@ impl TypeScope {
         left: &mut usize,
         depth: usize,
     ) -> Result<Ty, TypeError> {
+        self.resolve_in_with_defaults(aliases, syntax, left, depth)
+            .map(|(ty, _)| ty)
+    }
+
+    pub(super) fn resolve_in_with_defaults(
+        &self,
+        aliases: &Resolver<'_>,
+        syntax: &ast::Type,
+        left: &mut usize,
+        depth: usize,
+    ) -> Result<(Ty, StructDefaults), TypeError> {
         let names = self.0.keys().collect::<Vec<_>>();
-        let (ty, checks) = aliases.pattern(syntax, &names)?;
+        let (ty, defaults, checks) = aliases.pattern_with_defaults(syntax, &names)?;
         let at = syntax.range();
         let lookup = |key: &str| self.0.get(key).and_then(Option::as_ref);
         // A discarded argument is checked in full but is not a child of
@@ -87,29 +116,31 @@ impl TypeScope {
         for check in checks {
             instantiate(&check, &lookup, &mut discarded, 0, at)?;
         }
-        let ty = instantiate(&ty, &lookup, left, depth, at)?;
+        let (ty, defaults) = instantiate_with_defaults(&ty, &defaults, &lookup, left, depth, at)?;
         check_constructor(syntax, &names, &ty)?;
-        Ok(ty)
+        Ok((ty, defaults))
     }
 
-    pub(super) fn resolve_struct_expr(
+    pub(super) fn resolve_struct_expr_with_defaults(
         &self,
         aliases: &Resolver<'_>,
         structure: &ast::StructExpr,
-    ) -> Result<Vec<(String, Ty)>, TypeError> {
+    ) -> Result<(Vec<(String, Ty)>, StructDefaults), TypeError> {
         let names = self.0.keys().collect::<Vec<_>>();
         let at = structure.range();
-        let (ty, checks) =
-            aliases.struct_entries_pattern(structure.struct_entries(), at, &names)?;
+        let (ty, defaults, checks) =
+            aliases.struct_entries_with_defaults(structure.struct_entries(), at, &names)?;
         let lookup = |key: &str| self.0.get(key).and_then(Option::as_ref);
         let mut discarded = MAX_TYPE_NODES;
         for check in checks {
             instantiate(&check, &lookup, &mut discarded, 0, at)?;
         }
         let mut left = MAX_TYPE_NODES;
-        match instantiate(&ty, &lookup, &mut left, 0, at)? {
-            Ty::Struct(fields) => Ok(fields),
-            _ => unreachable!("struct_entries_pattern always returns Ty::Struct"),
+        let (inst_ty, inst_defs) =
+            instantiate_with_defaults(&ty, &defaults, &lookup, &mut left, 0, at)?;
+        match inst_ty {
+            Ty::Struct(fields) => Ok((fields, inst_defs)),
+            _ => unreachable!("struct_entries_with_defaults always returns Ty::Struct"),
         }
     }
 }
@@ -123,11 +154,22 @@ fn instantiate<'a>(
     depth: usize,
     at: TextRange,
 ) -> Result<Ty, TypeError> {
+    instantiate_with_defaults(pattern, &StructDefaults::None, lookup, left, depth, at)
+        .map(|(ty, _)| ty)
+}
+
+fn instantiate_with_defaults<'a>(
+    pattern: &Ty,
+    defaults: &StructDefaults,
+    lookup: &impl Fn(&str) -> Option<&'a Ty>,
+    left: &mut usize,
+    depth: usize,
+    at: TextRange,
+) -> Result<(Ty, StructDefaults), TypeError> {
     if *left == 0 || depth > MAX_TYPE_DEPTH {
         return Err(TypeError::new(at, "Expanded type alias is too large"));
     }
     *left -= 1;
-    let mut child = |ty: &Ty| instantiate(ty, lookup, left, depth + 1, at);
     Ok(match pattern {
         Ty::Var(key) => {
             let value = lookup(key).ok_or_else(|| {
@@ -139,38 +181,88 @@ fn instantiate<'a>(
                 )
             })?;
             if matches!(value, Ty::Var(_)) {
-                return Ok(value.clone());
+                return Ok((value.clone(), StructDefaults::None));
             }
             *left += 1;
-            instantiate(value, lookup, left, depth, at)?
+            let ty = instantiate(value, lookup, left, depth, at)?;
+            (ty, StructDefaults::None)
         }
         Ty::Array(t) => {
-            let element = child(t)?;
+            let (element, el_defs) = instantiate_with_defaults(
+                t,
+                defaults.array_element(),
+                lookup,
+                left,
+                depth + 1,
+                at,
+            )?;
             if matches!(element, Ty::Array(_)) {
                 return Err(TypeError::new(at, "An array cannot hold arrays"));
             }
-            Ty::Array(Box::new(element))
+            let defs = if el_defs.is_none() {
+                StructDefaults::None
+            } else {
+                StructDefaults::Array(Box::new(el_defs))
+            };
+            (Ty::Array(Box::new(element)), defs)
         }
-        Ty::Struct(fields) => Ty::Struct(
-            fields
-                .iter()
-                .map(|(n, t)| Ok((n.clone(), child(t)?)))
-                .collect::<Result<_, TypeError>>()?,
-        ),
-        Ty::OpenStruct(fields) => Ty::OpenStruct(
-            fields
-                .iter()
-                .map(|(n, t)| Ok((n.clone(), child(t)?)))
-                .collect::<Result<_, TypeError>>()?,
+        Ty::Struct(fields) => {
+            let mut out_fields = Vec::with_capacity(fields.len());
+            let mut out_defs = Vec::with_capacity(fields.len());
+            let mut any_def = false;
+            let src_defs = defaults.struct_fields();
+            for (i, (n, t)) in fields.iter().enumerate() {
+                let (meta, child_defs) = match src_defs.and_then(|fs| fs.get(i)) {
+                    Some((_, m, cd)) => (m.clone(), cd),
+                    None => (None, &StructDefaults::None),
+                };
+                let (ft, fd) =
+                    instantiate_with_defaults(t, child_defs, lookup, left, depth + 1, at)?;
+                if meta.is_some() || !fd.is_none() {
+                    any_def = true;
+                }
+                out_fields.push((n.clone(), ft));
+                out_defs.push((n.clone(), meta, fd));
+            }
+            let defs = if any_def {
+                StructDefaults::Struct(out_defs)
+            } else {
+                StructDefaults::None
+            };
+            (Ty::Struct(out_fields), defs)
+        }
+        Ty::OpenStruct(fields) => (
+            Ty::OpenStruct(
+                fields
+                    .iter()
+                    .map(|(n, t)| {
+                        Ok((
+                            n.clone(),
+                            instantiate(t, lookup, left, depth + 1, at)?,
+                        ))
+                    })
+                    .collect::<Result<_, TypeError>>()?,
+            ),
+            StructDefaults::None,
         ),
         Ty::Union(variants) => {
-            let expanded = variants
-                .iter()
-                .map(child)
-                .collect::<Result<Vec<_>, TypeError>>()?;
-            Ty::union(expanded).map_err(|msg| TypeError::new(at, msg))?
+            let mut expanded = Vec::with_capacity(variants.len());
+            for (i, v) in variants.iter().enumerate() {
+                expanded.push(instantiate_with_defaults(
+                    v,
+                    defaults.union_variant(i),
+                    lookup,
+                    left,
+                    depth + 1,
+                    at,
+                )?);
+            }
+            let (ty, metas) = Ty::union_with_meta(expanded, StructDefaults::flatten_for_union)
+                .map_err(|msg| TypeError::new(at, msg))?;
+            let defs = StructDefaults::from_union(&ty, metas);
+            (ty, defs)
         }
-        _ => pattern.clone(),
+        _ => (pattern.clone(), StructDefaults::None),
     })
 }
 
@@ -536,25 +628,42 @@ impl Generics {
     }
 
     pub(super) fn pattern(&mut self, pass: &mut Pass<'_>, syntax: &ast::Type) -> Option<Ty> {
+        self.pattern_with_defaults(pass, syntax).map(|(ty, _)| ty)
+    }
+
+    pub(super) fn pattern_with_defaults(
+        &mut self,
+        pass: &mut Pass<'_>,
+        syntax: &ast::Type,
+    ) -> Option<(Ty, StructDefaults)> {
         let names = self.names.iter().map(|(n, _)| n).collect::<Vec<_>>();
-        let (ty, checks) = pass
+        let (ty, defaults, checks) = pass
             .aliases
-            .pattern(syntax, &names)
+            .pattern_with_defaults(syntax, &names)
             .map_err(|e| pass.error(e.range, e.message))
             .ok()?;
         self.checks.extend(checks);
-        Some(ty)
+        Some((ty, defaults))
     }
 
     pub(super) fn open_pattern(&mut self, pass: &mut Pass<'_>, syntax: &ast::Type) -> Option<Ty> {
+        self.open_pattern_with_defaults(pass, syntax)
+            .map(|(ty, _)| ty)
+    }
+
+    pub(super) fn open_pattern_with_defaults(
+        &mut self,
+        pass: &mut Pass<'_>,
+        syntax: &ast::Type,
+    ) -> Option<(Ty, StructDefaults)> {
         let names = self.names.iter().map(|(n, _)| n).collect::<Vec<_>>();
-        let (ty, checks) = pass
+        let (ty, defaults, checks) = pass
             .aliases
-            .open_pattern(syntax, &names)
+            .open_pattern_with_defaults(syntax, &names)
             .map_err(|e| pass.error(e.range, e.message))
             .ok()?;
         self.checks.extend(checks);
-        Some(ty)
+        Some((ty, defaults))
     }
 
     pub(super) fn resolve(
@@ -627,22 +736,33 @@ fn known(t: &Ty) -> bool {
     }
 }
 
+pub(super) fn concrete_with_defaults(
+    pass: &mut Pass<'_>,
+    pattern: &Ty,
+    defaults: &StructDefaults,
+    types: &Types,
+    at: TextRange,
+) -> Option<(Ty, StructDefaults)> {
+    let mut left = MAX_TYPE_NODES;
+    let (ty, inst_defaults) =
+        instantiate_with_defaults(pattern, defaults, &|name| types.get(name), &mut left, 0, at)
+            .map_err(|e| pass.error(e.range, e.message))
+            .ok()?;
+    if known(&ty) {
+        Some((ty, inst_defaults))
+    } else {
+        pass.error(at, format!("Cannot instantiate {pattern} as {ty}"));
+        None
+    }
+}
+
 pub(super) fn concrete(
     pass: &mut Pass<'_>,
     pattern: &Ty,
     types: &Types,
     at: TextRange,
 ) -> Option<Ty> {
-    let mut left = MAX_TYPE_NODES;
-    let ty = instantiate(pattern, &|name| types.get(name), &mut left, 0, at)
-        .map_err(|e| pass.error(e.range, e.message))
-        .ok()?;
-    if known(&ty) {
-        Some(ty)
-    } else {
-        pass.error(at, format!("Cannot instantiate {pattern} as {ty}"));
-        None
-    }
+    concrete_with_defaults(pass, pattern, &StructDefaults::None, types, at).map(|(ty, _)| ty)
 }
 
 #[derive(Default)]
@@ -816,8 +936,15 @@ pub(super) fn test_name(test: &ast::TypeTestExpr) -> Option<String> {
 
 impl Pass<'_> {
     pub(super) fn body_type(&mut self, syntax: &ast::Type) -> Option<Ty> {
+        self.body_type_with_defaults(syntax).map(|(ty, _)| ty)
+    }
+
+    pub(super) fn body_type_with_defaults(
+        &mut self,
+        syntax: &ast::Type,
+    ) -> Option<(Ty, StructDefaults)> {
         self.type_args
-            .resolve(&self.aliases, syntax)
+            .resolve_with_defaults(&self.aliases, syntax)
             .map_err(|e| self.error(e.range, e.message))
             .ok()
     }

@@ -5,6 +5,76 @@ use crate::library::Ty;
 use avenger_sql_syntax::TextRange;
 use std::{collections::BTreeMap, rc::Rc};
 
+/// Compile-time metadata attached to a named `STRUCT<...>` field (`DEFAULT`, `OPTIONS`).
+#[derive(Clone, Debug)]
+pub(crate) struct FieldMeta {
+    pub default: Option<ast::Expr>,
+    pub options: Option<ast::Options>,
+    #[allow(dead_code)]
+    pub description: Option<String>,
+    pub module: Option<Vec<String>>,
+}
+
+/// Tree-shaped compile-time defaults aligned structurally with a `Ty`.
+#[derive(Clone, Debug, Default)]
+pub(crate) enum StructDefaults {
+    #[default]
+    None,
+    Struct(Vec<(String, Option<FieldMeta>, StructDefaults)>),
+    Array(Box<StructDefaults>),
+    Union(Vec<StructDefaults>),
+}
+
+impl StructDefaults {
+    pub(crate) fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+
+    pub(crate) fn array_element(&self) -> &StructDefaults {
+        match self {
+            Self::Array(inner) => inner,
+            _ => &Self::None,
+        }
+    }
+
+    pub(crate) fn union_variant(&self, idx: usize) -> &StructDefaults {
+        match self {
+            Self::Union(vs) => vs.get(idx).unwrap_or(&Self::None),
+            _ => &Self::None,
+        }
+    }
+
+    pub(crate) fn struct_fields(&self) -> Option<&[(String, Option<FieldMeta>, StructDefaults)]> {
+        match self {
+            Self::Struct(fs) => Some(fs),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn flatten_for_union(self, len: usize) -> Vec<StructDefaults> {
+        match self {
+            Self::Union(v) if v.len() == len => v,
+            _ => vec![Self::None; len],
+        }
+    }
+
+    pub(crate) fn from_union(ty: &Ty, metas: Vec<StructDefaults>) -> Self {
+        if metas.iter().all(Self::is_none) {
+            Self::None
+        } else if matches!(ty, Ty::Union(_)) {
+            Self::Union(metas)
+        } else {
+            metas.into_iter().next().unwrap_or_default()
+        }
+    }
+
+    pub(crate) fn has_field_default(&self, idx: usize) -> bool {
+        self.struct_fields()
+            .and_then(|fs| fs.get(idx))
+            .is_some_and(|(_, meta, _)| meta.as_ref().is_some_and(|m| m.default.is_some()))
+    }
+}
+
 #[derive(Clone)]
 struct Shape(Rc<Node>);
 
@@ -18,8 +88,9 @@ struct Node {
 enum Kind {
     Slot(usize),
     Leaf(Ty),
+    ClosedUnion(Ty, Vec<StructDefaults>),
     Array(Shape),
-    Struct(Vec<(String, Shape)>),
+    Struct(Vec<(String, Shape, Option<FieldMeta>)>),
     OpenStruct(Vec<(String, Shape)>),
     Union(Vec<Shape>),
 }
@@ -50,7 +121,12 @@ impl Shape {
                 }
                 include(t);
             }
-            Kind::Struct(fields) | Kind::OpenStruct(fields) => {
+            Kind::Struct(fields) => {
+                for (_, t, _) in fields {
+                    include(t);
+                }
+            }
+            Kind::OpenStruct(fields) => {
                 for (_, t) in fields {
                     include(t);
                 }
@@ -79,10 +155,20 @@ impl Shape {
                 ));
             }
             if !open {
-                let lowered: Vec<Ty> = variants.iter().map(|v| v.lower(&[])).collect();
-                let canonical = Ty::union(lowered).map_err(|msg| TypeError::new(at, msg))?;
+                let items: Vec<(Ty, StructDefaults)> = variants
+                    .iter()
+                    .map(|v| (v.lower(&[]), v.defaults()))
+                    .collect();
+                let (canonical, metas) =
+                    Ty::union_with_meta(items, StructDefaults::flatten_for_union)
+                        .map_err(|msg| TypeError::new(at, msg))?;
+                let next_kind = if metas.iter().all(StructDefaults::is_none) {
+                    Kind::Leaf(canonical)
+                } else {
+                    Kind::ClosedUnion(canonical, metas)
+                };
                 return Ok(Self(Rc::new(Node {
-                    kind: Kind::Leaf(canonical),
+                    kind: next_kind,
                     size,
                     depth,
                     open: false,
@@ -107,7 +193,7 @@ impl Shape {
             Kind::Struct(fields) => Kind::Struct(
                 fields
                     .iter()
-                    .map(|(name, t)| Ok((name.clone(), t.apply(args, at)?)))
+                    .map(|(name, t, meta)| Ok((name.clone(), t.apply(args, at)?, meta.clone())))
                     .collect::<Result<_>>()?,
             ),
             Kind::OpenStruct(fields) => Kind::OpenStruct(
@@ -122,7 +208,7 @@ impl Shape {
                     .map(|t| t.apply(args, at))
                     .collect::<Result<_>>()?,
             ),
-            Kind::Leaf(_) => unreachable!(),
+            Kind::Leaf(_) | Kind::ClosedUnion(..) => unreachable!(),
         };
         Self::new(kind, at)
     }
@@ -130,12 +216,12 @@ impl Shape {
     fn lower(&self, names: &[&String]) -> Ty {
         match &self.0.kind {
             Kind::Slot(i) => Ty::Var(names[*i].clone()),
-            Kind::Leaf(t) => t.clone(),
+            Kind::Leaf(t) | Kind::ClosedUnion(t, _) => t.clone(),
             Kind::Array(t) => Ty::Array(Box::new(t.lower(names))),
             Kind::Struct(fields) => Ty::Struct(
                 fields
                     .iter()
-                    .map(|(name, t)| (name.clone(), t.lower(names)))
+                    .map(|(name, t, _)| (name.clone(), t.lower(names)))
                     .collect(),
             ),
             Kind::OpenStruct(fields) => Ty::OpenStruct(
@@ -154,11 +240,58 @@ impl Shape {
     fn contains_open_struct(&self) -> bool {
         match &self.0.kind {
             Kind::OpenStruct(_) => true,
-            Kind::Leaf(t) => t.contains_open_struct(),
+            Kind::Leaf(t) | Kind::ClosedUnion(t, _) => t.contains_open_struct(),
             Kind::Array(t) => t.contains_open_struct(),
-            Kind::Struct(fields) => fields.iter().any(|(_, t)| t.contains_open_struct()),
+            Kind::Struct(fields) => fields.iter().any(|(_, t, _)| t.contains_open_struct()),
             Kind::Union(variants) => variants.iter().any(Shape::contains_open_struct),
             Kind::Slot(_) => false,
+        }
+    }
+
+    fn defaults(&self) -> StructDefaults {
+        match &self.0.kind {
+            Kind::Slot(_) | Kind::Leaf(_) | Kind::OpenStruct(_) => StructDefaults::None,
+            Kind::Array(t) => {
+                let inner = t.defaults();
+                if inner.is_none() {
+                    StructDefaults::None
+                } else {
+                    StructDefaults::Array(Box::new(inner))
+                }
+            }
+            Kind::Struct(fields) => {
+                let mut any = false;
+                let mut out = Vec::with_capacity(fields.len());
+                for (name, t, meta) in fields {
+                    let child = t.defaults();
+                    if meta.is_some() || !child.is_none() {
+                        any = true;
+                    }
+                    out.push((name.clone(), meta.clone(), child));
+                }
+                if any {
+                    StructDefaults::Struct(out)
+                } else {
+                    StructDefaults::None
+                }
+            }
+            Kind::Union(variants) => {
+                let ds: Vec<StructDefaults> = variants.iter().map(Shape::defaults).collect();
+                if ds.iter().all(StructDefaults::is_none) {
+                    StructDefaults::None
+                } else {
+                    StructDefaults::Union(ds)
+                }
+            }
+            Kind::ClosedUnion(ty, defs) => {
+                if defs.iter().all(StructDefaults::is_none) {
+                    StructDefaults::None
+                } else if matches!(ty, Ty::Union(_)) {
+                    StructDefaults::Union(defs.clone())
+                } else {
+                    defs.first().cloned().unwrap_or_default()
+                }
+            }
         }
     }
 
@@ -168,12 +301,11 @@ impl Shape {
         }
         match &self.0.kind {
             Kind::Slot(i) => used[*i] = true,
-            Kind::Struct(fields) | Kind::OpenStruct(fields) => {
-                fields.iter().for_each(|(_, t)| t.mark(used))
-            }
+            Kind::Struct(fields) => fields.iter().for_each(|(_, t, _)| t.mark(used)),
+            Kind::OpenStruct(fields) => fields.iter().for_each(|(_, t)| t.mark(used)),
             Kind::Array(t) => t.mark(used),
             Kind::Union(variants) => variants.iter().for_each(|t| t.mark(used)),
-            Kind::Leaf(_) => {}
+            Kind::Leaf(_) | Kind::ClosedUnion(..) => {}
         }
     }
 }
@@ -246,6 +378,7 @@ struct Compiler<'a, 'm> {
     aliases: &'a Resolver<'m>,
     active: Vec<ast::CreateTypeStmt>,
     allow_open: bool,
+    current_module: Option<Vec<String>>,
 }
 
 impl Compiler<'_, '_> {
@@ -383,22 +516,23 @@ impl Compiler<'_, '_> {
         depth: usize,
     ) -> Result<Kind> {
         let mut siblings = 0usize;
-        let mut fields: Vec<(String, Shape)> = Vec::new();
+        let mut fields: Vec<(String, Shape, Option<FieldMeta>)> = Vec::new();
         let mut check_duplicates = is_open;
-        let mut push_field = |name: String, shape: Shape, at: TextRange| -> Result<()> {
-            if is_open && name.is_empty() {
-                return Err(TypeError::new(
-                    at,
-                    "Every field in an open STRUCT<..., ...> bound must have a name",
-                ));
-            }
-            siblings += shape.0.size;
-            if siblings > MAX_TYPE_NODES {
-                return Err(limit(range));
-            }
-            fields.push((name, shape));
-            Ok(())
-        };
+        let mut push_field =
+            |name: String, shape: Shape, meta: Option<FieldMeta>, at: TextRange| -> Result<()> {
+                if is_open && name.is_empty() {
+                    return Err(TypeError::new(
+                        at,
+                        "Every field in an open STRUCT<..., ...> bound must have a name",
+                    ));
+                }
+                siblings += shape.0.size;
+                if siblings > MAX_TYPE_NODES {
+                    return Err(limit(range));
+                }
+                fields.push((name, shape, meta));
+                Ok(())
+            };
         for entry in entries {
             match entry {
                 ast::StructEntry::StructField(f) => {
@@ -419,7 +553,19 @@ impl Compiler<'_, '_> {
                         }
                         (None, None) => String::new(),
                     };
-                    push_field(name, shape, f.range())?;
+                    let meta = (f.expr().is_some() || f.options().is_some()).then(|| {
+                        let options = f.options();
+                        let description = options.as_ref().and_then(|o| {
+                            crate::data::description(Some(o), "a struct field", &mut Vec::new())
+                        });
+                        FieldMeta {
+                            default: f.expr(),
+                            options,
+                            description,
+                            module: self.current_module.clone(),
+                        }
+                    });
+                    push_field(name, shape, meta, f.range())?;
                 }
                 ast::StructEntry::StructSpread(spread) => {
                     check_duplicates = true;
@@ -438,7 +584,9 @@ impl Compiler<'_, '_> {
                                 "Cannot expand fields of a type parameter",
                             ));
                         }
-                        Kind::Union(_) | Kind::Leaf(Ty::Union(_)) => {
+                        Kind::Union(_)
+                        | Kind::ClosedUnion(..)
+                        | Kind::Leaf(Ty::Union(_)) => {
                             return Err(TypeError::new(
                                 spread.range(),
                                 "Cannot expand fields of a union type; only STRUCT types support `.*` expansion",
@@ -466,7 +614,7 @@ impl Compiler<'_, '_> {
                             }
                             if !source_fields
                                 .iter()
-                                .any(|(fn_, _)| fn_.eq_ignore_ascii_case(&name))
+                                .any(|(fn_, _, _)| fn_.eq_ignore_ascii_case(&name))
                             {
                                 return Err(TypeError::new(
                                     name_ref.range(),
@@ -475,18 +623,18 @@ impl Compiler<'_, '_> {
                             }
                         }
                     }
-                    for (name, shape) in source_fields {
+                    for (name, shape, meta) in source_fields {
                         if !name.is_empty() && except.contains(&name.to_ascii_lowercase()) {
                             continue;
                         }
-                        push_field(name.clone(), shape.clone(), spread.range())?;
+                        push_field(name.clone(), shape.clone(), meta.clone(), spread.range())?;
                     }
                 }
             }
         }
         if check_duplicates {
             let mut seen = std::collections::HashSet::new();
-            for (name, _) in &fields {
+            for (name, _, _) in &fields {
                 if !name.is_empty() && !seen.insert(name.to_ascii_lowercase()) {
                     let message = if is_open {
                         format!("Duplicate field {name} in open STRUCT bound")
@@ -498,7 +646,12 @@ impl Compiler<'_, '_> {
             }
         }
         Ok(if is_open {
-            Kind::OpenStruct(fields)
+            Kind::OpenStruct(
+                fields
+                    .into_iter()
+                    .map(|(n, s, _)| (n, s))
+                    .collect(),
+            )
         } else {
             Kind::Struct(fields)
         })
@@ -637,7 +790,11 @@ impl Compiler<'_, '_> {
                     let binding = resolved.binding;
                     let prefix_len = resolved.prefix_len;
                     let field_path = resolved.fields;
-                    let template = self.dependency(&binding.decl, depth + 1).map_err(|mut e| {
+                    let prev_module = self.current_module.clone();
+                    self.current_module = binding.module.clone().or(prev_module.clone());
+                    let dep_res = self.dependency(&binding.decl, depth + 1);
+                    self.current_module = prev_module;
+                    let template = dep_res.map_err(|mut e| {
                         if let Some(module) = &binding.module {
                             e.message = format!(
                                 "In {}.{}: {}",
@@ -680,8 +837,8 @@ impl Compiler<'_, '_> {
                         };
                         let mut matches = fields
                             .iter()
-                            .filter(|(fn_, _)| fn_.eq_ignore_ascii_case(&field_name));
-                        let Some((canonical, next)) = matches.next() else {
+                            .filter(|(fn_, _, _)| fn_.eq_ignore_ascii_case(&field_name));
+                        let Some((canonical, next, _meta)) = matches.next() else {
                             return Err(TypeError::new(
                                 field_range,
                                 format!("Struct has no field named {field_name}"),
@@ -710,6 +867,7 @@ impl Resolver<'_> {
             aliases: self,
             active: vec![],
             allow_open: false,
+            current_module: None,
         }
     }
 
@@ -717,15 +875,24 @@ impl Resolver<'_> {
     // resulting shape contributes evidence. Erased arguments are checked
     // independently once the variables they read become concrete.
     pub(crate) fn pattern(&self, ty: &ast::Type, names: &[&String]) -> Result<(Ty, Vec<Ty>)> {
-        self.pattern_with_open(ty, names, false)
+        let (ty, _, checks) = self.pattern_with_open_and_defaults(ty, names, false)?;
+        Ok((ty, checks))
     }
 
-    pub(crate) fn struct_entries_pattern(
+    pub(crate) fn pattern_with_defaults(
+        &self,
+        ty: &ast::Type,
+        names: &[&String],
+    ) -> Result<(Ty, StructDefaults, Vec<Ty>)> {
+        self.pattern_with_open_and_defaults(ty, names, false)
+    }
+
+    pub(crate) fn struct_entries_with_defaults(
         &self,
         entries: impl Iterator<Item = ast::StructEntry>,
         range: TextRange,
         names: &[&String],
-    ) -> Result<(Ty, Vec<Ty>)> {
+    ) -> Result<(Ty, StructDefaults, Vec<Ty>)> {
         let slots = names
             .iter()
             .enumerate()
@@ -746,20 +913,25 @@ impl Resolver<'_> {
         let shape = Shape::new(kind, range)?;
         Ok((
             shape.lower(names),
+            shape.defaults(),
             expansion.checks.iter().map(|t| t.lower(names)).collect(),
         ))
     }
 
-    pub(crate) fn open_pattern(&self, ty: &ast::Type, names: &[&String]) -> Result<(Ty, Vec<Ty>)> {
-        self.pattern_with_open(ty, names, true)
+    pub(crate) fn open_pattern_with_defaults(
+        &self,
+        ty: &ast::Type,
+        names: &[&String],
+    ) -> Result<(Ty, StructDefaults, Vec<Ty>)> {
+        self.pattern_with_open_and_defaults(ty, names, true)
     }
 
-    fn pattern_with_open(
+    fn pattern_with_open_and_defaults(
         &self,
         ty: &ast::Type,
         names: &[&String],
         allow_open: bool,
-    ) -> Result<(Ty, Vec<Ty>)> {
+    ) -> Result<(Ty, StructDefaults, Vec<Ty>)> {
         let slots = names
             .iter()
             .enumerate()
@@ -771,6 +943,7 @@ impl Resolver<'_> {
         let shape = compiler.expand(ty, &slots, false, &mut expansion, 0)?;
         Ok((
             shape.lower(names),
+            shape.defaults(),
             expansion.checks.iter().map(|t| t.lower(names)).collect(),
         ))
     }
@@ -778,10 +951,15 @@ impl Resolver<'_> {
     /// A nullable field without a name of the type `ty`, with its aliases expanded. The field of
     /// a `GEOMETRY` has its extension.
     pub fn resolve(&self, ty: &ast::Type) -> Result<Field> {
+        let (field, _) = self.resolve_with_defaults(ty)?;
+        Ok(field)
+    }
+
+    pub(crate) fn resolve_with_defaults(&self, ty: &ast::Type) -> Result<(Field, StructDefaults)> {
         let shape =
             self.compiler()
                 .expand(ty, &Slots::new(), false, &mut Expansion::default(), 0)?;
-        Ok(shape.lower(&[]).field(""))
+        Ok((shape.lower(&[]).field(""), shape.defaults()))
     }
 
     // Only declarations usable by their bare name have a concrete default shape.
@@ -790,12 +968,25 @@ impl Resolver<'_> {
         if t.required != 0 {
             return None;
         }
-        Some(
-            t.instantiate(vec![], decl.range(), &mut Expansion::default())
-                .ok()?
-                .lower(&[])
-                .field(""),
-        )
+        let shape = t
+            .instantiate(vec![], decl.range(), &mut Expansion::default())
+            .ok()?;
+        Some(shape.lower(&[]).field(""))
+    }
+
+    pub(crate) fn template_body_with_defaults(
+        &self,
+        decl: &ast::CreateTypeStmt,
+    ) -> Result<(Ty, StructDefaults)> {
+        let names: Vec<String> = decl
+            .alias_param_list()
+            .into_iter()
+            .flat_map(|l| l.alias_params())
+            .filter_map(|p| Some(p.name()?.text()?.to_ascii_uppercase()))
+            .collect();
+        let name_refs: Vec<&String> = names.iter().collect();
+        let template = self.compiler().template(decl)?;
+        Ok((template.body.lower(&name_refs), template.body.defaults()))
     }
 
     pub(super) fn description(

@@ -2117,9 +2117,25 @@ qualified alias to refer to that concrete type.
 in any order. A missing `y` produces `Missing field y`. Write `y: NULL` for a null value.
 Fields take their declared types and appear in declaration order. `STRUCT { x: 1, y: 2 }`
 infers two integer fields in source order. A typed `STRUCT<x INT64, y INT64> { y: 2, x: 1 }`
-matches fields by name and returns them in declaration order. Use bare braces only for a typed field, a typed array element
-such as `ARRAY<Vec2>[{ x: 3, y: 4 }]`, or the operand of a cast to a struct. In a call
-or assignment, name the constructor explicitly.
+matches fields by name and returns them in declaration order. Bare braces `{ ... }` work
+wherever a target struct or union type is expected: `DECLARE`, `SET`, function, component,
+and tool call arguments and defaults, `RETURNS`, typed arrays such as `ARRAY<Vec2>[{ x: 3, y: 4 }]`,
+typed struct fields, `CAST` and `SAFE_CAST` targets, `CASE`, `IF`, `MATCH` arms, and `INSERT INTO` rows.
+An untyped `STRUCT {}` remains an error.
+
+Named struct fields accept optional literal defaults and metadata:
+`STRUCT<size FLOAT64 DEFAULT 10.0 OPTIONS (description = 'Symbol size.')>`. Defaults must
+be constant literals assignable to the field type (including `{}` when the field's type
+has defaults or singleton literals). Unnamed fields, open-bound `...` fields, and singleton
+literal fields reject `DEFAULT` (and unnamed fields reject `OPTIONS`). In generic aliases,
+a type-parameter field accepts only `DEFAULT NULL` (as in `Box<T> AS STRUCT<val T DEFAULT NULL>`).
+`OPTIONS` accepts `description = '...'` for editor docs and completion popups. Defaults
+propagate through `Alias.*` and `Alias.* EXCEPT (...)` spreads and single-field projections;
+omitting a defaulted field in `NEW`, typed `STRUCT<...> { ... }`, or target-typed `{ ... }`
+fills its declared default, while strict fields without defaults remain required. Union
+constructors still require explicit discriminant literals, and ambiguous variants differing
+only in defaulted fields are errors. Struct `MATCH` destructuring remains closed even when
+a struct declares defaults; use `...` to ignore omitted fields.
 
 A type alias can stand anywhere its expansion can, including in a table schema, a generic
 bound or the right side of a type test. Inside `STRUCT<...>`, `Alias.*` expands all fields

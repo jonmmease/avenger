@@ -217,7 +217,18 @@ impl Ty {
     }
 
     /// Build a canonical, flattened, deduplicated closed union type.
-    pub fn union(raw: Vec<Ty>) -> Result<Ty, String> {
+    pub(crate) fn union(raw: Vec<Ty>) -> Result<Ty, String> {
+        let items = raw.into_iter().map(|t| (t, ())).collect();
+        let (ty, _) = Self::union_with_meta(items, |(), len| vec![(); len])?;
+        Ok(ty)
+    }
+
+    /// Build a canonical, flattened, deduplicated closed union type while keeping per-variant
+    /// metadata aligned with canonical variant order.
+    pub fn union_with_meta<T>(
+        raw: Vec<(Ty, T)>,
+        mut flatten: impl FnMut(T, usize) -> Vec<T>,
+    ) -> Result<(Ty, Vec<T>), String> {
         fn normalize_interval(ty: Ty) -> Ty {
             match ty {
                 Ty::Calendar | Ty::Fixed => Ty::Interval,
@@ -231,41 +242,54 @@ impl Ty {
                 other => other,
             }
         }
-        fn collect(items: Vec<Ty>, out: &mut Vec<Ty>) {
-            for item in items {
+        fn collect<T>(
+            items: Vec<(Ty, T)>,
+            out: &mut Vec<(Ty, T)>,
+            flatten: &mut impl FnMut(T, usize) -> Vec<T>,
+        ) {
+            for (item, meta) in items {
                 match item {
-                    Ty::Union(nested) => collect(nested, out),
-                    other => out.push(normalize_interval(other)),
+                    Ty::Union(nested) => {
+                        let metas = flatten(meta, nested.len());
+                        let pairs = nested.into_iter().zip(metas).collect();
+                        collect(pairs, out, flatten);
+                    }
+                    other => out.push((normalize_interval(other), meta)),
                 }
             }
         }
-        let mut flat = Vec::new();
-        collect(raw, &mut flat);
+        let mut flat: Vec<(Ty, T)> = Vec::new();
+        collect(raw, &mut flat, &mut flatten);
         if flat.is_empty() {
             return Err("Union type requires at least one alternative".to_string());
         }
-        if flat.iter().any(Ty::contains_open_struct) {
+        if flat.iter().any(|(v, _)| v.contains_open_struct()) {
             return Err("Union type cannot contain an open STRUCT<..., ...> bound".to_string());
         }
         // Only reject symbolic overlap/duplicates on concrete types; if any variant contains
         // a type variable, keep flattened order until substitution.
-        if flat.iter().any(Ty::has_type_var) {
-            return Ok(if flat.len() == 1 {
-                flat.pop().unwrap()
+        if flat.iter().any(|(v, _)| v.has_type_var()) {
+            let (tys, metas): (Vec<_>, Vec<_>) = flat.into_iter().unzip();
+            let ty = if tys.len() == 1 {
+                tys.into_iter().next().unwrap()
             } else {
-                Ty::Union(flat)
-            });
+                Ty::Union(tys)
+            };
+            return Ok((ty, metas));
         }
-        flat.sort_by_cached_key(canonical_sort_key);
+        flat.sort_by_cached_key(|(v, _)| canonical_sort_key(v));
         for pair in flat.windows(2) {
-            if same_type(&pair[0], &pair[1]) {
-                return Err(format!("Duplicate alternative `{}` in union type", pair[1]));
+            if same_type(&pair[0].0, &pair[1].0) {
+                return Err(format!(
+                    "Duplicate alternative `{}` in union type",
+                    pair[1].0
+                ));
             }
         }
-        let has_string = flat.iter().any(|v| *v == Ty::String);
+        let has_string = flat.iter().any(|(v, _)| *v == Ty::String);
         if has_string {
-            if let Some(Ty::StringLiteral(s)) =
-                flat.iter().find(|v| matches!(v, Ty::StringLiteral(_)))
+            if let Some((Ty::StringLiteral(s), _)) =
+                flat.iter().find(|(v, _)| matches!(v, Ty::StringLiteral(_)))
             {
                 return Err(format!(
                     "Union type cannot combine STRING with string literal {}",
@@ -276,11 +300,13 @@ impl Ty {
         if flat.len() > 128 {
             return Err("Union type cannot have more than 128 variants".to_string());
         }
-        if flat.len() == 1 {
-            Ok(flat.pop().unwrap())
+        let (tys, metas): (Vec<_>, Vec<_>) = flat.into_iter().unzip();
+        let ty = if tys.len() == 1 {
+            tys.into_iter().next().unwrap()
         } else {
-            Ok(Ty::Union(flat))
-        }
+            Ty::Union(tys)
+        };
+        Ok((ty, metas))
     }
 
     /// Whether this type or any nested field/element contains a generic type variable.

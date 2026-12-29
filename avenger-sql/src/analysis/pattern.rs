@@ -829,7 +829,7 @@ impl Pass<'_> {
     pub(super) fn match_expr_typed(
         &mut self,
         m: &ast::MatchExpr,
-        expected: Option<&Ty>,
+        expected: Option<super::expr::Expected<'_>>,
         scope: Scope,
     ) -> Option<Expr> {
         let range = m.syntax().text_range();
@@ -988,7 +988,7 @@ impl Pass<'_> {
         all_values.extend(otherwise.clone());
         let (mut values, ty) = self.unify_branch_results(
             all_values,
-            expected,
+            expected.map(|e| e.ty),
             &origin_candidates,
             range,
             "The results of MATCH",

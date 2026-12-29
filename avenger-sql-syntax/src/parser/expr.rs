@@ -1661,7 +1661,9 @@ impl Parser<'_> {
                 break;
             }
             let named = self.at_ident()
-                && !matches!(self.nth(1), DOT | COMMA | GT | L_PAREN | LT | BIT_OR);
+                && !matches!(self.nth(1), DOT | COMMA | GT | L_PAREN | LT | BIT_OR)
+                && !self.keyword_at(1, "DEFAULT")
+                && !self.keyword_at(1, "OPTIONS");
             let marker = self.start();
             if named {
                 self.name(NameRole::Field);
@@ -1675,6 +1677,12 @@ impl Parser<'_> {
                 }
                 marker.complete(self, STRUCT_SPREAD);
             } else {
+                if self.eat_keyword("DEFAULT") {
+                    self.expr_at(ADDITIVE);
+                }
+                if self.at_keyword("OPTIONS") {
+                    self.options();
+                }
                 marker.complete(self, STRUCT_FIELD);
             }
             if !self.eat(COMMA) || self.at_list_close() {

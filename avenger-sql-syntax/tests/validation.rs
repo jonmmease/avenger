@@ -530,3 +530,42 @@ fn tools_parameter_valid_on_mark_and_component() {
         );
     }
 }
+
+#[test]
+fn struct_field_defaults_and_options_validation() {
+    use avenger_sql_syntax::{format, Role};
+    for sql in [
+        "CREATE TYPE Opts AS STRUCT<a INT64 DEFAULT 1, b STRING DEFAULT 'x' OPTIONS (description = 'd')>;",
+        "CREATE TYPE Nested AS STRUCT<sub STRUCT<a INT64 DEFAULT 1>>;",
+        "CREATE TYPE Cmp AS STRUCT<ok BOOL DEFAULT (1 < 2)>;",
+        "CREATE TYPE EnumField AS STRUCT<kind 'a' | 'b' DEFAULT 'a'>;",
+        "CREATE TYPE UnionField AS STRUCT<u INT64 | STRING DEFAULT 1>;",
+        "FROM t |> SELECT STRUCT<a INT64 DEFAULT 1, b STRING OPTIONS (description = 'b')> { a: 2 };",
+    ] {
+        let parsed = parse(sql);
+        assert!(parsed.ok(), "{sql}: {:?}", parsed.diagnostics());
+        let formatted = format::format(sql, Role::Script);
+        assert!(parse(&formatted).ok(), "{formatted}: {:?}", parse(&formatted).diagnostics());
+        assert_eq!(formatted, format::format(&formatted, Role::Script));
+    }
+
+    for (sql, want) in [
+        ("CREATE TYPE Bad AS STRUCT<INT64 DEFAULT 1>;", "Unnamed struct field"),
+        ("CREATE TYPE Bad AS STRUCT<INT64 OPTIONS (description = 'x')>;", "Unnamed struct field"),
+        (
+            "CREATE FUNCTION f(s STRUCT<a INT64 DEFAULT 1, ...>) AS (s.a);",
+            "Open STRUCT<..., ...> bound field",
+        ),
+        (
+            "CREATE TYPE Bad AS STRUCT<kind 'a' DEFAULT 'a'>;",
+            "Singleton literal struct field",
+        ),
+    ] {
+        let parsed = parse(sql);
+        assert!(
+            parsed.diagnostics().iter().any(|d| d.message.contains(want)),
+            "{sql}: expected {want:?}, got {:?}",
+            parsed.diagnostics()
+        );
+    }
+}

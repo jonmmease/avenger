@@ -321,7 +321,11 @@ impl Pass<'_> {
                 let at = expr_ast.syntax().text_range();
                 let col_field = field_for(&actual_fields, col_name, col_ty);
                 let target_ty = crate::library::Ty::of_field(&col_field);
-                let planned = self.typed_child(expr_ast, target_ty.as_ref(), scope)?;
+                let planned = self.typed_child(
+                    expr_ast,
+                    target_ty.as_ref().map(super::expr::Expected::ty),
+                    scope,
+                )?;
                 let coerced = self.value_of_field(planned, &col_field, at, scope)?;
                 by_name.insert(col_name.to_ascii_lowercase(), coerced);
             }

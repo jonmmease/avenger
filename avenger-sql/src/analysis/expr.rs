@@ -3928,7 +3928,7 @@ impl Pass<'_> {
     fn case_typed(
         &mut self,
         case: &ast::CaseExpr,
-        expected: Option<&Ty>,
+        expected: Option<Expected<'_>>,
         scope: Scope,
     ) -> Option<Expr> {
         let range = case.syntax().text_range();
@@ -4063,7 +4063,7 @@ impl Pass<'_> {
         values.extend(otherwise.clone());
         let (mut values, ty) = self.unify_branch_results(
             values,
-            expected,
+            expected.map(|e| e.ty),
             &origin_candidates,
             range,
             "The results of CASE",
@@ -4135,12 +4135,20 @@ impl Pass<'_> {
     }
 
     pub(super) fn cast_target(&mut self, target: &ast::Type) -> Option<Ty> {
-        let ty = self.body_type(target)?;
+        self.cast_target_with_defaults(target).map(|(ty, _)| ty)
+    }
+
+    pub(super) fn cast_target_with_defaults(
+        &mut self,
+        target: &ast::Type,
+    ) -> Option<(Ty, crate::aliases::StructDefaults)> {
+        let (ty, defaults) = self.body_type_with_defaults(target)?;
         if super::generic::has_chart(&ty) {
             self.error(target.range(), "A chart cannot be a cast target");
             return None;
         }
-        Some(ty)
+        self.validate_struct_defaults(&ty, &defaults);
+        Some((ty, defaults))
     }
 
     fn cast(&mut self, cast_expr: &ast::CastExpr, scope: Scope) -> Option<Expr> {
@@ -4156,7 +4164,7 @@ impl Pass<'_> {
             );
             return None;
         }
-        let ty = self.cast_target(&target)?;
+        let (ty, defaults) = self.cast_target_with_defaults(&target)?;
         let operand = cast_expr.expr()?;
         let is_braced = unparen(operand.clone()).is_some_and(|e| {
             matches!(e, ast::Expr::BracedExpr(_))
@@ -4164,7 +4172,7 @@ impl Pass<'_> {
         });
         let hint = (!matches!(ty, Ty::Union(_) | Ty::StringLiteral(_))
             || (matches!(ty, Ty::Union(_)) && is_braced))
-            .then_some(&ty);
+            .then(|| Expected::new(&ty, &defaults));
         let value = self.typed_child(&operand, hint, scope)?;
         let from_field = self.field_of(&value, scope)?;
         let from = from_field.data_type().clone();
@@ -4330,28 +4338,46 @@ impl Pass<'_> {
     fn array_typed(
         &mut self,
         array: &ast::ArrayExpr,
-        expected: Option<&Ty>,
+        expected: Option<Expected<'_>>,
         scope: Scope,
     ) -> Option<Expr> {
         let range = array.syntax().text_range();
 
-        let declared = match array.ty() {
-            Some(ty) => Some(self.body_type(&ty)?),
+        let declared: Option<(Ty, crate::aliases::StructDefaults)> = match array.ty() {
+            Some(ty) => {
+                let (t, d) = self.body_type_with_defaults(&ty)?;
+                self.validate_struct_defaults(&t, &d);
+                Some((t, d))
+            }
             None => match expected {
-                Some(Ty::Array(el))
-                    if matches!(el.as_ref(), Ty::Union(_) | Ty::StringLiteral(_)) =>
-                {
-                    Some((**el).clone())
-                }
-                _ => None,
+                Some(exp) => match exp.ty {
+                    Ty::Array(el)
+                        if matches!(
+                            el.as_ref(),
+                            Ty::Struct(_) | Ty::Union(_) | Ty::StringLiteral(_)
+                        ) || !exp.defaults.array_element().is_none() =>
+                    {
+                        Some(((**el).clone(), exp.defaults.array_element().clone()))
+                    }
+                    _ => None,
+                },
+                None => None,
             },
         };
         let elements: Vec<Expr> = array
             .exprs()
-            .map(|e| self.typed_child(&e, declared.as_ref(), scope))
+            .map(|e| {
+                self.typed_child(
+                    &e,
+                    declared
+                        .as_ref()
+                        .map(|(t, d)| Expected::new(t, d)),
+                    scope,
+                )
+            })
             .collect::<Option<_>>()?;
         scope.schema?;
-        let (elements, ty) = match declared {
+        let (elements, ty) = match declared.map(|(t, _)| t) {
             Some(ty) => {
                 let ty = if ty.has_general() {
                     let actual = elements
@@ -4396,13 +4422,56 @@ impl Pass<'_> {
             cast(make_array(elements), list_field.data_type().clone())
         })
     }
+}
 
+const NO_DEFAULTS: crate::aliases::StructDefaults = crate::aliases::StructDefaults::None;
+
+/// Expected contextual type paired with any compile-time struct field defaults/metadata.
+#[derive(Clone, Copy)]
+pub(super) struct Expected<'a> {
+    pub ty: &'a Ty,
+    pub defaults: &'a crate::aliases::StructDefaults,
+}
+
+impl<'a> Expected<'a> {
+    pub(super) fn new(ty: &'a Ty, defaults: &'a crate::aliases::StructDefaults) -> Self {
+        Self { ty, defaults }
+    }
+
+    pub(super) fn ty(ty: &'a Ty) -> Self {
+        Self {
+            ty,
+            defaults: &NO_DEFAULTS,
+        }
+    }
+}
+
+/// Whether `expr` is a compile-time literal default value (reused by `param_default` and
+/// struct field defaults).
+pub(super) fn is_literal_default(expr: &Expr) -> bool {
+    match expr {
+        Expr::Literal(..) => true,
+        Expr::Cast(cast) => is_literal_default(&cast.expr),
+        Expr::TryCast(cast) => is_literal_default(&cast.expr),
+        Expr::Negative(expr) => is_literal_default(expr),
+        Expr::ScalarFunction(function) => {
+            matches!(
+                function.name(),
+                "make_array" | "struct" | "named_struct" | "$positional_struct" | "$pack_union"
+            ) && function.args.iter().all(is_literal_default)
+        }
+        _ => false,
+    }
+}
+
+impl Pass<'_> {
     /// Contextually type expressions when an expected type is known from an enclosing
-    /// declaration, assignment, struct field, array literal, `CASE`, `REPLACE_FIELDS`, or `CAST`.
+    /// declaration, assignment, struct field, array literal, `CASE`, `MATCH`, `REPLACE_FIELDS`,
+    /// or `CAST`.
     pub(super) fn typed_child(
         &mut self,
         expr: &ast::Expr,
-        target: Option<&Ty>,
+        target: Option<Expected<'_>>,
         scope: Scope,
     ) -> Option<Expr> {
         match unparen(expr.clone())? {
@@ -4423,25 +4492,173 @@ impl Pass<'_> {
     fn constructor(
         &mut self,
         b: &ast::BracedExpr,
-        expected: Option<&Ty>,
+        expected: Option<Expected<'_>>,
         scope: Scope,
     ) -> Option<Expr> {
         let fields = b.braced_fields()?;
         if let Some(named) = b.named_type() {
-            let target = self.body_type(&ast::Type::NamedType(named))?;
-            self.braced(&fields, Some(&target), scope)
-        } else if let Some(ty) = expected {
-            self.braced(&fields, Some(ty), scope)
+            let (target, defaults) = self.body_type_with_defaults(&ast::Type::NamedType(named))?;
+            self.validate_struct_defaults(&target, &defaults);
+            self.braced(&fields, Some(Expected::new(&target, &defaults)), scope)
+        } else if let Some(exp) = expected {
+            self.braced(&fields, Some(exp), scope)
         } else {
             self.error(b.range(),"Unable to infer a type for braced constructor. Use NEW with a struct alias or STRUCT");
             None
         }
     }
 
+    fn eval_field_default(
+        &mut self,
+        field_name: &str,
+        target: &Ty,
+        field_defaults: &crate::aliases::StructDefaults,
+        meta: &crate::aliases::FieldMeta,
+        call_range: TextRange,
+    ) -> Option<Expr> {
+        let default_ast = meta.default.as_ref()?;
+        let empty = DFSchema::empty();
+        let const_scope = Scope::constant(&empty, "a struct field default");
+        let foreign = meta.module.is_some();
+        let diag_before = self.diagnostics.len();
+        let err_at = if foreign {
+            call_range
+        } else {
+            default_ast.syntax().text_range()
+        };
+        let result = (|| -> Option<Expr> {
+            let value = self.typed_child(
+                default_ast,
+                Some(Expected::new(target, field_defaults)),
+                const_scope,
+            )?;
+            if !is_literal_default(&value) {
+                self.error(
+                    err_at,
+                    format!("Default value for field {field_name} must be a literal"),
+                );
+                return None;
+            }
+            let found = self
+                .type_of(&value, const_scope)
+                .and_then(|ty| library::observed_type(&value, &ty))?;
+            if (matches!(target, Ty::StringLiteral(_)) && found == Ty::Null)
+                || self
+                    .call_input(&value, Some(default_ast), const_scope)?
+                    .cost(target)
+                    .is_none()
+            {
+                self.error(
+                    err_at,
+                    format!(
+                        "Default value for field {field_name} expects {target}, got {found}"
+                    ),
+                );
+                return None;
+            }
+            let mut value = value;
+            self.contextual_literal(default_ast.clone(), &found, target, &mut value, err_at)?;
+            self.coerce_to(value, target, const_scope)
+        })();
+        if result.is_none() && foreign {
+            self.diagnostics.truncate(diag_before);
+            self.error(
+                call_range,
+                format!("Invalid default value for field {field_name}"),
+            );
+        }
+        result
+    }
+
+    pub(super) fn validate_struct_defaults(
+        &mut self,
+        ty: &Ty,
+        defaults: &crate::aliases::StructDefaults,
+    ) {
+        if defaults.is_none() {
+            return;
+        }
+        match (ty, defaults) {
+            (Ty::Array(el), crate::aliases::StructDefaults::Array(el_defs)) => {
+                self.validate_struct_defaults(el, el_defs);
+            }
+            (Ty::Union(vs), crate::aliases::StructDefaults::Union(ds)) => {
+                for (v, d) in vs.iter().zip(ds) {
+                    self.validate_struct_defaults(v, d);
+                }
+            }
+            (Ty::Struct(fs), crate::aliases::StructDefaults::Struct(ds)) => {
+                for ((fname, fty), (_, meta_opt, child_defs)) in fs.iter().zip(ds) {
+                    if let Some(meta) = meta_opt {
+                        if meta.module.is_some() {
+                            continue;
+                        }
+                        if let Some(opts) = &meta.options {
+                            if self
+                                .validated_default_ranges
+                                .insert(opts.syntax().text_range())
+                            {
+                                crate::data::description(
+                                    Some(opts),
+                                    "a struct field",
+                                    &mut self.diagnostics,
+                                );
+                            }
+                        }
+                        if let Some(default_ast) = &meta.default {
+                            if matches!(fty, Ty::StringLiteral(_)) {
+                                self.error(
+                                    default_ast.syntax().text_range(),
+                                    format!(
+                                        "Singleton literal struct field {fname} cannot have a DEFAULT value"
+                                    ),
+                                );
+                                self.validate_struct_defaults(fty, child_defs);
+                                continue;
+                            }
+                            if !self
+                                .validated_default_ranges
+                                .insert(default_ast.syntax().text_range())
+                            {
+                                self.validate_struct_defaults(fty, child_defs);
+                                continue;
+                            }
+                            if super::generic::symbolic(fty) {
+                                let empty = DFSchema::empty();
+                                let const_scope =
+                                    Scope::constant(&empty, "a struct field default");
+                                if let Some(val) = self.expr(default_ast, const_scope) {
+                                    if !matches!(val, Expr::Literal(ScalarValue::Null, None)) {
+                                        self.error(
+                                            default_ast.syntax().text_range(),
+                                            format!(
+                                                "Generic struct field {fname} only accepts DEFAULT NULL"
+                                            ),
+                                        );
+                                    }
+                                }
+                            } else {
+                                let _ = self.eval_field_default(
+                                    fname,
+                                    fty,
+                                    child_defs,
+                                    meta,
+                                    default_ast.syntax().text_range(),
+                                );
+                            }
+                        }
+                    }
+                    self.validate_struct_defaults(fty, child_defs);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn braced(
         &mut self,
         fields: &ast::BracedFields,
-        expected: Option<&Ty>,
+        expected: Option<Expected<'_>>,
         scope: Scope,
     ) -> Option<Expr> {
         let mut seen = std::collections::HashSet::new();
@@ -4456,16 +4673,18 @@ impl Pass<'_> {
             inputs.push((name, key.range(), field.expr()?));
         }
         match expected {
-            Some(ty @ Ty::Struct(shape)) => {
-                self.braced_struct(fields, shape, ty, inputs, scope, true)
-            }
-            Some(ty @ Ty::Union(variants)) => {
-                self.braced_union(fields, ty, variants, inputs, scope)
-            }
-            Some(ty) => {
-                self.error(fields.range(), format!("Braces require a struct, got {ty}"));
-                None
-            }
+            Some(exp) => match exp.ty {
+                Ty::Struct(shape) => {
+                    self.braced_struct(fields, shape, exp.ty, exp.defaults, inputs, scope, true)
+                }
+                Ty::Union(variants) => {
+                    self.braced_union(fields, exp.ty, variants, exp.defaults, inputs, scope)
+                }
+                other => {
+                    self.error(fields.range(), format!("Braces require a struct, got {other}"));
+                    None
+                }
+            },
             None => {
                 let mut args = Vec::new();
                 for (name, _, expr) in inputs {
@@ -4483,11 +4702,13 @@ impl Pass<'_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn braced_struct(
         &mut self,
         fields: &ast::BracedFields,
         shape: &[(String, Ty)],
         display_ty: &Ty,
+        defaults: &crate::aliases::StructDefaults,
         inputs: Vec<(String, TextRange, ast::Expr)>,
         scope: Scope,
         allow_autofill: bool,
@@ -4512,7 +4733,12 @@ impl Pass<'_> {
         }
         let mut args = Vec::new();
         let mut declared = Vec::new();
-        for ((name, target), expr) in shape.iter().zip(values) {
+        let field_defs = defaults.struct_fields();
+        for (i, ((name, target), expr)) in shape.iter().zip(values).enumerate() {
+            let (meta, child_defs) = match field_defs.and_then(|fs| fs.get(i)) {
+                Some((_, m, cd)) => (m.as_ref(), cd),
+                None => (None, &NO_DEFAULTS),
+            };
             match (target, expr) {
                 (Ty::StringLiteral(expected_lit), None) if allow_autofill => {
                     // Auto-fill omitted singleton string literal fields (e.g. `NEW Idle {}`).
@@ -4525,17 +4751,33 @@ impl Pass<'_> {
                     declared.push((name.clone(), target.clone()));
                 }
                 (_, None) => {
-                    self.error(
-                        fields
-                            .syntax()
-                            .last_token()
-                            .map_or(fields.range(), |t| t.text_range()),
-                        format!("Missing field {name}"),
-                    );
-                    return None;
+                    if let Some(meta) = meta.filter(|m| m.default.is_some()) {
+                        let value = self.eval_field_default(
+                            name,
+                            target,
+                            child_defs,
+                            meta,
+                            fields.range(),
+                        )?;
+                        args.extend([self.string_literal(name), value]);
+                        declared.push((name.clone(), target.clone()));
+                    } else {
+                        self.error(
+                            fields
+                                .syntax()
+                                .last_token()
+                                .map_or(fields.range(), |t| t.text_range()),
+                            format!("Missing field {name}"),
+                        );
+                        return None;
+                    }
                 }
                 (_, Some(expr)) => {
-                    let value = self.typed_child(&expr, Some(target), scope)?;
+                    let value = self.typed_child(
+                        &expr,
+                        Some(Expected::new(target, child_defs)),
+                        scope,
+                    )?;
                     let input = self.call_input(&value, None, scope)?;
                     let source = input.ty.clone();
                     let target = target.join_intervals(&[&source]);
@@ -4566,11 +4808,13 @@ impl Pass<'_> {
         Some(self.tagged_struct(Self::constructed_struct(args, declared), scope))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn braced_union(
         &mut self,
         fields: &ast::BracedFields,
         ty: &Ty,
         variants: &[Ty],
+        defaults: &crate::aliases::StructDefaults,
         inputs: Vec<(String, TextRange, ast::Expr)>,
         scope: Scope,
     ) -> Option<Expr> {
@@ -4626,23 +4870,40 @@ impl Pass<'_> {
                 }
             })
         };
-        let field_names_match = |shape: &[(String, Ty)]| -> bool {
-            shape.len() == supplied.len()
-                && shape
+        let field_names_match = |tag_idx: usize, shape: &[(String, Ty)]| -> bool {
+            let v_defs = defaults.union_variant(tag_idx);
+            let all_supplied_exist = supplied.keys().all(|k| {
+                shape
                     .iter()
-                    .all(|(fname, _)| supplied.contains_key(&fname.to_ascii_lowercase()))
+                    .any(|(fname, _)| fname.eq_ignore_ascii_case(k))
+            });
+            all_supplied_exist
+                && shape.iter().enumerate().all(|(fi, (fname, _))| {
+                    supplied.contains_key(&fname.to_ascii_lowercase())
+                        || v_defs.has_field_default(fi)
+                })
         };
 
         let mut exact: Vec<(usize, &[(String, Ty)])> = valid_variants
             .iter()
             .copied()
-            .filter(|(_, shape)| literal_fields_match(shape) && field_names_match(shape))
+            .filter(|(tag_idx, shape)| {
+                literal_fields_match(shape) && field_names_match(*tag_idx, shape)
+            })
             .collect();
 
         if exact.len() == 1 {
             let (tag_idx, shape) = exact[0];
             let struct_ty = Ty::Struct(shape.to_vec());
-            let built = self.braced_struct(fields, shape, &struct_ty, inputs, scope, false)?;
+            let built = self.braced_struct(
+                fields,
+                shape,
+                &struct_ty,
+                defaults.union_variant(tag_idx),
+                inputs,
+                scope,
+                false,
+            )?;
             return Some(library::union::pack(built, tag_idx, &ty.field("")));
         }
 
@@ -4650,22 +4911,54 @@ impl Pass<'_> {
             // Multiple variants share the same field names (e.g. untagged struct union or a
             // non-literal expression in a discriminant slot). Evaluate discriminant-literal fields
             // first so static types can narrow `exact` before contextually typing payload fields.
-            fn shared_field_ty<'a>(
+            fn shared_field_expected<'a>(
                 candidates: &[(usize, &'a [(String, Ty)])],
+                defaults: &'a crate::aliases::StructDefaults,
                 lower: &str,
-            ) -> Option<&'a Ty> {
-                let first_ty = candidates[0]
-                    .1
+            ) -> Option<Expected<'a>> {
+                let (first_tag, first_shape) = candidates[0];
+                let (first_idx, (_, first_ty)) = first_shape
                     .iter()
-                    .find(|(k, _)| k.eq_ignore_ascii_case(lower))
-                    .map(|(_, t)| t);
-                first_ty.filter(|ft| {
-                    candidates[1..].iter().all(|(_, shape)| {
-                        shape
+                    .enumerate()
+                    .find(|(_, (k, _))| k.eq_ignore_ascii_case(lower))?;
+                let same_ty = candidates[1..].iter().all(|(_, shape)| {
+                    shape
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case(lower))
+                        .is_some_and(|(_, t)| library::form::same_type(first_ty, t))
+                });
+                if !same_ty {
+                    return None;
+                }
+                let first_defs = defaults
+                    .union_variant(first_tag)
+                    .struct_fields()
+                    .and_then(|fs| fs.get(first_idx))
+                    .map(|(_, _, cd)| cd);
+                let shared_defs = first_defs.filter(|cd| {
+                    candidates[1..].iter().all(|(tag, shape)| {
+                        let Some((idx, _)) = shape
                             .iter()
-                            .find(|(k, _)| k.eq_ignore_ascii_case(lower))
-                            .is_some_and(|(_, t)| library::form::same_type(ft, t))
+                            .enumerate()
+                            .find(|(_, (k, _))| k.eq_ignore_ascii_case(lower))
+                        else {
+                            return false;
+                        };
+                        let other_cd = defaults
+                            .union_variant(*tag)
+                            .struct_fields()
+                            .and_then(|fs| fs.get(idx))
+                            .map(|(_, _, d)| d);
+                        match (cd.is_none(), other_cd) {
+                            (true, Some(od)) => od.is_none(),
+                            (false, Some(od)) => !od.is_none(),
+                            _ => false,
+                        }
                     })
+                });
+                Some(match shared_defs {
+                    Some(d) => Expected::new(first_ty, d),
+                    None => Expected::ty(first_ty),
                 })
             }
             let mut evaluated: Vec<Option<(Expr, library::inference::Input)>> =
@@ -4681,8 +4974,8 @@ impl Pass<'_> {
                 if !is_discrim {
                     continue;
                 }
-                let shared_ty = shared_field_ty(&exact, &lower);
-                let value = self.typed_child(expr, shared_ty, scope)?;
+                let expected = shared_field_expected(&exact, defaults, &lower);
+                let value = self.typed_child(expr, expected, scope)?;
                 let input = self.call_input(&value, None, scope)?;
                 evaluated[i] = Some((value, input));
                 narrowed_any = true;
@@ -4716,8 +5009,8 @@ impl Pass<'_> {
                     continue;
                 }
                 let lower = name.to_ascii_lowercase();
-                let shared_ty = shared_field_ty(&exact, &lower);
-                let value = self.typed_child(expr, shared_ty, scope)?;
+                let expected = shared_field_expected(&exact, defaults, &lower);
+                let value = self.typed_child(expr, expected, scope)?;
                 let input = self.call_input(&value, None, scope)?;
                 evaluated[i] = Some((value, input));
             }
@@ -4726,10 +5019,16 @@ impl Pass<'_> {
                 .enumerate()
                 .map(|(i, (name, ..))| (name.to_ascii_lowercase(), i))
                 .collect();
-            let variant_cost = |shape: &[(String, Ty)]| -> Option<u32> {
+            let variant_cost = |tag_idx: usize, shape: &[(String, Ty)]| -> Option<u32> {
+                let v_defs = defaults.union_variant(tag_idx);
                 let mut total = 0u32;
-                for (fname, target) in shape {
-                    let &idx = by_name.get(&fname.to_ascii_lowercase())?;
+                for (fi, (fname, target)) in shape.iter().enumerate() {
+                    let Some(&idx) = by_name.get(&fname.to_ascii_lowercase()) else {
+                        if v_defs.has_field_default(fi) {
+                            continue;
+                        }
+                        return None;
+                    };
                     let (_, input) = evaluated[idx].as_ref()?;
                     if matches!(target, Ty::StringLiteral(_)) && input.ty == Ty::Null {
                         return None;
@@ -4739,29 +5038,52 @@ impl Pass<'_> {
                 Some(total)
             };
             if let Some((winner_pos, _)) =
-                library::form::unique_min_cost(&exact, |(_, shape)| variant_cost(shape))
+                library::form::unique_min_cost(&exact, |(tag_idx, shape)| {
+                    variant_cost(*tag_idx, shape)
+                })
             {
                 let (tag_idx, shape) = exact[winner_pos];
+                let v_defs = defaults.union_variant(tag_idx);
+                let v_field_defs = v_defs.struct_fields();
                 let mut args = Vec::with_capacity(shape.len() * 2);
                 let mut declared = Vec::with_capacity(shape.len());
                 let mut slots: Vec<Option<(Expr, Ty)>> = evaluated
                     .into_iter()
                     .map(|opt| opt.map(|(value, input)| (value, input.ty)))
                     .collect();
-                for (fname, target) in shape {
-                    let idx = by_name[&fname.to_ascii_lowercase()];
-                    let (value, source) = slots[idx].take()?;
-                    let target = target.join_intervals(&[&source]);
-                    args.extend([
-                        self.string_literal(fname),
-                        self.coerce_to(value, &target, scope)?,
-                    ]);
-                    declared.push((fname.clone(), target));
+                for (fi, (fname, target)) in shape.iter().enumerate() {
+                    if let Some(&idx) = by_name.get(&fname.to_ascii_lowercase()) {
+                        let (value, source) = slots[idx].take()?;
+                        let target = target.join_intervals(&[&source]);
+                        args.extend([
+                            self.string_literal(fname),
+                            self.coerce_to(value, &target, scope)?,
+                        ]);
+                        declared.push((fname.clone(), target));
+                    } else if let Some((_, Some(meta), child_defs)) =
+                        v_field_defs.and_then(|fs| fs.get(fi)).filter(|(_, m, _)| {
+                            m.as_ref().is_some_and(|meta| meta.default.is_some())
+                        })
+                    {
+                        let value = self.eval_field_default(
+                            fname,
+                            target,
+                            child_defs,
+                            meta,
+                            fields.range(),
+                        )?;
+                        args.extend([self.string_literal(fname), value]);
+                        declared.push((fname.clone(), target.clone()));
+                    } else {
+                        return None;
+                    }
                 }
                 let built = self.tagged_struct(Self::constructed_struct(args, declared), scope);
                 return Some(library::union::pack(built, tag_idx, &ty.field("")));
             }
-            let any_compatible = exact.iter().any(|(_, shape)| variant_cost(shape).is_some());
+            let any_compatible = exact
+                .iter()
+                .any(|(tag_idx, shape)| variant_cost(*tag_idx, shape).is_some());
             if any_compatible {
                 self.error(
                     fields.range(),
@@ -4789,15 +5111,24 @@ impl Pass<'_> {
             })
             .collect();
         if discriminant_only.len() == 1 {
-            let (_, shape) = discriminant_only[0];
+            let (tag_idx, shape) = discriminant_only[0];
             let struct_ty = Ty::Struct(shape.to_vec());
-            let _ = self.braced_struct(fields, shape, &struct_ty, inputs, scope, false);
+            let _ = self.braced_struct(
+                fields,
+                shape,
+                &struct_ty,
+                defaults.union_variant(tag_idx),
+                inputs,
+                scope,
+                false,
+            );
             return None;
         }
 
         // Check whether omitting a required discriminant field is the only reason no variant matched.
         let mut missing_discriminants: Vec<String> = Vec::new();
-        for (_, shape) in &valid_variants {
+        for (tag_idx, shape) in &valid_variants {
+            let v_defs = defaults.union_variant(*tag_idx);
             let all_supplied_exist = supplied.keys().all(|k| {
                 shape
                     .iter()
@@ -4808,10 +5139,12 @@ impl Pass<'_> {
             }
             let mut omitted_lits = Vec::new();
             let mut all_missing_are_lits = true;
-            for (fname, fty) in *shape {
+            for (fi, (fname, fty)) in shape.iter().enumerate() {
                 if !supplied.contains_key(&fname.to_ascii_lowercase()) {
                     if matches!(fty, Ty::StringLiteral(_)) {
                         omitted_lits.push(fname.clone());
+                    } else if v_defs.has_field_default(fi) {
+                        continue;
                     } else {
                         all_missing_are_lits = false;
                         break;
@@ -4871,18 +5204,25 @@ impl Pass<'_> {
             );
             return None;
         }
-        let mut declared = if structure.lt().is_some() {
-            self.type_args
-                .resolve_struct_expr(&self.aliases, structure)
+        let (mut declared, struct_defaults) = if structure.lt().is_some() {
+            let (fields, defs) = self
+                .type_args
+                .resolve_struct_expr_with_defaults(&self.aliases, structure)
                 .map_err(|e| self.error(e.range, e.message))
-                .ok()?
+                .ok()?;
+            self.validate_struct_defaults(&Ty::Struct(fields.clone()), &defs);
+            (fields, defs)
         } else {
-            Vec::new()
+            (Vec::new(), crate::aliases::StructDefaults::None)
         };
         if let Some(fields) = structure.braced_fields() {
             let target = structure.lt().map(|_| Ty::Struct(declared));
-            return self.braced(&fields, target.as_ref(), scope);
+            let expected = target
+                .as_ref()
+                .map(|t| Expected::new(t, &struct_defaults));
+            return self.braced(&fields, expected, scope);
         }
+        let field_defs = struct_defaults.struct_fields();
         let values: Vec<(Option<Expr>, String)> = structure
             .aliased_exprs()
             .enumerate()
@@ -4894,10 +5234,16 @@ impl Pass<'_> {
                         .map(|expr| inferred_name(&expr))
                         .unwrap_or_default(),
                 };
+                let expected = declared.get(index).map(|(_, ty)| {
+                    let child_defs = field_defs
+                        .and_then(|fs| fs.get(index))
+                        .map_or(&NO_DEFAULTS, |(_, _, cd)| cd);
+                    Expected::new(ty, child_defs)
+                });
                 (
-                    aliased.expr().and_then(|e| {
-                        self.typed_child(&e, declared.get(index).map(|(_, ty)| ty), scope)
-                    }),
+                    aliased
+                        .expr()
+                        .and_then(|e| self.typed_child(&e, expected, scope)),
                     name,
                 )
             })
@@ -5153,7 +5499,7 @@ impl Pass<'_> {
         &mut self,
         call: &ast::CallExpr,
         function: &Function,
-        expected: Option<&Ty>,
+        expected: Option<Expected<'_>>,
         scope: Scope,
     ) -> Option<Option<Expr>> {
         if call.over_clause().is_some() {
@@ -5211,9 +5557,13 @@ impl Pass<'_> {
             return None;
         };
         let (t_narrow, f_narrow) = self.extract_narrowings(&cond_ast, scope);
-        let expects_union_or_lit =
-            matches!(expected, Some(Ty::Union(_) | Ty::StringLiteral(_)));
-        if t_narrow.is_empty() && f_narrow.is_empty() && !expects_union_or_lit {
+        let expects_union_or_struct = matches!(
+            expected,
+            Some(exp)
+                if matches!(exp.ty, Ty::Union(_) | Ty::StringLiteral(_))
+                    || !exp.defaults.is_none()
+        );
+        if t_narrow.is_empty() && f_narrow.is_empty() && !expects_union_or_struct {
             return None;
         }
         Some(self.plan_if_narrowed(
@@ -5239,7 +5589,7 @@ impl Pass<'_> {
         else_ast: ast::Expr,
         t_narrow: super::narrow::Narrowings,
         f_narrow: super::narrow::Narrowings,
-        expected: Option<&Ty>,
+        expected: Option<Expected<'_>>,
         scope: Scope,
     ) -> Option<Expr> {
         let range = call.syntax().text_range();
@@ -5277,7 +5627,7 @@ impl Pass<'_> {
         let else_val = self.typed_child(&else_ast, expected, else_scope)?;
         let (mut values, ty) = self.unify_branch_results(
             vec![then_val, else_val],
-            expected,
+            expected.map(|e| e.ty),
             &origin_candidates,
             range,
             "The results of IF",
@@ -5308,7 +5658,7 @@ impl Pass<'_> {
     fn call_typed(
         &mut self,
         call: &ast::CallExpr,
-        expected: Option<&Ty>,
+        expected: Option<Expected<'_>>,
         scope: Scope,
     ) -> Option<Expr> {
         let range = call.syntax().text_range();
