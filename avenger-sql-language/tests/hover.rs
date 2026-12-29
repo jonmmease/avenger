@@ -354,7 +354,7 @@ fn hover_shows_a_widget_its_target_and_its_options() {
     );
     // The variable read and stream target both hover cleanly.
     let variable = self::document(
-        "DECLARE bins INT64 DEFAULT 20 WITH STREAM;\nIMPORT MODULE avenger.controls.*;\nFROM penguins |> AGGREGATE slider(bins, &bins, domain => [5, \
+        "DECLARE bins INT64 DEFAULT 20 WITH STREAM;\nIMPORT MODULE avenger.controls.*;\nFROM one_row |> SELECT slider(bins, &bins, domain => [5, \
          50]) AS chart",
     );
     assert!(
@@ -476,7 +476,7 @@ IMPORT MODULE util;
 FROM penguins
 |> SELECT species AS kind, util.twice(body_mass_g) + util.ten AS mass
 |> WHERE kind != '' AND mass > 0
-|> AGGREGATE slider(bins, &bins, domain => [2, 40]) AS controls",
+|> SELECT slider(bins, &bins, domain => [2, 40]) AS controls",
     );
     // A renamed column keeps the description of the column of its table.
     let (_, markdown) = hover(&document, "kind", 1).unwrap();

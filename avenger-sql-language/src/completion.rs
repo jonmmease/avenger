@@ -1653,7 +1653,7 @@ impl Document {
                 }
             }
             for create in temporary_components(&self.text, root, start) {
-                if !create.is_tool() && (rows || !reads_rows(&create)) {
+                if !create.is_tool() && (rows || !requires_rows(&create)) {
                     items.extend_component(&create);
                 }
             }
@@ -1891,7 +1891,11 @@ impl Document {
             .then(|| temporary_header(&self.root(), &callee(&call)?, end))
             .flatten();
         if let Some(header) = temporary {
-            for item in sql_parameters(&header, &list, end) {
+            let in_aggregate = self
+                .model()
+                .place_at(before.text_range().start())
+                .is_some_and(|p| p.aggregates);
+            for item in sql_parameters(&header, &list, end, in_aggregate) {
                 items.push(item);
             }
             return;
@@ -2131,7 +2135,7 @@ impl Document {
             }
         }
         for create in temporary_components(&self.text, root, start) {
-            if !create.is_tool() && (rows || !reads_rows(&create)) {
+            if !create.is_tool() && (rows || !requires_rows(&create)) {
                 items.extend_component_ranked(&create, rank::ARGUMENT);
             }
         }
@@ -2185,7 +2189,7 @@ impl Document {
                 }
             }
             for create in temporary_components(&self.text, root, start) {
-                if create.is_tool() && (rows || !reads_rows(&create)) {
+                if create.is_tool() && (rows || !requires_rows(&create)) {
                     items.extend_component_ranked(&create, rank::ARGUMENT);
                 }
             }
@@ -2971,6 +2975,7 @@ pub(crate) fn sql_parameters(
     header: &crate::signature::Header,
     list: &ast::ArgList,
     end: Offset,
+    in_aggregate: bool,
 ) -> Vec<CompletionItem> {
     use avenger_sql::library::binding::{Role, Slot};
     let names = header
@@ -3002,6 +3007,14 @@ pub(crate) fn sql_parameters(
         .filter_map(|parameter| {
             let name = parameter.name()?.text()?;
             if !available.contains(&name.to_ascii_lowercase()) {
+                return None;
+            }
+            if !in_aggregate
+                && header.is_component
+                && (parameter.reads_rows()
+                    || parameter.is_measure_param()
+                    || parameter.is_columns_param())
+            {
                 return None;
             }
             let amp = parameter
@@ -3124,12 +3137,35 @@ pub(crate) fn host_array_of(
     is_plot_host.then_some(kind)
 }
 
-/// Whether the component or tool of `create` takes a row parameter, a column of the rows of its
-/// call: an `IN` parameter without `NOT AGGREGATE` that is not a selection.
+/// Whether the component or tool of `create` takes a row-like parameter: a row parameter,
+/// `MEASURE<...>`, or `COLUMNS` / `COLUMNS<T>`.
 pub(crate) fn reads_rows(create: &ast::CreateComponentStmt) -> bool {
     (create.param_list().iter())
         .flat_map(|list| list.parameters())
-        .any(|parameter| parameter.reads_rows())
+        .any(|parameter| {
+            parameter.reads_rows() || parameter.is_measure_param() || parameter.is_columns_param()
+        })
+}
+
+/// Whether the component or tool of `create` requires an aggregate context: at least one
+/// row-like parameter has no scalar-compatible default (`DEFAULT` for rows, `DEFAULT NULL` for
+/// `MEASURE<...>`, or `DEFAULT []` for `COLUMNS`).
+pub(crate) fn requires_rows(create: &ast::CreateComponentStmt) -> bool {
+    (create.param_list().iter())
+        .flat_map(|list| list.parameters())
+        .any(|parameter| {
+            (parameter.reads_rows() && parameter.expr().is_none())
+                || (parameter.is_measure_param()
+                    && !matches!(
+                        parameter.expr(),
+                        Some(ast::Expr::Literal(lit)) if lit.null_kw().is_some()
+                    ))
+                || (parameter.is_columns_param()
+                    && !matches!(
+                        parameter.expr(),
+                        Some(ast::Expr::ArrayExpr(arr)) if arr.exprs().next().is_none()
+                    ))
+        })
 }
 
 /// The detail of an item of a component or tool: its name and its parameters as a call gives

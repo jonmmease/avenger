@@ -1172,7 +1172,7 @@ async fn previous_tick_controls_and_input_pruning_avoid_false_reactive_cycles() 
           (m, e) -> REPLACE_FIELDS(m, e.value AS kind)
         );
         FROM one_row
-        |> AGGREGATE dropdown(
+        |> SELECT dropdown(
              model.kind,
              &changes,
              domain => ['a', 'b'],

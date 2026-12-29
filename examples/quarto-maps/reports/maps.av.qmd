@@ -71,7 +71,7 @@ DECLARE least FLOAT64 DEFAULT 7.5 WITH STREAM;
 IMPORT MODULE avenger.controls.*;
 
 FROM one_row
-|> AGGREGATE slider(least, &least, domain => [6, 9], step => 0.1, title => 'Least magnitude') AS controls
+|> SELECT slider(least, &least, domain => [6, 9], step => 0.1, title => 'Least magnitude') AS controls
 ```
 
 ```{avenger-sql}
