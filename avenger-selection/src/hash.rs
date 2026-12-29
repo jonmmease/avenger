@@ -93,7 +93,20 @@ pub(crate) fn hash_condition<H: Hasher>(condition: &Condition, hasher: &mut H) {
             start,
             end,
             period,
-        } => (column, channel, [start, end, period].map(|v| v.to_bits())).hash(hasher),
+            cells,
+        } => {
+            (
+                column,
+                channel,
+                [start, end, period].map(|v| v.to_bits()),
+                cells.is_some(),
+            )
+                .hash(hasher);
+            if let Some(span) = cells {
+                hash_grid(&span.grid, hasher);
+                span.ranges.hash(hasher);
+            }
+        }
     }
 }
 

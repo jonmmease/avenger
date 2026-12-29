@@ -190,6 +190,7 @@ mod tests {
                     start: 170.0,
                     end: -170.0,
                     period: 360.0,
+                    cells: None,
                 },
             ]);
         let format = clause_to_format(&clause).unwrap();

@@ -14,7 +14,9 @@ use arrow::{
     row::{RowConverter, SortField},
 };
 
-use crate::{grid::Raster, set::SetIndex, CellSpan, PolygonCells, Result, SelectionError};
+use crate::{
+    grid::Raster, set::SetIndex, CellSpan, CyclicCellSpan, PolygonCells, Result, SelectionError,
+};
 
 /// A check of one or more columns of a row. A condition is symbolic: it holds the columns and the
 /// values, ends, cells, or polygons that a row's values fit, and [`Condition::matches`] evaluates
@@ -65,6 +67,7 @@ pub enum Condition {
         start: f64,
         end: f64,
         period: f64,
+        cells: Option<CyclicCellSpan>,
     },
 }
 
@@ -270,6 +273,26 @@ impl PreparedCondition {
             (Condition::Polygon { .. }, Prepared::Cells(raster)) => {
                 Ok(raster.covers(cells(0)?, cells(1)?))
             }
+            (
+                Condition::CyclicRange {
+                    cells: Some(span), ..
+                },
+                _,
+            ) => {
+                let key = cells(0)?;
+                let cell = key.values();
+                let within = BooleanBuffer::collect_bool(key.len(), |row| {
+                    let c = cell[row];
+                    span.ranges
+                        .iter()
+                        .any(|&[first, last]| (first <= c) & (c <= last))
+                });
+                let within = match key.nulls() {
+                    Some(nulls) => &within & nulls.inner(),
+                    None => within,
+                };
+                Ok(BooleanArray::new(within, None))
+            }
             (condition, _) => Err(SelectionError::Condition(format!(
                 "only ranges and polygons with cells, and sets, have keys, not the condition of {:?}",
                 condition.columns()
@@ -319,6 +342,12 @@ impl PreparedCondition {
             (Condition::Polygon { .. }, Prepared::Polygons(polygons)) => {
                 in_polygons(&columns[0], &columns[1], polygons)
             }
+            (
+                Condition::CyclicRange {
+                    cells: Some(span), ..
+                },
+                _,
+            ) => span.contains(&plain(&columns[0])?),
             (
                 Condition::CyclicRange {
                     start, end, period, ..

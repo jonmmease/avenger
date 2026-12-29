@@ -219,6 +219,7 @@ async fn each_kind_of_condition_conforms() {
         start: 150.0,
         end: -150.0,
         period: 360.0,
+        cells: None,
     };
     // Pairs of species and islands: the cross combination (gentoo, biscoe) is in no tuple.
     let pairs = Condition::set(
@@ -498,6 +499,7 @@ async fn different_conditions_on_one_column_stay_apart() {
         start,
         end,
         period: 360.0,
+        cells: None,
     };
     // The sets hold the longitudes of the rows of `rows`.
     let set = |rows: [usize; 2]| {

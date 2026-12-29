@@ -1220,3 +1220,132 @@ async fn ineligible_aggregate_filters_say_why() {
         );
     }
 }
+
+#[tokio::test]
+async fn cyclic_geo_rollup_matches_direct_scans() {
+    use avenger_scales::scales::geo::{LongitudeScale, MercatorLatScale};
+    use avenger_selection::PolygonCells;
+
+    let ctx = context();
+    let batch = RecordBatch::try_from_iter([
+        (
+            "id",
+            Arc::new(Int64Array::from_iter_values(1..=6)) as ArrayRef,
+        ),
+        (
+            "grp",
+            Arc::new(StringArray::from(vec!["a", "a", "b", "b", "a", "b"])),
+        ),
+        (
+            "lon",
+            Arc::new(Float64Array::from(vec![
+                -175.0, -40.0, 10.0, 172.0, 535.0, -10.0,
+            ])),
+        ),
+        (
+            "lat",
+            Arc::new(Float64Array::from(vec![
+                -30.0, 10.0, 45.0, 20.0, 5.0, -15.0,
+            ])),
+        ),
+    ])
+    .unwrap();
+    ctx.register_batch("places", batch).unwrap();
+
+    let lon_grid = PixelGrid::new(
+        LongitudeScale::configured_wrapped((-180.0, 180.0), (0.0, 360.0), 0.0),
+        4.0,
+    )
+    .unwrap();
+    let lat_grid = PixelGrid::new(
+        MercatorLatScale::configured((80.0, -80.0), (0.0, 200.0)),
+        4.0,
+    )
+    .unwrap();
+
+    let focus = Focus {
+        parameter: "$s".into(),
+        owner: "map".into(),
+        dimensions: vec![
+            FocusDimension {
+                column: "lon".into(),
+                grid: Some(lon_grid.clone()),
+            },
+            FocusDimension {
+                column: "lat".into(),
+                grid: Some(lat_grid.clone()),
+            },
+        ],
+    };
+
+    let (direct, rolled, _) = prepared(
+        &ctx,
+        "SELECT grp, count(*) AS total, count(*) FILTER (WHERE selected($s)) AS n \
+         FROM places GROUP BY grp ORDER BY grp",
+        &focus,
+    )
+    .await;
+
+    let make_cyclic = |start: f64, end: f64| Condition::CyclicRange {
+        column: "lon".into(),
+        channel: Some("longitude".into()),
+        start,
+        end,
+        period: 360.0,
+        cells: Some(lon_grid.cyclic_span_between(start, end, 360.0).unwrap()),
+    };
+    let lat_box = |lo: f64, hi: f64| Condition::Range {
+        column: "lat".into(),
+        channel: Some("latitude".into()),
+        ends: Arc::new(Float64Array::from(vec![lo, hi])),
+        exclude_start: false,
+        exclude_end: false,
+        cells: Some(lat_grid.span_between(lo, hi).unwrap()),
+    };
+    let lasso = Condition::Polygon {
+        x_column: "lon".into(),
+        y_column: "lat".into(),
+        polygons: vec![(
+            Arc::new(Float64Array::from(vec![-50.0, 20.0, 20.0, -50.0])),
+            Arc::new(Float64Array::from(vec![-20.0, -20.0, 50.0, 50.0])),
+        )],
+        cells: Some(
+            PolygonCells::cover_values(
+                [lon_grid.clone(), lat_grid.clone()],
+                &[(
+                    Arc::new(Float64Array::from(vec![-50.0, 20.0, 20.0, -50.0])),
+                    Arc::new(Float64Array::from(vec![-20.0, -20.0, 50.0, 50.0])),
+                )],
+            )
+            .unwrap(),
+        ),
+    };
+
+    for conditions in [
+        vec![],
+        vec![make_cyclic(-50.0, 20.0)],
+        vec![make_cyclic(170.0, -170.0)],
+        vec![make_cyclic(170.0, -170.0), lat_box(40.0, 160.0)],
+        vec![make_cyclic(-180.0, 180.0)],
+        vec![lasso],
+    ] {
+        let state = SelectionState::new(
+            Resolution::Intersect,
+            if conditions.is_empty() {
+                vec![]
+            } else {
+                vec![Clause {
+                    owner: "map".into(),
+                    partition: Default::default(),
+                    conditions,
+                }]
+            },
+        );
+        assert!(focus.serves(&state), "{state:?}");
+        assert_eq!(
+            rows(&ctx, rolled.clone(), &state).await,
+            rows(&ctx, direct.clone(), &state).await,
+            "{state:?}"
+        );
+    }
+}
