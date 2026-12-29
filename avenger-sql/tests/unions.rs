@@ -1673,3 +1673,530 @@ async fn match_recognize_narrowing_and_case_unreachable_warnings() {
     assert!(!first_bogus.diagnostics.is_empty());
     assert!(first_bogus.warnings.is_empty(), "{:?}", first_bogus.warnings);
 }
+
+#[tokio::test]
+async fn scalar_match_destructuring_guards_exhaustiveness_and_null() {
+    let header = "
+        CREATE TYPE Idle AS STRUCT<kind 'idle'>;
+        CREATE TYPE Ready AS STRUCT<kind 'ready', n INT64>;
+        CREATE TYPE Failed AS STRUCT<kind 'failed', code INT64, msg STRING>;
+        CREATE TYPE Status AS Idle | Ready | Failed;
+        CREATE TABLE rows_t (id INT64, s Status) AS (
+            FROM UNNEST([
+                STRUCT(1 AS id, NEW Status { kind: 'idle' } AS s),
+                STRUCT(2 AS id, NEW Status { kind: 'ready', n: 5 } AS s),
+                STRUCT(3 AS id, NEW Status { kind: 'ready', n: 12 } AS s),
+                STRUCT(4 AS id, NEW Status { kind: 'failed', code: 404, msg: 'nope' } AS s),
+                STRUCT(5 AS id, CAST(NULL AS Status) AS s)
+            ]) AS r
+            |> SELECT r.id, r.s
+        );
+    ";
+    let sql = format!(
+        "{header}
+        FROM rows_t
+        |> ORDER BY id
+        |> SELECT
+            id,
+            MATCH s
+                WHEN Ready {{ n }} AS r WHERE n >= 10 THEN FORMAT('big:%d:%s', r.n, r.kind)
+                WHEN Ready {{ n }} THEN FORMAT('small:%d', n)
+                WHEN {{ kind: 'failed', code, ... }} THEN FORMAT('err:%d', code)
+                WHEN Idle THEN 'idle'
+                WHEN NULL THEN 'was_null'
+            END AS label,
+            MATCH s
+                WHEN Ready AS r THEN r.n
+                WHEN Failed THEN -1
+                WHEN Status AS rest THEN IF(rest.kind = 'idle', 0, -2)
+            END AS num;
+        "
+    );
+    let batches = pass::run(&sql).await.expect("scalar MATCH runs");
+    let labels: Vec<Option<String>> = (0..batches[0].num_rows())
+        .map(|i| {
+            let col = batches[0].column(1);
+            if col.is_null(i) {
+                None
+            } else {
+                Some(pass::values::cell(col, i))
+            }
+        })
+        .collect();
+    assert_eq!(
+        labels,
+        vec![
+            Some("idle".into()),
+            Some("small:5".into()),
+            Some("big:12:ready".into()),
+            Some("err:404".into()),
+            Some("was_null".into()),
+        ]
+    );
+    let nums: Vec<Option<i64>> = (0..batches[0].num_rows())
+        .map(|i| {
+            let col = batches[0]
+                .column(2)
+                .as_primitive::<arrow::datatypes::Int64Type>();
+            (!col.is_null(i)).then(|| col.value(i))
+        })
+        .collect();
+    // Row 5 (NULL) propagates SQL NULL when no WHEN NULL / WHEN _ / ELSE arm exists.
+    assert_eq!(nums, vec![Some(0), Some(5), Some(12), Some(-1), None]);
+
+    // Closed-by-default rejects omitted payload field without `...`.
+    let closed_err = pass::errors(&format!(
+        "{header} FROM rows_t |> SELECT MATCH s WHEN Failed {{ code }} THEN code ELSE 0 END;"
+    ));
+    assert!(
+        closed_err.iter().any(|(m, _)| m.contains("msg") && m.contains("...")),
+        "expected closed-struct error naming msg and ..., got: {closed_err:?}"
+    );
+
+    // Exhaustiveness error lists missing variants (and guarded arms do not subtract coverage).
+    let non_exh = pass::errors(&format!(
+        "{header} FROM rows_t |> SELECT MATCH s WHEN Ready {{ n }} WHERE n > 0 THEN n WHEN Idle THEN 0 END;"
+    ));
+    assert!(
+        non_exh.iter().any(|(m, _)| m.contains("Non-exhaustive MATCH")),
+        "expected non-exhaustive error, got: {non_exh:?}"
+    );
+
+    // Unreachable arm warns.
+    let warn_analysis = pass::analysis(&format!(
+        "{header} FROM rows_t |> SELECT MATCH s WHEN Idle THEN 1 WHEN Idle THEN 2 ELSE 0 END;"
+    ));
+    assert!(
+        warn_analysis
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("Unreachable WHEN")),
+        "expected unreachable warning, got: {:?}",
+        warn_analysis.warnings
+    );
+
+    // Or-patterns work nested and top-level.
+    let or_sql = format!(
+        "{header} FROM rows_t |> WHERE s IS NOT NULL |> ORDER BY id |> SELECT MATCH s
+            WHEN Ready {{ n AS val }} | Failed {{ code AS val, ... }} THEN val
+            WHEN Idle THEN 0
+        END AS v;"
+    );
+    let or_batches = pass::run(&or_sql).await.expect("or-pattern MATCH runs");
+    let vs: Vec<i64> = (0..or_batches[0].num_rows())
+        .map(|i| {
+            or_batches[0]
+                .column(0)
+                .as_primitive::<arrow::datatypes::Int64Type>()
+                .value(i)
+        })
+        .collect();
+    assert_eq!(vs, vec![0, 5, 12, 404]);
+
+    // Unknown bare name fails as an unknown type (not a silent catch-all binding).
+    let unknown_err = pass::errors(&format!(
+        "{header} FROM rows_t |> SELECT MATCH s WHEN NotAType THEN 1 ELSE 0 END;"
+    ));
+    assert!(
+        !unknown_err.is_empty(),
+        "expected error for unknown bare type pattern NotAType"
+    );
+
+    // Mixing field rename (`AS`), shorthand bind, and nested bare type (`:`) in one struct pattern.
+    let mixed_sql = "
+        CREATE TYPE InnerReady AS STRUCT<kind 'ready', n INT64>;
+        CREATE TYPE InnerIdle AS STRUCT<kind 'idle'>;
+        CREATE TYPE Payload AS InnerReady | InnerIdle;
+        CREATE TYPE OuterBox AS STRUCT<draft STRING, other INT64, foo Payload>;
+        FROM UNNEST([
+            NEW OuterBox { draft: 'hi', other: 7, foo: NEW Payload { kind: 'ready', n: 9 } },
+            NEW OuterBox { draft: 'lo', other: 2, foo: NEW Payload { kind: 'idle' } }
+        ]) AS b
+        |> SELECT MATCH b
+            WHEN { draft AS d, other, foo: InnerReady AS r } THEN FORMAT('%s:%d:%d', d, other, r.n)
+            WHEN { draft AS d, other, foo: InnerIdle } THEN FORMAT('%s:%d:idle', d, other)
+            ELSE ''
+        END AS out;
+    ";
+    let mixed_batches = pass::run(mixed_sql).await.expect("mixed struct pattern runs");
+    assert_eq!(pass::values::cell(mixed_batches[0].column(0), 0), "hi:7:9");
+    assert_eq!(pass::values::cell(mixed_batches[0].column(0), 1), "lo:2:idle");
+}
+
+#[tokio::test]
+async fn tuple_match_in_stream_reduce_with_mixed_unions() {
+    let sql = "
+        CREATE TYPE Playing AS STRUCT<score INT64, lives INT64>;
+        CREATE TYPE Paused AS STRUCT<saved INT64>;
+        CREATE TYPE GameState AS 'idle' | Playing | Paused;
+        CREATE TYPE GameEvent AS
+            STRUCT<kind 'start'>
+            | STRUCT<kind 'score', delta INT64>
+            | STRUCT<kind 'pause' | 'resume'>;
+
+        CREATE TABLE events_in (seq INT64, ev GameEvent) AS (
+            FROM UNNEST([
+                STRUCT(1 AS seq, NEW GameEvent { kind: 'start' } AS ev),
+                STRUCT(2 AS seq, NEW GameEvent { kind: 'score', delta: 10 } AS ev),
+                STRUCT(3 AS seq, NEW GameEvent { kind: 'pause' } AS ev),
+                STRUCT(4 AS seq, NEW GameEvent { kind: 'resume' } AS ev),
+                STRUCT(5 AS seq, NEW GameEvent { kind: 'score', delta: 5 } AS ev)
+            ]) AS r
+            |> SELECT r.seq, r.ev
+        );
+
+        DECLARE final_state GameState DEFAULT CAST('idle' AS GameState);
+        SET final_state = ARRAY_REDUCE(
+            (FROM events_in |> ORDER BY seq |> AGGREGATE ARRAY_AGG(ev)),
+            CAST('idle' AS GameState),
+            (s, e) -> MATCH (s, e)
+                WHEN ('idle', { kind: 'start' }) THEN NEW Playing { score: 0, lives: 3 }
+                WHEN (Playing { score, ... } AS p, { kind: 'score', delta })
+                    THEN REPLACE_FIELDS(p, score + delta AS score)
+                WHEN (Playing { score, ... }, { kind: 'pause' })
+                    THEN NEW Paused { saved: score }
+                WHEN (Paused { saved }, { kind: 'resume' })
+                    THEN NEW Playing { score: saved, lives: 3 }
+                WHEN _ THEN s
+            END
+        );
+
+        FROM one_row
+        |> SELECT
+            MATCH final_state
+                WHEN Playing { score, lives } THEN FORMAT('playing:%d:%d', score, lives)
+                WHEN Paused { saved } THEN FORMAT('paused:%d', saved)
+                WHEN 'idle' THEN 'idle'
+            END AS summary;
+    ";
+    let batches = pass::run(sql).await.expect("tuple MATCH in ARRAY_REDUCE");
+    assert_eq!(pass::values::cell(batches[0].column(0), 0), "playing:15:3");
+}
+
+#[tokio::test]
+async fn batch_and_streaming_pipe_match() {
+    let header = "
+        CREATE TYPE Click AS STRUCT<kind 'click', x INT64>;
+        CREATE TYPE Key AS STRUCT<kind 'key', code STRING>;
+        CREATE TYPE Ping AS STRUCT<kind 'ping'>;
+        CREATE TYPE Input AS Click | Key | Ping;
+        CREATE TABLE inputs (id INT64, item Input) AS (
+            FROM UNNEST([
+                STRUCT(1 AS id, NEW Input { kind: 'click', x: 0 } AS item),
+                STRUCT(2 AS id, NEW Input { kind: 'click', x: 3 } AS item),
+                STRUCT(3 AS id, NEW Input { kind: 'ping' } AS item),
+                STRUCT(4 AS id, NEW Input { kind: 'key', code: 'k' } AS item)
+            ]) AS r
+            |> SELECT r.id, r.item
+        );
+    ";
+    // Batch |> MATCH without ELSE drops unmatched rows (`ping` and `x=0` filtered by guard)
+    // and keeps destructured bindings lexical so `SELECT *` stays clean.
+    let batch_sql = format!(
+        "{header}
+        FROM inputs
+        |> MATCH item
+            WHEN Click {{ x }} WHERE x > 0 THEN (|> SELECT id, FORMAT('c:%d', x) AS label)
+            WHEN Key {{ code }} THEN (|> SELECT id, CONCAT('k:', code) AS label)
+        END
+        |> ORDER BY id;
+        "
+    );
+    let batches = pass::run(&batch_sql).await.expect("batch pipe MATCH");
+    assert_eq!(batches[0].num_rows(), 2);
+    assert_eq!(pass::values::cell(batches[0].column(1), 0), "c:3");
+    assert_eq!(pass::values::cell(batches[0].column(1), 1), "k:k");
+
+    // Batch |> MATCH lexical bindings do not pollute `SELECT *`.
+    let clean_star_sql = format!(
+        "{header}
+        FROM inputs
+        |> MATCH item
+            WHEN Click {{ x }} THEN (|> SELECT * |> EXTEND x AS kept)
+            ELSE (|> SELECT * |> EXTEND -1 AS kept)
+        END;
+        "
+    );
+    let star_batches = pass::run(&clean_star_sql).await.expect("SELECT * unaffected");
+    assert_eq!(star_batches[0].num_columns(), 3);
+
+    // Streaming |> MATCH compiles and passes streams::check_ops inside CREATE STREAM.
+    let stream_sql = format!(
+        "{header}
+        CREATE STREAM raw (item Input);
+        CREATE STREAM actions AS (
+            FROM raw
+            |> MATCH item
+                WHEN Click {{ x }} WHERE x > 0 THEN (|> SELECT seq, FORMAT('c:%d', x) AS label)
+                WHEN Key {{ code }} THEN (|> SELECT seq, CONCAT('k:', code) AS label)
+            END
+        );
+        FROM one_row |> SELECT 1 AS ok;
+        "
+    );
+    let errs = pass::errors(&stream_sql);
+    assert!(errs.is_empty(), "streaming |> MATCH errors: {errs:?}");
+}
+
+#[tokio::test]
+async fn match_as_binding_and_narrowing_on_partial_struct_patterns() {
+    let header = "
+        CREATE TYPE ClickEv AS STRUCT<type 'click', mark_id STRING, px INT64>;
+        CREATE TYPE KeyEv AS STRUCT<type 'key', code STRING>;
+        CREATE TYPE ReloadEv AS STRUCT<type 'reload'>;
+        CREATE TYPE Ev AS ClickEv | KeyEv | ReloadEv;
+        CREATE TABLE evs (id INT64, ev Ev) AS (
+            FROM UNNEST([
+                STRUCT(1 AS id, NEW Ev { type: 'click', mark_id: 'prev', px: 10 } AS ev),
+                STRUCT(2 AS id, NEW Ev { type: 'click', mark_id: 'play', px: 20 } AS ev),
+                STRUCT(3 AS id, NEW Ev { type: 'click', mark_id: 'other', px: 30 } AS ev),
+                STRUCT(4 AS id, NEW Ev { type: 'key', code: 'Enter' } AS ev),
+                STRUCT(5 AS id, NEW Ev { type: 'reload' } AS ev)
+            ]) AS r
+            |> SELECT r.id, r.ev
+        );
+    ";
+
+    // 1. Batch |> MATCH with partial struct pattern + AS binding (no unreachable warning).
+    let batch_as_sql = format!(
+        "{header}
+        FROM evs
+        |> MATCH ev
+            WHEN {{ type: 'click', mark_id: 'prev' | 'play', ... }} AS c THEN (
+                |> SELECT id, FORMAT('%s:%d', c.mark_id, c.px) AS out
+            )
+            WHEN {{ type: 'key', code }} THEN (
+                |> SELECT id, CONCAT('key:', code) AS out
+            )
+        END
+        |> ORDER BY id;
+        "
+    );
+    let analysis = pass::analysis(&batch_as_sql);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "unexpected batch AS errors: {:?}",
+        analysis.diagnostics
+    );
+    assert!(
+        !analysis
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("Unreachable WHEN")),
+        "unexpected unreachable warning: {:?}",
+        analysis.warnings
+    );
+    let batches = pass::run(&batch_as_sql).await.expect("batch |> MATCH AS runs");
+    assert_eq!(batches[0].num_rows(), 3);
+    assert_eq!(pass::values::cell(batches[0].column(1), 0), "prev:10");
+    assert_eq!(pass::values::cell(batches[0].column(1), 1), "play:20");
+    assert_eq!(pass::values::cell(batches[0].column(1), 2), "key:Enter");
+
+    // 1b. Streaming |> MATCH with partial struct pattern + AS binding.
+    let stream_as_sql = format!(
+        "{header}
+        CREATE STREAM raw (ev Ev);
+        CREATE STREAM out_s AS (
+            FROM raw
+            |> MATCH ev
+                WHEN {{ type: 'click', mark_id: 'prev' | 'play', ... }} AS c THEN (
+                    |> SELECT seq, FORMAT('%s:%d', c.mark_id, c.px) AS out
+                )
+            END
+        );
+        FROM one_row |> SELECT 1 AS ok;
+        "
+    );
+    let s_analysis = pass::analysis(&stream_as_sql);
+    assert!(
+        s_analysis.diagnostics.is_empty(),
+        "unexpected streaming AS errors: {:?}",
+        s_analysis.diagnostics
+    );
+    assert!(
+        !s_analysis
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("Unreachable WHEN")),
+        "unexpected streaming unreachable warning: {:?}",
+        s_analysis.warnings
+    );
+
+    // 2. |> MATCH partial struct pattern without AS binding narrows the scrutinee (`ev.px`).
+    let narrowed_sql = format!(
+        "{header}
+        FROM evs
+        |> MATCH ev
+            WHEN {{ type: 'click', mark_id: 'prev' | 'play', ... }} THEN (
+                |> SELECT id, ev.px AS px
+            )
+        END
+        |> ORDER BY id;
+        "
+    );
+    let n_analysis = pass::analysis(&narrowed_sql);
+    assert!(
+        n_analysis.diagnostics.is_empty(),
+        "unexpected narrowing errors: {:?}",
+        n_analysis.diagnostics
+    );
+    assert!(
+        !n_analysis
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("Unreachable WHEN")),
+        "unexpected narrowing unreachable warning: {:?}",
+        n_analysis.warnings
+    );
+    let n_batches = pass::run(&narrowed_sql)
+        .await
+        .expect("narrowed |> MATCH runs");
+    assert_eq!(n_batches[0].num_rows(), 2);
+    assert_eq!(pass::values::cell(n_batches[0].column(1), 0), "10");
+    assert_eq!(pass::values::cell(n_batches[0].column(1), 1), "20");
+
+    // 3. Scalar MATCH: partial arm does NOT satisfy exhaustiveness on its own, emits no
+    // unreachable warning before the full arm, and a dead partial arm after the full arm DOES warn.
+    let non_exh_sql = format!(
+        "{header}
+        FROM evs
+        |> SELECT MATCH ev
+            WHEN {{ type: 'click', mark_id: 'prev' | 'play', ... }} AS c THEN c.px
+            WHEN {{ type: 'key', ... }} THEN 0
+            WHEN {{ type: 'reload' }} THEN -1
+        END AS v;
+        "
+    );
+    let non_exh_errs = pass::errors(&non_exh_sql);
+    assert!(
+        non_exh_errs
+            .iter()
+            .any(|(m, _)| m.contains("Non-exhaustive MATCH")),
+        "expected non-exhaustive error for partial click arm, got: {non_exh_errs:?}"
+    );
+
+    let warn_sql = format!(
+        "{header}
+        FROM evs
+        |> ORDER BY id
+        |> SELECT MATCH ev
+            WHEN {{ type: 'click', mark_id: 'prev' | 'play', ... }} AS c THEN c.px
+            WHEN {{ type: 'click', ... }} THEN 99
+            WHEN {{ type: 'click', mark_id: 'late', ... }} THEN 100
+            WHEN {{ type: 'key', ... }} THEN 0
+            WHEN {{ type: 'reload' }} THEN -1
+        END AS v;
+        "
+    );
+    let w_analysis = pass::analysis(&warn_sql);
+    assert!(
+        w_analysis.diagnostics.is_empty(),
+        "unexpected scalar MATCH errors: {:?}",
+        w_analysis.diagnostics
+    );
+    let unreach_warnings: Vec<_> = w_analysis
+        .warnings
+        .iter()
+        .filter(|w| w.message.contains("Unreachable WHEN"))
+        .collect();
+    assert_eq!(
+        unreach_warnings.len(),
+        1,
+        "expected exactly one unreachable warning for the dead late arm, got: {:?}",
+        w_analysis.warnings
+    );
+    let w_batches = pass::run(&warn_sql).await.expect("scalar MATCH runs");
+    assert_eq!(pass::values::cell(w_batches[0].column(0), 0), "10");
+    assert_eq!(pass::values::cell(w_batches[0].column(0), 1), "20");
+    assert_eq!(pass::values::cell(w_batches[0].column(0), 2), "99");
+    assert_eq!(pass::values::cell(w_batches[0].column(0), 3), "0");
+    assert_eq!(pass::values::cell(w_batches[0].column(0), 4), "-1");
+
+    // 4. Parenthesized or-pattern with AS binding (multi-variant subset repack).
+    let or_as_sql = format!(
+        "{header}
+        FROM evs
+        |> ORDER BY id
+        |> SELECT MATCH ev
+            WHEN ({{ type: 'click', ... }} | {{ type: 'key', ... }}) AS m THEN CAST(m.type AS STRING)
+            WHEN {{ type: 'reload' }} THEN 'reload'
+        END AS kind;
+        "
+    );
+    let or_as_batches = pass::run(&or_as_sql)
+        .await
+        .expect("parenthesized or-pattern AS runs");
+    assert_eq!(pass::values::cell(or_as_batches[0].column(0), 0), "click");
+    assert_eq!(pass::values::cell(or_as_batches[0].column(0), 2), "click");
+    assert_eq!(pass::values::cell(or_as_batches[0].column(0), 3), "key");
+    assert_eq!(pass::values::cell(or_as_batches[0].column(0), 4), "reload");
+
+    // 5. Additional MATCH regressions: non-simple scrutinee keeps enum metadata, open-domain
+    // exhaustiveness, unreachable arm after wildcard, tuple NULL no false warning, wildcard arm
+    // narrowing, case-insensitive struct pattern field, nested struct exhaustiveness, lazy guard.
+    let reg_sql = "
+        CREATE TYPE Dir AS 'left' | 'right';
+        CREATE TYPE Pt AS STRUCT<x INT64, y INT64>;
+        CREATE TYPE Msg AS
+            STRUCT<kind 'move', pt Pt>
+            | STRUCT<kind 'stop', markId INT64>;
+        CREATE TABLE msgs (id INT64, m Msg) AS (
+            FROM UNNEST([
+                STRUCT(1 AS id, NEW Msg { kind: 'move', pt: NEW Pt { x: 2, y: 3 } } AS m),
+                STRUCT(2 AS id, NEW Msg { kind: 'stop', markId: 7 } AS m)
+            ]) AS r |> SELECT r.id, r.m
+        );
+        FROM msgs |> ORDER BY id |> SELECT
+            MATCH STRUCT(CAST('left' AS Dir) AS d).d
+                WHEN 'left' THEN CAST('left' AS Dir)
+                WHEN 'right' THEN CAST('right' AS Dir)
+            END AS preserved_dir,
+            MATCH m
+                WHEN { kind: 'move', pt: { x, y } } THEN x + y
+                WHEN { kind: 'stop', markid } THEN markid
+            END AS nested_and_ci,
+            MATCH m
+                WHEN { kind: 'move', ... } THEN 0
+                WHEN _ THEN m.markId
+            END AS wildcard_narrow,
+            MATCH m
+                WHEN { kind: 'stop', markId } WHERE 10 / (id - 1) > 0 THEN 1
+                ELSE 0
+            END AS lazy_guard;
+    ";
+    let reg_batches = pass::run(reg_sql).await.expect("MATCH regressions run");
+    assert!(avenger_sql::types::is_enum(reg_batches[0].schema().field(0)));
+    assert_eq!(pass::values::cell(reg_batches[0].column(1), 0), "5");
+    assert_eq!(pass::values::cell(reg_batches[0].column(1), 1), "7");
+    assert_eq!(pass::values::cell(reg_batches[0].column(2), 1), "7");
+    assert_eq!(pass::values::cell(reg_batches[0].column(3), 0), "0");
+    assert_eq!(pass::values::cell(reg_batches[0].column(3), 1), "1");
+
+    let open_err = pass::errors("FROM one_row |> SELECT MATCH 1 WHEN 1 THEN 'a' END;");
+    assert!(open_err.iter().any(|(m, _)| m.contains("Non-exhaustive MATCH")), "{open_err:?}");
+
+    let after_wild = pass::analysis(
+        "CREATE TYPE Dir AS 'left' | 'right';
+         DECLARE d Dir DEFAULT 'left';
+         FROM one_row |> SELECT MATCH d WHEN _ THEN 1 WHEN 'left' THEN 2 END;",
+    );
+    assert!(
+        after_wild.warnings.iter().any(|w| w.message.contains("Unreachable WHEN")),
+        "expected unreachable warning after wildcard: {:?}",
+        after_wild.warnings
+    );
+
+    let tuple_null = pass::analysis(
+        "CREATE TYPE Dir AS 'left' | 'right';
+         DECLARE d Dir DEFAULT 'left';
+         FROM one_row |> SELECT MATCH (d, CAST(NULL AS INT64))
+             WHEN ('left', NULL) THEN 1
+             ELSE 0
+         END;",
+    );
+    assert!(
+        tuple_null.warnings.is_empty(),
+        "tuple NULL should not emit unreachable warning: {:?}",
+        tuple_null.warnings
+    );
+}

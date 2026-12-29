@@ -258,6 +258,17 @@ impl Validator {
                 }
             }
             PARAMETER => self.parameter(cast::<ast::Parameter>(node)),
+            STRUCT_PATTERN => self.struct_pattern(cast::<ast::StructPattern>(node)),
+            MATCH_ARM => {
+                if let Some(pattern) = cast::<ast::MatchArm>(node).pattern() {
+                    self.check_pattern_bindings(&pattern, &mut Vec::new());
+                }
+            }
+            PIPE_MATCH_ARM => {
+                if let Some(pattern) = cast::<ast::PipeMatchArm>(node).pattern() {
+                    self.check_pattern_bindings(&pattern, &mut Vec::new());
+                }
+            }
             CALLER_WINDOW => self.caller_window(cast::<ast::CallerWindow>(node)),
             TABLE_TYPE => self.table_type(node),
             TVF_SOURCE => self.tvf_source(cast::<ast::TvfSource>(node)),
@@ -1296,6 +1307,87 @@ impl Validator {
                     "a string literal and a bytes literal don't concatenate",
                 );
             }
+        }
+    }
+
+    fn struct_pattern(&mut self, pattern: ast::StructPattern) {
+        let entries: Vec<_> = pattern.struct_pattern_entries().collect();
+        let mut saw_rest = false;
+        for (i, entry) in entries.iter().enumerate() {
+            if let ast::StructPatternEntry::PatternRest(rest) = entry {
+                if saw_rest || i + 1 < entries.len() {
+                    self.error(
+                        DiagnosticCode::Expected,
+                        rest.syntax().text_range(),
+                        "`...` must appear once as the final entry in a struct pattern",
+                    );
+                }
+                saw_rest = true;
+            }
+        }
+    }
+
+    fn record_pattern_binding(&mut self, name: &ast::Name, seen: &mut Vec<String>) {
+        let Some(text) = name.text() else { return };
+        let key = text.to_ascii_lowercase();
+        if seen.contains(&key) {
+            self.error(
+                DiagnosticCode::InvalidStatement,
+                name.syntax().text_range(),
+                &format!("Duplicate binding name `{text}` in pattern"),
+            );
+        } else {
+            seen.push(key);
+        }
+    }
+
+    fn check_pattern_bindings(&mut self, pattern: &ast::Pattern, seen: &mut Vec<String>) {
+        match pattern {
+            ast::Pattern::OrPattern(or) => {
+                let mut combined = seen.clone();
+                for alt in or.patterns() {
+                    let mut branch_seen = seen.clone();
+                    self.check_pattern_bindings(&alt, &mut branch_seen);
+                    for name in branch_seen {
+                        if !combined.contains(&name) {
+                            combined.push(name);
+                        }
+                    }
+                }
+                *seen = combined;
+            }
+            ast::Pattern::AsPattern(as_pat) => {
+                if let Some(inner) = as_pat.pattern() {
+                    self.check_pattern_bindings(&inner, seen);
+                }
+                if let Some(name) = as_pat.name() {
+                    self.record_pattern_binding(&name, seen);
+                }
+            }
+            ast::Pattern::StructPattern(sp) => {
+                for entry in sp.struct_pattern_entries() {
+                    if let ast::StructPatternEntry::StructPatternField(field) = entry {
+                        if let Some(sub) = field.pattern() {
+                            self.check_pattern_bindings(&sub, seen);
+                        } else if let Some(name) = field
+                            .alias()
+                            .and_then(|a| a.name())
+                            .or_else(|| field.name())
+                        {
+                            self.record_pattern_binding(&name, seen);
+                        }
+                    }
+                }
+            }
+            ast::Pattern::TuplePattern(tp) => {
+                for sub in tp.patterns() {
+                    self.check_pattern_bindings(&sub, seen);
+                }
+            }
+            ast::Pattern::TypePattern(_)
+            | ast::Pattern::LiteralPattern(_)
+            | ast::Pattern::NullPattern(_)
+            | ast::Pattern::WildcardPattern(_) => {}
         }
     }
 

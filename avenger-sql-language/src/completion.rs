@@ -255,7 +255,11 @@ impl Document {
                 Some(FileString::Uri(format, compression)) => {
                     return self.uris(&string, offset, format, compression)
                 }
-                None => self.enum_values(&string, &mut items),
+                None => {
+                    if !self.pattern_enum_values(&string, &mut items) {
+                        self.enum_values(&string, &mut items);
+                    }
+                }
             }
             return finish(string.text_range(), string.text_range(), items, None);
         }
@@ -346,6 +350,17 @@ impl Document {
                                 .collect(),
                             &mut items,
                         );
+                        return finish(range, replace, items, quote);
+                    }
+                }
+                if let Some(sp) = token.parent().and_then(ast::StructPattern::cast) {
+                    if self.pattern_fields(&sp, start, &mut items) {
+                        return finish(range, replace, items, quote);
+                    }
+                }
+            } else if token.kind() == SyntaxKind::COLON {
+                if let Some(field) = token.parent().and_then(ast::StructPatternField::cast) {
+                    if self.pattern_field_enum_values(&field, &mut items) {
                         return finish(range, replace, items, quote);
                     }
                 }
@@ -1035,12 +1050,28 @@ impl Document {
                     continue;
                 }
                 lambda.names().collect()
-            } else if let Some(local) = ast::WithExpr::cast(node) {
+            } else if let Some(local) = ast::WithExpr::cast(node.clone()) {
                 local
                     .with_bindings()
                     .take_while(|b| b.syntax().text_range().end() <= start)
                     .filter_map(|b| b.name())
                     .collect()
+            } else if let Some(arm) = ast::MatchArm::cast(node.clone()) {
+                let Some(pat) = arm.pattern() else { continue };
+                if pat.syntax().text_range().end() > start {
+                    continue;
+                }
+                let mut out = Vec::new();
+                collect_pattern_binding_names(&pat, &mut out);
+                out
+            } else if let Some(arm) = ast::PipeMatchArm::cast(node) {
+                let Some(pat) = arm.pattern() else { continue };
+                if pat.syntax().text_range().end() > start {
+                    continue;
+                }
+                let mut out = Vec::new();
+                collect_pattern_binding_names(&pat, &mut out);
+                out
             } else {
                 continue;
             };
@@ -2437,6 +2468,308 @@ impl Document {
             return string_enum_values(&f_ty);
         }
         None
+    }
+
+    fn struct_pattern_variants(
+        &self,
+        sp: &ast::StructPattern,
+        skip_field: Option<TextRange>,
+    ) -> Option<Vec<Vec<(String, Ty)>>> {
+        let model = self.model();
+        let ty = if let Some(named) = sp.named_type() {
+            let at = named.name_refs().last()?.range();
+            model.names.iter().find_map(|u| match &u.definition {
+                Definition::TypeAlias { ty, expansion, .. } if u.range == at => expansion
+                    .as_deref()
+                    .cloned()
+                    .or_else(|| ty.as_ref().and_then(Ty::of_field)),
+                _ => None,
+            })?
+        } else {
+            self.pattern_expected_ty(sp.syntax())?
+        };
+        let mut variants: Vec<Vec<(String, Ty)>> = match ty {
+            Ty::Struct(fs) => vec![fs],
+            Ty::Union(vs) => vs
+                .into_iter()
+                .filter_map(|v| match v {
+                    Ty::Struct(fs) => Some(fs),
+                    _ => None,
+                })
+                .collect(),
+            _ => return None,
+        };
+        // Narrow by literal field constraints already written inside the same StructPattern.
+        for entry in sp.struct_pattern_entries() {
+            let ast::StructPatternEntry::StructPatternField(fe) = entry else {
+                continue;
+            };
+            if skip_field == Some(fe.syntax().text_range()) {
+                continue;
+            }
+            let Some(fname) = fe.name().and_then(|n| n.text()) else {
+                continue;
+            };
+            let Some(ast::Pattern::LiteralPattern(lp)) = fe.pattern() else {
+                continue;
+            };
+            let Some(val) = lp.literal().and_then(|l| l.string_value()) else {
+                continue;
+            };
+            variants.retain(|fs| {
+                fs.iter().any(|(n, t)| {
+                    n.eq_ignore_ascii_case(&fname)
+                        && match t {
+                            Ty::StringLiteral(s) => s == &val,
+                            Ty::Union(vs) if t.is_string_enum() => {
+                                vs.iter()
+                                    .any(|v| matches!(v, Ty::StringLiteral(s) if s == &val))
+                            }
+                            _ => true,
+                        }
+                })
+            });
+        }
+        (!variants.is_empty()).then_some(variants)
+    }
+
+    fn pattern_expected_ty(&self, node: &SyntaxNode) -> Option<Ty> {
+        let mut cur = node.clone();
+        let mut tuple_idx: Option<usize> = None;
+        let mut field_chain: Vec<String> = Vec::new();
+        while let Some(parent) = cur.parent() {
+            match parent.kind() {
+                SyntaxKind::STRUCT_PATTERN_FIELD => {
+                    let fe = ast::StructPatternField::cast(parent.clone())?;
+                    if let Some(name) = fe.name().and_then(|n| n.text()) {
+                        field_chain.push(name);
+                    }
+                    cur = parent;
+                    continue;
+                }
+                SyntaxKind::STRUCT_PATTERN => {
+                    let sp = ast::StructPattern::cast(parent.clone())?;
+                    if sp.named_type().is_some() {
+                        let mut base_variants = self.struct_pattern_variants(&sp, None)?;
+                        for fname in field_chain.iter().rev() {
+                            let next = base_variants.into_iter().find_map(|fs| {
+                                fs.into_iter()
+                                    .find(|(n, _)| n.eq_ignore_ascii_case(fname))
+                                    .map(|(_, t)| t)
+                            })?;
+                            base_variants = match next {
+                                Ty::Struct(fs) => vec![fs],
+                                Ty::Union(vs) => vs
+                                    .into_iter()
+                                    .filter_map(|v| match v {
+                                        Ty::Struct(fs) => Some(fs),
+                                        _ => None,
+                                    })
+                                    .collect(),
+                                _ => return None,
+                            };
+                        }
+                        return if base_variants.len() == 1 {
+                            Some(Ty::Struct(base_variants.pop().unwrap()))
+                        } else {
+                            Some(Ty::Union(base_variants.into_iter().map(Ty::Struct).collect()))
+                        };
+                    }
+                    cur = parent;
+                    continue;
+                }
+                SyntaxKind::TUPLE_PATTERN => {
+                    let tp = ast::TuplePattern::cast(parent.clone())?;
+                    let idx = tp
+                        .patterns()
+                        .position(|p| p.syntax().text_range() == cur.text_range());
+                    tuple_idx = idx;
+                    cur = parent;
+                    continue;
+                }
+                SyntaxKind::MATCH_ARM | SyntaxKind::PIPE_MATCH_ARM => {
+                    let scrutinee = parent
+                        .parent()
+                        .and_then(|m| {
+                            ast::MatchExpr::cast(m.clone())
+                                .and_then(|e| e.scrutinee())
+                                .or_else(|| ast::PipeMatch::cast(m).and_then(|e| e.scrutinee()))
+                        })?;
+                    let target_expr = if let (Some(idx), ast::Expr::TupleExpr(t)) =
+                        (tuple_idx, scrutinee.clone())
+                    {
+                        t.exprs().nth(idx)?
+                    } else {
+                        scrutinee
+                    };
+                    let mut ty = self.expr_ty_for_completion(&target_expr)?;
+                    for fname in field_chain.iter().rev() {
+                        ty = match ty {
+                            Ty::Struct(fs) => fs
+                                .into_iter()
+                                .find(|(n, _)| n.eq_ignore_ascii_case(fname))?
+                                .1,
+                            Ty::Union(vs) => vs.into_iter().find_map(|v| match v {
+                                Ty::Struct(fs) => fs
+                                    .into_iter()
+                                    .find(|(n, _)| n.eq_ignore_ascii_case(fname))
+                                    .map(|(_, t)| t),
+                                _ => None,
+                            })?,
+                            _ => return None,
+                        };
+                    }
+                    return Some(ty);
+                }
+                _ => {
+                    cur = parent;
+                }
+            }
+        }
+        None
+    }
+
+    fn expr_ty_for_completion(&self, expr: &ast::Expr) -> Option<Ty> {
+        let model = self.model();
+        let range = expr.range();
+        if let Some(usage) = model.names.iter().find(|u| u.range == range) {
+            if let Some(f) = match &usage.definition {
+                Definition::Column(c) => c.ty.as_ref(),
+                Definition::Variable { ty, .. } => ty.as_ref(),
+                _ => None,
+            } {
+                return Ty::of_field(f);
+            }
+        }
+        if let Some(f) = model.field_base_at(range.end()) {
+            return Ty::of_field(f);
+        }
+        if let ast::Expr::PathExpr(p) = expr {
+            let name = p.path()?.names()?.pop()?;
+            if let Some(col) = model.names.iter().find_map(|u| match &u.definition {
+                Definition::Column(c) if c.name.eq_ignore_ascii_case(&name) && c.ty.is_some() => {
+                    Some(c)
+                }
+                _ => None,
+            }) {
+                return Ty::of_field(col.ty.as_ref()?);
+            }
+        }
+        None
+    }
+
+    fn pattern_fields(&self, sp: &ast::StructPattern, start: Offset, items: &mut Items) -> bool {
+        let Some(variants) = self.struct_pattern_variants(sp, None) else {
+            return false;
+        };
+        let used: HashSet<String> = sp
+            .struct_pattern_entries()
+            .filter_map(|e| match e {
+                ast::StructPatternEntry::StructPatternField(f) => f.name(),
+                ast::StructPatternEntry::PatternRest(_) => None,
+            })
+            .filter(|key| !key.range().contains_inclusive(start))
+            .filter_map(|key| key.text().map(|n| n.to_ascii_lowercase()))
+            .collect();
+        let mut order: Vec<String> = Vec::new();
+        let mut types_by_field: Vec<Vec<String>> = Vec::new();
+        for fs in variants {
+            for (name, ty) in fs {
+                if used.contains(&name.to_ascii_lowercase()) {
+                    continue;
+                }
+                let ty_str = ty.to_string();
+                if let Some(pos) = order.iter().position(|n| n.eq_ignore_ascii_case(&name)) {
+                    if !types_by_field[pos].contains(&ty_str) {
+                        types_by_field[pos].push(ty_str);
+                    }
+                } else {
+                    order.push(name);
+                    types_by_field.push(vec![ty_str]);
+                }
+            }
+        }
+        if order.is_empty() {
+            return false;
+        }
+        let shape: Vec<(String, String, bool)> = order
+            .into_iter()
+            .zip(types_by_field)
+            .map(|(name, tys)| (name, tys.join(" | "), false))
+            .collect();
+        push_constructor_fields(shape, items);
+        true
+    }
+
+    fn pattern_field_enum_values(&self, fe: &ast::StructPatternField, items: &mut Items) -> bool {
+        let Some(sp) = fe.syntax().parent().and_then(ast::StructPattern::cast) else {
+            return false;
+        };
+        let Some(fname) = fe.name().and_then(|n| n.text()) else {
+            return false;
+        };
+        let Some(variants) = self.struct_pattern_variants(&sp, Some(fe.syntax().text_range()))
+        else {
+            return false;
+        };
+        let mut values: Vec<String> = Vec::new();
+        for fs in variants {
+            for (n, t) in fs {
+                if !n.eq_ignore_ascii_case(&fname) {
+                    continue;
+                }
+                match t {
+                    Ty::StringLiteral(s) => {
+                        if !values.contains(&s) {
+                            values.push(s);
+                        }
+                    }
+                    Ty::Union(vs) if t.is_string_enum() => {
+                        for v in vs {
+                            if let Ty::StringLiteral(s) = v {
+                                if !values.contains(&s) {
+                                    values.push(s);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if values.is_empty() {
+            return false;
+        }
+        for value in values {
+            let literal = format!("'{}'", value.replace('\'', "\\'"));
+            items.push(CompletionItem {
+                filter: None,
+                sort: sort(rank::ARGUMENT, &value),
+                insert: literal.clone(),
+                label: literal,
+                kind: CompletionKind::EnumValue,
+                detail: Some("a valid value".into()),
+                documentation: None,
+            });
+        }
+        true
+    }
+
+    fn pattern_enum_values(&self, string: &SyntaxToken, items: &mut Items) -> bool {
+        if let Some(fe) = string
+            .parent_ancestors()
+            .find_map(ast::StructPatternField::cast)
+        {
+            return self.pattern_field_enum_values(&fe, items);
+        }
+        // Top-level `MATCH align WHEN '$0'`.
+        let Some(match_expr) = string.parent_ancestors().find_map(ast::MatchExpr::cast) else {
+            return false;
+        };
+        let Some(scrutinee) = match_expr.scrutinee() else {
+            return false;
+        };
+        self.push_expr_enum_values(&scrutinee, items)
     }
 
     fn push_expr_enum_values(&self, expr: &ast::Expr, items: &mut Items) -> bool {
@@ -3992,6 +4325,48 @@ fn union_constructor_fields(
             .map(|(name, tys)| (name, tys.join(" | "), false))
             .collect(),
     )
+}
+
+fn collect_pattern_binding_names(pat: &ast::Pattern, out: &mut Vec<ast::Name>) {
+    match pat {
+        ast::Pattern::OrPattern(or) => {
+            if let Some(first) = or.patterns().next() {
+                collect_pattern_binding_names(&first, out);
+            }
+        }
+        ast::Pattern::AsPattern(ap) => {
+            if let Some(inner) = ap.pattern() {
+                collect_pattern_binding_names(&inner, out);
+            }
+            if let Some(name) = ap.name() {
+                out.push(name);
+            }
+        }
+        ast::Pattern::StructPattern(sp) => {
+            for entry in sp.struct_pattern_entries() {
+                if let ast::StructPatternEntry::StructPatternField(fe) = entry {
+                    if let Some(sub) = fe.pattern() {
+                        collect_pattern_binding_names(&sub, out);
+                    } else if let Some(name) = fe
+                        .alias()
+                        .and_then(|a| a.name())
+                        .or_else(|| fe.name())
+                    {
+                        out.push(name);
+                    }
+                }
+            }
+        }
+        ast::Pattern::TuplePattern(tp) => {
+            for sub in tp.patterns() {
+                collect_pattern_binding_names(&sub, out);
+            }
+        }
+        ast::Pattern::TypePattern(_)
+        | ast::Pattern::LiteralPattern(_)
+        | ast::Pattern::NullPattern(_)
+        | ast::Pattern::WildcardPattern(_) => {}
+    }
 }
 
 fn constructor_shape(

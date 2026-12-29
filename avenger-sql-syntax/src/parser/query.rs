@@ -37,6 +37,7 @@ pub const PIPE_OPERATORS: &[&str] = &[
     "RECURSIVE UNION DISTINCT",
     "IF",
     "CASE",
+    "MATCH",
     "JOIN",
     "INNER JOIN",
     "LEFT JOIN",
@@ -1145,6 +1146,10 @@ impl Parser<'_> {
                 self.pipe_case();
                 PIPE_CASE
             }
+            "MATCH" => {
+                self.pipe_match();
+                PIPE_MATCH
+            }
             "IF" => {
                 self.pipe_if();
                 PIPE_IF
@@ -1538,6 +1543,54 @@ impl Parser<'_> {
                 self.skip_until(boundary);
             }
             marker.complete(self, PIPE_WHEN);
+        }
+        if self.at_keyword("ELSE") {
+            let marker = self.start();
+            self.bump_keyword();
+            if !self.if_branch() {
+                self.skip_until(boundary);
+            }
+            marker.complete(self, IF_ELSE);
+        }
+        if self.at_sync()
+            && self
+                .diagnostics
+                .last()
+                .is_some_and(|d| d.range.start() == self.range().start())
+        {
+            return;
+        }
+        if !self.expect_keyword("END") {
+            self.skip_until(|p| p.at_sync() || p.at_keyword("END"));
+            if self.at_keyword("END") {
+                self.bump_keyword();
+            }
+        }
+    }
+
+    fn pipe_match(&mut self) {
+        let boundary = |p: &Self| {
+            p.at_keyword("WHEN") || p.at_keyword("ELSE") || p.at_keyword("END") || p.at_sync()
+        };
+        self.bump_keyword();
+        self.expr();
+        if !self.at_keyword("WHEN") {
+            self.error_expected("`WHEN`");
+            self.skip_until(boundary);
+        }
+        while self.at_keyword("WHEN") {
+            let marker = self.start();
+            self.bump_keyword();
+            if self.pattern().is_none() {
+                self.skip_until(boundary);
+                marker.complete(self, PIPE_MATCH_ARM);
+                continue;
+            }
+            self.match_guard();
+            if !(self.expect_keyword("THEN") && self.if_branch()) {
+                self.skip_until(boundary);
+            }
+            marker.complete(self, PIPE_MATCH_ARM);
         }
         if self.at_keyword("ELSE") {
             let marker = self.start();

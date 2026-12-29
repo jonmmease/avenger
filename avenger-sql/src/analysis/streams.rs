@@ -867,6 +867,7 @@ impl Pass<'_> {
                         PipeDrop(_) => "DROP",
                         PipeRename(_) => "RENAME",
                         PipeCase(_) => "CASE",
+                        PipeMatch(_) => "MATCH",
                         PipeIf(_) => "IF",
                         PipeMatchRecognize(_) => match stream.recognition.as_ref() {
                             Some(m) => match (&m.output, m.partition.is_some()) {
@@ -985,7 +986,7 @@ impl Pass<'_> {
             use ast::PipeOperator::*;
             let range = op.syntax().text_range();
             match &op {
-                PipeWhere(_) | PipeExtend(_) | PipeCase(_) => (),
+                PipeWhere(_) | PipeExtend(_) | PipeCase(_) | PipeMatch(_) => (),
                 PipeSelect(select) if select.distinct_kw().is_none() => (),
                 PipeIf(if_op) => {
                     let input = rows.clone();
@@ -1103,7 +1104,7 @@ impl Pass<'_> {
                 _ => {
                     self.error(
                         range,
-                        "A stream supports WHERE, EXTEND, SELECT, DROP, RENAME, CASE, IF, and one pipe MATCH_RECOGNIZE. Use STREAM_NEW in SET, CREATE TABLE, or INSERT INTO for other operators.",
+                        "A stream supports WHERE, EXTEND, SELECT, DROP, RENAME, CASE, MATCH, IF, and one pipe MATCH_RECOGNIZE. Use STREAM_NEW in SET, CREATE TABLE, or INSERT INTO for other operators.",
                     );
                     return None;
                 }

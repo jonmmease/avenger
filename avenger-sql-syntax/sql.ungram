@@ -654,6 +654,7 @@ PipeOperator =
 | PipeRecursiveUnion
 | PipeIf
 | PipeCase
+| PipeMatch
 | PipeJoin
 | PipeCall
 | PipeSample
@@ -735,6 +736,62 @@ PipeCase =
 /// `WHEN condition THEN (subpipeline)`
 PipeWhen =
   'when' condition:Expr 'then' Subpipeline
+
+/// `|> MATCH expr WHEN pattern [WHERE guard] THEN (subpipeline) ... [ELSE (subpipeline)] END`
+PipeMatch =
+  '|>' 'match' scrutinee:Expr PipeMatchArm* IfElse? 'end'
+
+/// `WHEN pattern [WHERE guard] THEN (subpipeline)`
+PipeMatchArm =
+  'when' Pattern MatchGuard? 'then' Subpipeline
+
+/// `WHERE guard`
+MatchGuard =
+  'where' Expr
+
+Pattern =
+  OrPattern
+| AsPattern
+| StructPattern
+| TuplePattern
+| TypePattern
+| LiteralPattern
+| NullPattern
+| WildcardPattern
+
+OrPattern =
+  Pattern ('|' Pattern)*
+
+AsPattern =
+  Pattern 'as' Name
+
+StructPattern =
+  NamedType? '{' (StructPatternEntry (',' StructPatternEntry)* ','?)? '}'
+
+StructPatternEntry =
+  StructPatternField
+| PatternRest
+
+StructPatternField =
+  Name (Alias | ':' Pattern)?
+
+PatternRest =
+  '.' '.' '.'
+
+TuplePattern =
+  '(' (Pattern (',' Pattern)* ','?)? ')'
+
+TypePattern =
+  Type
+
+LiteralPattern =
+  '-'? Literal
+
+NullPattern =
+  'null'
+
+WildcardPattern =
+  '#ident'
 
 // The analyzer selects the first true arm. With no match or fallback, it keeps the input.
 /// `|> IF condition THEN (subpipeline) [ELSEIF condition THEN (subpipeline)]...
@@ -947,6 +1004,7 @@ Expr =
 | InExpr
 | LikeExpr
 | CaseExpr
+| MatchExpr
 | WithExpr
 | CastExpr
 | ExtractExpr
@@ -1068,6 +1126,14 @@ WithBinding =
 /// `CASE [value] WHEN ... THEN ... [ELSE ...] END`
 CaseExpr =
   'case' operand:Expr? WhenClause* ElseClause? 'end'
+
+/// `MATCH expr WHEN pattern [WHERE guard] THEN result ... [ELSE result] END`
+MatchExpr =
+  'match' scrutinee:Expr MatchArm* ElseClause? 'end'
+
+/// `WHEN pattern [WHERE guard] THEN result`
+MatchArm =
+  'when' Pattern MatchGuard? 'then' result:Expr
 
 /// `WHEN condition THEN result`
 WhenClause =

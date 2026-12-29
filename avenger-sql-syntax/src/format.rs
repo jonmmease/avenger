@@ -240,7 +240,7 @@ fn parent_kind_of(token: &SyntaxToken, level: usize) -> Option<SyntaxKind> {
 fn spaced(prev: &SyntaxToken, next: &SyntaxToken) -> bool {
     let (p, n) = (prev.kind(), next.kind());
     let (pp, np) = (parent_kind(prev), parent_kind(next));
-    if p == K::COMMA && np == Some(K::STRUCT_REST) {
+    if p == K::COMMA && matches!(np, Some(K::STRUCT_REST | K::PATTERN_REST)) {
         return true;
     }
     if matches!(
@@ -649,6 +649,8 @@ impl Formatter {
                 ]))
             }
             K::BRACED_FIELDS
+            | K::STRUCT_PATTERN
+            | K::TUPLE_PATTERN
             | K::ARRAY_EXPR
             | K::STRUCT_EXPR
             | K::TUPLE_EXPR
@@ -692,7 +694,7 @@ impl Formatter {
             K::ALTER_TABLE_STMT | K::ALTER_VIEW_STMT => self.alter(node),
             K::CREATE_COMPONENT_STMT => self.component(node),
             K::BIN_EXPR => self.binary(node),
-            K::CASE_EXPR => self.case(&solid_children(node)),
+            K::CASE_EXPR | K::MATCH_EXPR => self.case(&solid_children(node)),
             K::WINDOW_SPEC => self.window(node),
             K::MATCH_RECOGNIZE_CLAUSE => self.match_recognize(node),
             _ => self.row(&solid_children(node)),
@@ -813,7 +815,7 @@ impl Formatter {
             | K::PIPE_WITH
             | K::PIPE_SET_OPERATION => self.keyword_list(rest),
             K::PIPE_IF => self.pipe_if(rest),
-            K::PIPE_CASE => self.case(rest),
+            K::PIPE_CASE | K::PIPE_MATCH => self.case(rest),
             _ => self.row(rest),
         };
         self.top.set(top);
@@ -1199,7 +1201,17 @@ impl Formatter {
     /// of its own, [`INDENT`] deeper, and `END` back at the depth of the line of `CASE`.
     fn case(&self, children: &[SyntaxElement]) -> Doc {
         let start = (children.iter())
-            .position(|c| matches!(c.kind(), K::WHEN_CLAUSE | K::ELSE_CLAUSE | K::PIPE_WHEN))
+            .position(|c| {
+                matches!(
+                    c.kind(),
+                    K::WHEN_CLAUSE
+                        | K::ELSE_CLAUSE
+                        | K::PIPE_WHEN
+                        | K::MATCH_ARM
+                        | K::PIPE_MATCH_ARM
+                        | K::IF_ELSE
+                )
+            })
             .unwrap_or(children.len());
         let end = (children.iter())
             .rposition(|c| c.kind() == K::END_KW)
@@ -1313,6 +1325,7 @@ fn is_pipe_operator(kind: SyntaxKind) -> bool {
             | K::PIPE_RECURSIVE_UNION
             | K::PIPE_IF
             | K::PIPE_CASE
+            | K::PIPE_MATCH
             | K::PIPE_JOIN
             | K::PIPE_CALL
             | K::PIPE_SAMPLE

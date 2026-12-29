@@ -62,13 +62,13 @@ pub(super) const CONDITION: &str = "Pipe CASE condition expression";
 const PER_ROW_REFERENCE: &str = "A per-row CASE takes no input that reads the recursive reference";
 
 /// The error of an `IN` or `EXISTS` of a subquery in a per-row condition.
-const PER_ROW_PREDICATE: &str = "A per-row condition of CASE takes no IN or EXISTS of a subquery";
+pub(super) const PER_ROW_PREDICATE: &str = "A per-row condition of CASE takes no IN or EXISTS of a subquery";
 
 /// The error of a subquery of a condition that reads a column of the input.
 const CORRELATED: &str = "CASE runs no condition with a subquery that reads a column of its input";
 
 /// The error of a `CASE` that reads a column of an enclosing query.
-const ENCLOSING: &str = "avenger-sql runs no pipe CASE that reads a column of an enclosing query";
+pub(super) const ENCLOSING: &str = "avenger-sql runs no pipe CASE that reads a column of an enclosing query";
 
 /// The error of a read of a range variable of the input after the `CASE`.
 pub(super) const ENDED: &str = "CASE ends the range variables of its input";
@@ -527,7 +527,7 @@ impl Pass<'_> {
         self.finish_rows(plan, &rows, &branches, name, qualifier, ordered)
     }
 
-    fn finish_rows(
+    pub(super) fn finish_rows(
         &mut self,
         plan: LogicalPlan,
         rows: &Rows,
@@ -662,7 +662,7 @@ impl Pass<'_> {
     /// Whether the condition `condition` at `range`, over the input of the schema `input`, is
     /// scalar, or `None` with an error where it reads a column of an enclosing query, or a
     /// subquery of it reads a column of the input.
-    fn scalar(
+    pub(super) fn scalar(
         &mut self,
         condition: &Expr,
         range: TextRange,
@@ -716,7 +716,7 @@ impl Pass<'_> {
 
     /// Whether the branches have the same names of columns, in the same order, with an error at
     /// the first branch that differs from the first.
-    fn same_names(&mut self, branches: &[(Rows, TextRange)], implicit: Option<TextRange>) -> bool {
+    pub(super) fn same_names(&mut self, branches: &[(Rows, TextRange)], implicit: Option<TextRange>) -> bool {
         let first = &branches[0].0.columns;
         for (index, (branch, at)) in branches.iter().enumerate().skip(1) {
             let n = index + 1;
@@ -779,7 +779,7 @@ impl Pass<'_> {
     /// The common type of each column of the branches, with the Arrow type of the column of the
     /// node: the branches' Arrow type when they all have one, such as a host's `Utf8`, and else
     /// the Arrow type of the common type. `None` with an error at `at`.
-    fn common_types(
+    pub(super) fn common_types(
         &mut self,
         branches: &[(Rows, TextRange)],
         at: TextRange,
@@ -846,7 +846,7 @@ impl Pass<'_> {
     /// The plan of the branch `branch` as the columns of the node: each column cast to its type
     /// of `types`, and to its Arrow type there, such as a string of another layout, under the qualifier `qualifier` and the name of its place, and when `ordered`,
     /// the number of each row in the order of the branch, `NULL` for a branch without one.
-    fn conformed(
+    pub(super) fn conformed(
         &self,
         branch: &Rows,
         types: &[(Ty, DataType)],
@@ -905,7 +905,7 @@ impl Pass<'_> {
 }
 
 /// The name of the column of the node at `index`.
-fn output_name(index: usize) -> String {
+pub(super) fn output_name(index: usize) -> String {
     format!("$o{}", index + 1)
 }
 
@@ -1066,7 +1066,7 @@ fn arms(
 
 /// `plan`, the rows of the branch at `index`, with no rows when its arm `arm` has none: a cross
 /// join with the first row of the arm, without its columns.
-fn guard(
+pub(super) fn guard(
     plan: LogicalPlan,
     arm: &LogicalPlan,
     qualifier: &TableReference,
@@ -1106,7 +1106,7 @@ fn substitute_columns(expr: Expr, child_exprs: &[Expr], schema: &DFSchema) -> Re
 
 /// Collapse a linear `EmptyRelation` -> (`Filter` | `Projection`)* branch plan into a single
 /// `(optional_filter, output_exprs)` pair expressed directly over the input row's columns.
-fn collapse_linear_branch(plan: &LogicalPlan) -> Result<(Option<Expr>, Vec<Expr>)> {
+pub(super) fn collapse_linear_branch(plan: &LogicalPlan) -> Result<(Option<Expr>, Vec<Expr>)> {
     match plan {
         LogicalPlan::EmptyRelation(empty) => {
             let exprs = empty
@@ -1153,7 +1153,7 @@ fn collapse_linear_branch(plan: &LogicalPlan) -> Result<(Option<Expr>, Vec<Expr>
 
 /// Build a right-nested simple `CASE cond WHEN TRUE THEN val ELSE acc END` chain so DataFusion
 /// preserves lazy branch evaluation for boolean expressions instead of rewriting to eager AND/OR.
-fn lazy_bool_case(conditions: &[Expr], mut values: Vec<Expr>) -> Result<Expr> {
+pub(super) fn lazy_bool_case(conditions: &[Expr], mut values: Vec<Expr>) -> Result<Expr> {
     let mut acc = values.pop().expect("the ELSE value");
     for (cond, val) in conditions.iter().zip(values).rev() {
         acc = datafusion::logical_expr::case(cond.clone())
@@ -1188,7 +1188,7 @@ fn case_column_supertype(observed: &[(Ty, Option<&Expr>)]) -> Option<Ty> {
 
 /// Whether each operator of `subpipeline` gives no rows from no rows, so its branch needs no
 /// guard: an aggregate needs keys of groups, and a join keeps no rows of its right side alone.
-fn no_rows_from_none(subpipeline: &ast::Subpipeline) -> bool {
+pub(super) fn no_rows_from_none(subpipeline: &ast::Subpipeline) -> bool {
     subpipeline.pipe_operators().all(|operator| match operator {
         ast::PipeOperator::PipeWhere(_)
         | ast::PipeOperator::PipeSelect(_)

@@ -623,7 +623,7 @@ impl Pass<'_> {
 
     /// Unify branch results for `CASE` or `IF`: when `expected` is a union or singleton literal,
     /// coerce every branch directly to it; otherwise infer via `common_or_origin`.
-    fn unify_branch_results(
+    pub(super) fn unify_branch_results(
         &mut self,
         values: Vec<Expr>,
         expected: Option<&Ty>,
@@ -966,6 +966,7 @@ impl Pass<'_> {
             ast::Expr::InExpr(in_expr) => self.in_expr(in_expr, scope),
             ast::Expr::LikeExpr(like) => self.like(like, scope),
             ast::Expr::CaseExpr(case) => self.case(case, scope),
+            ast::Expr::MatchExpr(m) => self.match_expr_typed(m, None, scope),
             ast::Expr::CastExpr(cast) => self.cast(cast, scope),
             ast::Expr::ExtractExpr(extract) => self.extract(extract, scope),
             ast::Expr::ArrayExpr(array) => self.array(array, scope),
@@ -4420,6 +4421,7 @@ impl Pass<'_> {
             },
             ast::Expr::ArrayExpr(a) => self.array_typed(&a, target, scope),
             ast::Expr::CaseExpr(c) => self.case_typed(&c, target, scope),
+            ast::Expr::MatchExpr(m) => self.match_expr_typed(&m, target, scope),
             ast::Expr::WithExpr(w) => self.with_expr_typed(&w, target, scope),
             ast::Expr::CallExpr(c) => self.call_typed(&c, target, scope),
             _ => self.expr(expr, scope),
