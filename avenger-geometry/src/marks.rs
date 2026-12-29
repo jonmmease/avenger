@@ -345,6 +345,50 @@ impl MarkGeometryUtils for SceneRuleMark {
     }
 }
 
+/// Pre-flatten straight-edged symbol shapes once per mark so polygon symbols scale cheaply.
+pub(crate) fn unit_symbol_polygons(shapes: &[SymbolShape]) -> Vec<Option<Geometry<f32>>> {
+    shapes
+        .iter()
+        .map(|shape| match shape {
+            SymbolShape::Path(path) if !has_curves(path) => Some(path.as_geo_type(0.1, true)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Transform one symbol instance's shape into scene coordinates, returning `(geometry, radius)`.
+pub(crate) fn symbol_geometry(
+    shape: &SymbolShape,
+    unit: Option<&Geometry<f32>>,
+    center: [f32; 2],
+    scale: f32,
+    angle: f32,
+) -> (Geometry<f32>, f32) {
+    match (shape, unit) {
+        // A circle is exact as its center, filled as far as its radius.
+        (SymbolShape::Circle, _) => (
+            Geometry::Point(geo::Point::new(center[0], center[1])),
+            scale / 2.0,
+        ),
+        (SymbolShape::Path(_), Some(unit)) => (
+            unit.scale_around_point(scale, scale, geo::Point::new(0.0, 0.0))
+                .rotate_around_point(angle, geo::Point::new(0.0, 0.0))
+                .translate(center[0], center[1]),
+            0.0,
+        ),
+        // A curved shape is flattened at the size it draws at.
+        (SymbolShape::Path(path), None) => {
+            let transform = Transform::scale(scale, scale)
+                .then_rotate(Angle::degrees(angle))
+                .then_translate(Vector::new(center[0], center[1]));
+            (
+                path.clone().transformed(&transform).as_geo_type(0.1, true),
+                0.0,
+            )
+        }
+    }
+}
+
 impl MarkGeometryUtils for SceneSymbolMark {
     fn geometry_iter(
         &self,
@@ -352,15 +396,7 @@ impl MarkGeometryUtils for SceneSymbolMark {
         origin: [f32; 2],
     ) -> Box<dyn Iterator<Item = GeometryInstance> + '_> {
         let name = self.name.clone();
-        // Straight-edged shapes are exact as polygons at any size, so each is flattened once.
-        let unit_polygons: Vec<Option<Geometry<f32>>> = self
-            .shapes
-            .iter()
-            .map(|shape| match shape {
-                SymbolShape::Path(path) if !has_curves(path) => Some(path.as_geo_type(0.1, true)),
-                _ => None,
-            })
-            .collect();
+        let unit_polygons = unit_symbol_polygons(&self.shapes);
         Box::new(
             izip!(
                 self.indices_iter(),
@@ -376,30 +412,13 @@ impl MarkGeometryUtils for SceneSymbolMark {
                     let half_stroke_width = stroke_width / 2.0;
                     let center = [x + origin[0], y + origin[1]];
                     let scale = size.sqrt();
-                    let (geometry, radius) =
-                        match (&self.shapes[*shape_idx], &unit_polygons[*shape_idx]) {
-                            // A circle is exact as its center, filled as far as its radius.
-                            (SymbolShape::Circle, _) => (
-                                Geometry::Point(geo::Point::new(center[0], center[1])),
-                                scale / 2.0,
-                            ),
-                            (SymbolShape::Path(_), Some(unit)) => (
-                                unit.scale_around_point(scale, scale, geo::Point::new(0.0, 0.0))
-                                    .rotate_around_point(*angle, geo::Point::new(0.0, 0.0))
-                                    .translate(center[0], center[1]),
-                                0.0,
-                            ),
-                            // A curved shape is flattened at the size it draws at.
-                            (SymbolShape::Path(path), None) => {
-                                let transform = Transform::scale(scale, scale)
-                                    .then_rotate(Angle::degrees(*angle))
-                                    .then_translate(Vector::new(center[0], center[1]));
-                                (
-                                    path.clone().transformed(&transform).as_geo_type(0.1, true),
-                                    0.0,
-                                )
-                            }
-                        };
+                    let (geometry, radius) = symbol_geometry(
+                        &self.shapes[*shape_idx],
+                        unit_polygons[*shape_idx].as_ref(),
+                        center,
+                        scale,
+                        *angle,
+                    );
 
                     GeometryInstance {
                         mark_instance: MarkInstance {

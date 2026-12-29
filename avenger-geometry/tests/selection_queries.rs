@@ -52,7 +52,7 @@ fn select<'t>(
     tree: &'t SceneGraphRTree,
     shape: &Shape,
     (relation, extent): (Relation, Extent),
-) -> Vec<&'t GeometryInstance> {
+) -> Vec<std::borrow::Cow<'t, GeometryInstance>> {
     let mut found = tree.query(&Query::new(shape.clone(), relation).extent(extent));
     found.sort_by_key(|instance| {
         let mark = &instance.mark_instance;
