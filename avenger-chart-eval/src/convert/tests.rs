@@ -634,6 +634,7 @@ fn a_condition_that_covers_no_span_holds_for_none() {
         start: 0.0,
         end: 15.0,
         period: 360.0,
+        cells: None,
     };
     for condition in [lasso, cyclic] {
         let through = super::selection::through_spans(&condition, &[], &table).unwrap();

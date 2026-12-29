@@ -161,6 +161,120 @@ impl PixelGrid {
         let (a, b) = (edge(a), edge(b));
         self.clone().span(a.min(b), a.max(b))
     }
+
+    /// The pixel interval(s) along a cyclic dimension for the forward arc from `start` to `end`
+    /// with period `period`, split at the grid's wrap cut when the arc crosses it.
+    fn cyclic_pixel_bounds(
+        &self,
+        start: f64,
+        end: f64,
+        period: f64,
+    ) -> Result<(Vec<[f64; 2]>, bool, [f64; 2])> {
+        if !(period.is_finite() && period > 0.0) {
+            return Err(SelectionError::Grid(format!(
+                "a cyclic period is positive and finite, not {period}"
+            )));
+        }
+        let (dom0, dom1) = self
+            .scale
+            .numeric_interval_domain()
+            .map_err(|error| SelectionError::Grid(format!("a grid needs a numeric domain: {error}")))?;
+        let (r0, r1) = self
+            .scale
+            .numeric_interval_range()
+            .map_err(|error| SelectionError::Grid(format!("a grid needs a numeric range: {error}")))?;
+        if dom0 == dom1 || !dom0.is_finite() || !dom1.is_finite() {
+            return Err(SelectionError::Grid(
+                "a cyclic grid needs a non-degenerate finite domain".to_string(),
+            ));
+        }
+        let wrap_center = if self.scale.config.options.contains_key("wrap_center") {
+            let c = self.scale.config.option_f64("wrap_center", 0.0);
+            if c.is_finite() {
+                c
+            } else {
+                0.5 * (dom0 + dom1)
+            }
+        } else {
+            0.5 * (dom0 + dom1)
+        };
+        let half = 0.5 * period;
+        let slope = (r1 - r0) / (dom1 - dom0);
+        let origin = r0 + self.scale.config.option_f64("range_offset", 0.0);
+        let px_at = |offset_from_cut_lo: f64| origin + slope * ((wrap_center - half + offset_from_cut_lo) - dom0);
+
+        let full_period = (end - start).abs() >= period - 1e-9;
+        if full_period {
+            let lo = px_at(0.0);
+            let hi = px_at(period);
+            return Ok((vec![[lo, hi]], true, [lo, hi]));
+        }
+        let arc_start = (start - (wrap_center - half)).rem_euclid(period);
+        if start == end {
+            let p = px_at(arc_start);
+            return Ok((vec![[p, p]], false, [p, p]));
+        }
+        let arc_width = (end - start).rem_euclid(period);
+        let edge_start = px_at(arc_start);
+        let edge_end = px_at((arc_start + arc_width).rem_euclid(period));
+        let bounds = if arc_start + arc_width <= period + 1e-9 {
+            vec![[edge_start, px_at(arc_start + arc_width)]]
+        } else {
+            vec![
+                [edge_start, px_at(period)],
+                [px_at(0.0), px_at(arc_start + arc_width - period)],
+            ]
+        };
+        Ok((bounds, false, [edge_start, edge_end]))
+    }
+
+    /// The cells of a cyclic interval from `start` forward to `end` modulo `period`, returning
+    /// 1 sorted cell range normally or 2 disjoint ranges when crossing the grid's wrap cut.
+    pub fn cyclic_span_between(&self, start: f64, end: f64, period: f64) -> Result<CyclicCellSpan> {
+        let (bounds, _, _) = self.cyclic_pixel_bounds(start, end, period)?;
+        let mut ranges: Vec<[i64; 2]> = Vec::with_capacity(bounds.len());
+        for [a, b] in bounds {
+            let span = self.span_between(a, b)?;
+            ranges.push([span.first, span.last]);
+        }
+        ranges.sort_by_key(|r| r[0]);
+        let mut merged: Vec<[i64; 2]> = Vec::with_capacity(ranges.len());
+        for range in ranges {
+            if let Some(prev) = merged.last_mut() {
+                if range[0] <= prev[1].saturating_add(1) {
+                    prev[1] = prev[1].max(range[1]);
+                    continue;
+                }
+            }
+            merged.push(range);
+        }
+        Ok(CyclicCellSpan {
+            grid: self.clone(),
+            ranges: merged,
+        })
+    }
+
+    /// The cells of a cyclic range from `start` forward to `end` modulo `period` when both
+    /// endpoints lie on cell edges (within a thousandth of a cell), or for a full-period range.
+    pub fn cyclic_span_of(
+        &self,
+        start: f64,
+        end: f64,
+        period: f64,
+    ) -> Result<Option<CyclicCellSpan>> {
+        let (_, full_period, [edge_start, edge_end]) =
+            self.cyclic_pixel_bounds(start, end, period)?;
+        if !full_period {
+            let on_edge = |position: f64| {
+                let cells = (position - self.origin) / self.cell;
+                cells.is_finite() && (cells - cells.round()).abs() <= 1e-3
+            };
+            if !on_edge(edge_start) || !on_edge(edge_end) {
+                return Ok(None);
+            }
+        }
+        Ok(self.cyclic_span_between(start, end, period).ok())
+    }
 }
 
 /// Grids are equal when they have the same type of scale, domain, range, and options, the same
@@ -207,6 +321,43 @@ impl CellSpan {
         BooleanBuffer::collect_bool(positions.len(), |index| {
             let (cell, valid) = self.grid.cell(positions.at(index));
             valid & (self.first <= cell) & (cell <= self.last)
+        })
+    }
+}
+
+/// One or two sorted, disjoint spans of a cyclic grid's cells (one normally, two when crossing
+/// the grid's wrap cut).
+#[derive(Clone, Debug)]
+pub struct CyclicCellSpan {
+    pub grid: PixelGrid,
+    pub ranges: Vec<[i64; 2]>,
+}
+
+impl CyclicCellSpan {
+    /// Whether each of `values` lies in one of `ranges`, as a mask without nulls. A value without
+    /// a cell lies in none.
+    pub(crate) fn contains(&self, values: &ArrayRef) -> Result<BooleanArray> {
+        let positions = self.grid.positions(values)?;
+        let within = match positions.data_type() {
+            DataType::Float32 => {
+                self.within(positions.as_primitive::<Float32Type>().values().as_ref())
+            }
+            _ => self.within(positions.as_primitive::<Float64Type>().values().as_ref()),
+        };
+        Ok(BooleanArray::new(
+            valid_where(within, positions.nulls()),
+            None,
+        ))
+    }
+
+    fn within<T: Floats + ?Sized>(&self, positions: &T) -> BooleanBuffer {
+        BooleanBuffer::collect_bool(positions.len(), |index| {
+            let (cell, valid) = self.grid.cell(positions.at(index));
+            valid
+                && self
+                    .ranges
+                    .iter()
+                    .any(|&[first, last]| (first <= cell) & (cell <= last))
         })
     }
 }

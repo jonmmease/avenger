@@ -142,6 +142,7 @@ fn cyclic_ranges_wrap() {
         start,
         end,
         period: 360.0,
+        cells: None,
     };
     let column = numbers(&[Some(175.0), Some(-175.0), Some(0.0), None, Some(535.0)]);
     assert_eq!(
@@ -153,6 +154,90 @@ fn cyclic_ranges_wrap() {
     assert_eq!(
         across(-180.0, 180.0).matches(&[column]).bits(),
         [true, true, true, false, true]
+    );
+}
+
+#[test]
+fn cyclic_pixel_grid_spans_focus_and_keys() {
+    use avenger_scales::scales::geo::LongitudeScale;
+    use avenger_selection::{Focus, FocusDimension, PixelGrid};
+
+    // 1. Default world centered at 0 (wrap cut at ±180°), 360px wide -> 1px per degree.
+    let grid0 = PixelGrid::new(LongitudeScale::configured_wrapped((-180.0, 180.0), (0.0, 360.0), 0.0), 1.0).unwrap();
+
+    // Normal interval [-10, 20] -> 1 range [170, 199].
+    let normal = grid0.cyclic_span_between(-10.0, 20.0, 360.0).unwrap();
+    assert_eq!(normal.ranges, vec![[170, 199]]);
+
+    // Cut-crossing interval [170, -170] -> 2 ranges [0, 9] and [350, 359].
+    let wrapped = grid0.cyclic_span_between(170.0, -170.0, 360.0).unwrap();
+    assert_eq!(wrapped.ranges, vec![[0, 9], [350, 359]]);
+
+    // Full sphere [-180, 180] -> 1 range [0, 359].
+    let full = grid0.cyclic_span_between(-180.0, 180.0, 360.0).unwrap();
+    assert_eq!(full.ranges, vec![[0, 359]]);
+
+    // Verify `matches` and `matches_keys` agree across wrapped and unwrapped longitudes + null.
+    let lons = numbers(&[Some(175.0), Some(-175.0), Some(0.0), None, Some(535.0), Some(169.5)]);
+    let keys = grid0.cells(&lons).unwrap();
+    let cond = Condition::CyclicRange {
+        column: "lon".into(),
+        channel: Some("longitude".into()),
+        start: 170.0,
+        end: -170.0,
+        period: 360.0,
+        cells: Some(wrapped.clone()),
+    };
+    let prepared = cond.prepare(&[arrow::datatypes::DataType::Float64]).unwrap();
+    let row_bits: Vec<bool> = prepared
+        .matches(std::slice::from_ref(&lons))
+        .unwrap()
+        .iter()
+        .map(|b| b.unwrap())
+        .collect();
+    let key_bits: Vec<bool> = prepared
+        .matches_keys(&[Arc::new(keys)])
+        .unwrap()
+        .iter()
+        .map(|b| b.unwrap())
+        .collect();
+    assert_eq!(row_bits, [true, true, false, false, true, false]);
+    assert_eq!(key_bits, row_bits);
+
+    // `Focus::with_cells` fills `cells: Some(...)` for edge-aligned cyclic ranges and `serves` returns true.
+    let focus = Focus {
+        selection: "brush".into(),
+        owner: "map".into(),
+        dimensions: vec![FocusDimension {
+            column: "lon".into(),
+            grid: Some(grid0.clone()),
+        }],
+    };
+    let cellless = Clause::new("map").condition(Condition::CyclicRange {
+        column: "lon".into(),
+        channel: Some("longitude".into()),
+        start: 170.0,
+        end: -170.0,
+        period: 360.0,
+        cells: None,
+    });
+    let with_cells = focus.with_cells(&[cellless]);
+    let state = SelectionState::new(Resolution::Intersect, with_cells);
+    assert!(focus.serves(&state));
+    // Non-edge endpoint returns None from `cyclic_span_of`.
+    assert!(grid0.cyclic_span_of(170.25, -170.0, 360.0).unwrap().is_none());
+
+    // 2. Antimeridian-centered view (wrap_center = 180°, cut at 0° / 360°).
+    let grid180 = PixelGrid::new(LongitudeScale::configured_wrapped((0.0, 360.0), (0.0, 360.0), 180.0), 1.0).unwrap();
+    // [150, -150] (i.e. 150..210) -> 1 contiguous range [150, 209].
+    assert_eq!(
+        grid180.cyclic_span_between(150.0, -150.0, 360.0).unwrap().ranges,
+        vec![[150, 209]]
+    );
+    // [-10, 10] crosses cut at 0° -> 2 ranges [0, 9] and [350, 359].
+    assert_eq!(
+        grid180.cyclic_span_between(-10.0, 10.0, 360.0).unwrap().ranges,
+        vec![[0, 9], [350, 359]]
     );
 }
 

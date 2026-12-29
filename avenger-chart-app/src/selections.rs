@@ -199,10 +199,15 @@ fn grids(declared: &Declared, covers: [bool; 2]) -> [Option<PixelGrid>; 2] {
     };
     std::array::from_fn(|dimension| {
         let coords = declared.coords;
-        if !covers[dimension] || coords.dimension(dimension).period().is_some() {
+        if !covers[dimension] {
             return None;
         }
         let scale = coords.scale(dimension)?.clone();
+        if coords.dimension(dimension).period().is_some()
+            && scale.scale_impl.scale_type() != "longitude"
+        {
+            return None;
+        }
         PixelGrid::new(scale, cell).ok()
     })
 }
@@ -603,6 +608,9 @@ fn write_interval(
                         start: first,
                         end: second,
                         period,
+                        cells: grids[dimension]
+                            .as_ref()
+                            .and_then(|grid| grid.cyclic_span_between(first, second, period).ok()),
                     }
                 }
                 (false, Some(scale)) => Condition::Range {

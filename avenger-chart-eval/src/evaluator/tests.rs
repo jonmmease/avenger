@@ -1128,6 +1128,7 @@ fn geo_raster_direct_placement_antimeridian_split_opacity_and_reproject_seam() {
         start: -180.0,
         end: 0.0,
         period: 360.0,
+        cells: None,
     });
     ev.set_selections(std::collections::BTreeMap::from([(
         "pick".to_string(),
@@ -1152,6 +1153,7 @@ fn geo_raster_direct_placement_antimeridian_split_opacity_and_reproject_seam() {
             start: 100.0,
             end: -100.0,
             period: 360.0,
+            cells: None,
         });
     ev.set_selections(std::collections::BTreeMap::from([(
         "pick".to_string(),
