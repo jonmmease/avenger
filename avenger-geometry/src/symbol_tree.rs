@@ -3,7 +3,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 
 use avenger_common::{
-    types::SymbolShape,
+    types::{SymbolShape, WrapAdjustment},
     value::{ScalarOrArray, ScalarOrArrayValue},
 };
 use avenger_scenegraph::marks::{mark::MarkInstance, symbol::SceneSymbolMark};
@@ -43,8 +43,19 @@ pub(crate) fn symbol_tree_eligible(mark: &SceneSymbolMark) -> Option<([f32; 2], 
     let sy = mark.y_adjustment.map_or(1.0, |a| a.scale);
     let ox = mark.x_adjustment.map_or(0.0, |a| a.offset);
     let oy = mark.y_adjustment.map_or(0.0, |a| a.offset);
-    if !sx.is_finite() || !sy.is_finite() || sx == 0.0 || sy == 0.0 || !ox.is_finite() || !oy.is_finite() {
+    if !sx.is_finite()
+        || !sy.is_finite()
+        || sx == 0.0
+        || sy == 0.0
+        || !ox.is_finite()
+        || !oy.is_finite()
+    {
         return None;
+    }
+    if let Some(wrap) = mark.x_wrap {
+        if !(wrap.period > 0.0 && wrap.period.is_finite() && wrap.center.is_finite()) {
+            return None;
+        }
     }
     Some(([sx, sy], [ox, oy]))
 }
@@ -221,14 +232,17 @@ pub(crate) struct AdjustedSymbolLayer {
     pub(crate) draw_index_start: usize,
     pub(crate) scale: [f32; 2],
     pub(crate) translate: [f32; 2],
+    /// Optional periodic X wrap in screen space (`center` already includes `item.origin[0]`).
+    pub(crate) x_wrap: Option<WrapAdjustment>,
 }
 
 impl AdjustedSymbolLayer {
     pub(crate) fn screen_point(&self, base_pt: [f32; 2]) -> [f32; 2] {
-        [
-            base_pt[0] * self.scale[0] + self.translate[0],
-            base_pt[1] * self.scale[1] + self.translate[1],
-        ]
+        let mut sx = base_pt[0] * self.scale[0] + self.translate[0];
+        if let Some(wrap) = self.x_wrap {
+            sx = wrap.apply(sx);
+        }
+        [sx, base_pt[1] * self.scale[1] + self.translate[1]]
     }
 
     /// Map a base-space AABB to a conservative screen-space AABB expanded by `max_half_ext`.
@@ -240,13 +254,38 @@ impl AdjustedSymbolLayer {
         let [hx, hy] = self.base.max_half_ext;
         let (x0, x1) = (lo_x * sx + tx, hi_x * sx + tx);
         let (y0, y1) = (lo_y * sy + ty, hi_y * sy + ty);
-        let (min_x, max_x) = (x0.min(x1), x0.max(x1));
+        let (min_x, max_x) = match self.x_wrap {
+            None => (x0.min(x1), x0.max(x1)),
+            Some(wrap) => {
+                let (ux0, ux1) = (x0.min(x1), x0.max(x1));
+                let full_lo = wrap.center - 0.5 * wrap.period;
+                let full_hi = wrap.center + 0.5 * wrap.period;
+                if ux1 - ux0 >= wrap.period {
+                    (full_lo, full_hi)
+                } else {
+                    let wx0 = wrap.apply(ux0);
+                    let wx1 = wrap.apply(ux1);
+                    if wx0 <= wx1 {
+                        (wx0, wx1)
+                    } else {
+                        // The box straddles the wrap cut; bound conservatively to the full period.
+                        (full_lo, full_hi)
+                    }
+                }
+            }
+        };
         let (min_y, max_y) = (y0.min(y1), y0.max(y1));
         AABB::from_corners([min_x - hx, min_y - hy], [max_x + hx, max_y + hy])
     }
 
-    /// Map a screen-space query AABB into a conservative base-space center AABB.
-    pub(crate) fn base_envelope_from_screen(&self, screen_aabb: &AABB<[f32; 2]>) -> AABB<[f32; 2]> {
+    /// Map a screen-space query AABB into one or more conservative base-space center AABBs.
+    ///
+    /// Returns a single AABB when `x_wrap` is `None`, or up to two clipped periodic AABBs when
+    /// a wrapped query straddles the base antimeridian cut.
+    pub(crate) fn base_envelopes_from_screen(
+        &self,
+        screen_aabb: &AABB<[f32; 2]>,
+    ) -> Vec<AABB<[f32; 2]>> {
         let [lo_x, lo_y] = screen_aabb.lower();
         let [hi_x, hi_y] = screen_aabb.upper();
         let [sx, sy] = self.scale;
@@ -254,14 +293,41 @@ impl AdjustedSymbolLayer {
         let [hx, hy] = self.base.max_half_ext;
         let (sx0, sx1) = (lo_x - hx, hi_x + hx);
         let (sy0, sy1) = (lo_y - hy, hi_y + hy);
-        let (bx0, bx1) = ((sx0 - tx) / sx, (sx1 - tx) / sx);
         let (by0, by1) = ((sy0 - ty) / sy, (sy1 - ty) / sy);
-        let (min_x, max_x) = (bx0.min(bx1), bx0.max(bx1));
         let (min_y, max_y) = (by0.min(by1), by0.max(by1));
+        let pad_y = 1e-4 + (max_y.abs().max(min_y.abs())) * 1e-5;
+        let (by_lo, by_hi) = (min_y - pad_y, max_y + pad_y);
+
+        let (bx0, bx1) = ((sx0 - tx) / sx, (sx1 - tx) / sx);
+        let (min_x, max_x) = (bx0.min(bx1), bx0.max(bx1));
         // Small pad guards against f32 rounding on inverse scale/translate.
         let pad_x = 1e-4 + (max_x.abs().max(min_x.abs())) * 1e-5;
-        let pad_y = 1e-4 + (max_y.abs().max(min_y.abs())) * 1e-5;
-        AABB::from_corners([min_x - pad_x, min_y - pad_y], [max_x + pad_x, max_y + pad_y])
+        let (bx_lo, bx_hi) = (min_x - pad_x, max_x + pad_x);
+
+        let Some(wrap) = self.x_wrap else {
+            return vec![AABB::from_corners([bx_lo, by_lo], [bx_hi, by_hi])];
+        };
+        if self.base.rtree.size() == 0 {
+            return Vec::new();
+        }
+        let root_env = self.base.rtree.root().envelope();
+        let (rmin, rmax) = (root_env.lower()[0], root_env.upper()[0]);
+        if (sx1 - sx0) >= wrap.period {
+            return vec![AABB::from_corners([rmin, by_lo], [rmax, by_hi])];
+        }
+        let base_period = wrap.period / sx.abs();
+        let k_start = ((rmin - bx_hi) / base_period).floor() as i32;
+        let k_end = ((rmax - bx_lo) / base_period).ceil() as i32;
+        let mut out = Vec::with_capacity(2);
+        for k in k_start..=k_end {
+            let shift = k as f32 * base_period;
+            let c_lo = (bx_lo + shift).max(rmin);
+            let c_hi = (bx_hi + shift).min(rmax);
+            if c_lo <= c_hi {
+                out.push(AABB::from_corners([c_lo, by_lo], [c_hi, by_hi]));
+            }
+        }
+        out
     }
 
     pub(crate) fn screen_envelope(&self) -> Option<AABB<[f32; 2]>> {

@@ -658,3 +658,237 @@ fn symbol_pan_zoom_reuses_base_buffers_and_guards_ineligible_scales() {
         assert!(sym.x_adjustment.is_none());
     }
 }
+
+#[cfg(feature = "geo")]
+#[test]
+fn orthogonal_geo_symbols_reuse_buffers_wrap_and_slice_masks() {
+    use avenger_scenegraph::marks::{mark::SceneMark, symbol::SceneSymbolMark};
+
+    fn first_symbol(scene: &avenger_scenegraph::scene_graph::SceneGraph) -> SceneSymbolMark {
+        fn walk(marks: &[SceneMark]) -> Option<SceneSymbolMark> {
+            for mark in marks {
+                match mark {
+                    SceneMark::Symbol(sym) => return Some(sym.clone()),
+                    SceneMark::Group(group) => {
+                        if let Some(found) = walk(&group.marks) {
+                            return Some(found);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            None
+        }
+        walk(&scene.marks).expect("symbol mark")
+    }
+
+    fn geo_symbol_chart(
+        proj: ProjectionType,
+        pan_mode: Option<PanMode>,
+        lons: &[f64],
+        lats: &[f64],
+        with_selection: bool,
+    ) -> Chart {
+        let table = RecordBatch::try_from_iter([
+            ("lon", Arc::new(Float64Array::from(lons.to_vec())) as ArrayRef),
+            ("lat", Arc::new(Float64Array::from(lats.to_vec()))),
+        ])
+        .unwrap();
+        let mut sym = GeoSymbolMark::builder().longitude("lon").latitude("lat");
+        if with_selection {
+            let color = Encoding::direct_value("steelblue").conditional([
+                ConditionalValue::direct_value(Predicate::selected("pick"), "crimson"),
+            ]);
+            sym = sym.color(color);
+        }
+        let projection = if proj == ProjectionType::Identity {
+            Projection::builtin(proj)
+        } else {
+            Projection::builtin(proj).whole_sphere()
+        };
+        let mut options = Geo::new(projection);
+        if let Some(mode) = pan_mode {
+            options = options.navigation(GeoNavigation::builder().pan_mode(mode));
+        }
+        let layer = GeoLayer::symbol(table, sym);
+        let mut builder = Chart::builder(Plot::geo(GeoPlot::new(options, [layer])));
+        if with_selection {
+            builder = builder.selections([Selection::new("pick", SelectionResolution::Global)]);
+        }
+        builder.build().unwrap()
+    }
+
+    let host = HostInputs::sized(400.0, 300.0);
+    let lons = [-170.0, -90.0, 0.0, 90.0, 170.0];
+    let lats = [-40.0, 0.0, 25.0, 50.0, -10.0];
+
+    let assert_matches_projector = |ev: &ChartEvaluator, sym: &SceneSymbolMark, lons: &[f64], lats: &[f64]| {
+        let Some(crate::ProjectionView::Geo(proj)) = ev.projection_view(0) else {
+            panic!("expected geo projection view");
+        };
+        let projector = proj.build().unwrap();
+        let xs: Vec<f32> = sym.x_iter().collect();
+        let ys: Vec<f32> = sym.y_iter().collect();
+        assert_eq!(xs.len(), lons.len());
+        for i in 0..lons.len() {
+            let (px, py) = projector.project_point(lons[i], lats[i]).unwrap();
+            assert!(
+                (xs[i] - px as f32).abs() < 0.05 && (ys[i] - py as f32).abs() < 0.05,
+                "pt {i} ({}, {}): got ({}, {}), expected ({px}, {py})",
+                lons[i],
+                lats[i],
+                xs[i],
+                ys[i]
+            );
+        }
+    };
+
+    // 1. Mercator with PanMode::Translate reuses buffers with affine adjustments and no wrap.
+    let mut ev = ChartEvaluator::new(
+        geo_symbol_chart(
+            ProjectionType::Mercator,
+            Some(PanMode::Translate),
+            &lons,
+            &lats,
+            false,
+        ),
+        cascade(),
+        engine(),
+        Registry::new(),
+    )
+    .unwrap();
+    let initial = first_symbol(&ev.evaluate(&host).unwrap().scene);
+    assert!(initial.x_adjustment.is_none() && initial.y_adjustment.is_none());
+    assert!(initial.x_wrap.is_none());
+    if let Some(crate::ProjectionView::Geo(proj)) = ev.projection_view_mut(0) {
+        let view = proj.view.as_mut().unwrap();
+        view.scale *= 2.0;
+        view.translate[0] += 35.0;
+        view.translate[1] -= 20.0;
+    }
+    let moved = first_symbol(&ev.evaluate(&host).unwrap().scene);
+    assert!(moved.x_adjustment.is_some() && moved.y_adjustment.is_some());
+    assert!(moved.x_wrap.is_none());
+    assert_eq!(moved.x, initial.x);
+    assert_eq!(moved.y, initial.y);
+    assert_matches_projector(&ev, &moved, &lons, &lats);
+
+    // 2. Mercator with default PanMode::Longitude wraps across the antimeridian while reusing buffers.
+    let mut ev = ChartEvaluator::new(
+        geo_symbol_chart(ProjectionType::Mercator, None, &lons, &lats, false),
+        cascade(),
+        engine(),
+        Registry::new(),
+    )
+    .unwrap();
+    let initial = first_symbol(&ev.evaluate(&host).unwrap().scene);
+    if let Some(crate::ProjectionView::Geo(proj)) = ev.projection_view_mut(0) {
+        proj.rotate[0] += 150.0;
+        let view = proj.view.as_mut().unwrap();
+        view.scale *= 1.5;
+        view.translate[1] += 12.0;
+    }
+    let wrapped = first_symbol(&ev.evaluate(&host).unwrap().scene);
+    assert!(wrapped.x_wrap.is_some());
+    assert_eq!(wrapped.x, initial.x);
+    assert_eq!(wrapped.y, initial.y);
+    assert_matches_projector(&ev, &wrapped, &lons, &lats);
+
+    // 3. Other orthogonal projections (Equirectangular, Miller, CylindricalEqualArea, Identity) reuse buffers.
+    for proj in [
+        ProjectionType::Equirectangular,
+        ProjectionType::Miller,
+        ProjectionType::CylindricalEqualArea,
+        ProjectionType::Identity,
+    ] {
+        let mut ev = ChartEvaluator::new(
+            geo_symbol_chart(proj, Some(PanMode::Translate), &lons, &lats, false),
+            cascade(),
+            engine(),
+            Registry::new(),
+        )
+        .unwrap();
+        let initial = first_symbol(&ev.evaluate(&host).unwrap().scene);
+        if let Some(crate::ProjectionView::Geo(p)) = ev.projection_view_mut(0) {
+            let view = p.view.as_mut().unwrap();
+            view.scale *= 1.4;
+            view.translate[0] -= 18.0;
+            view.translate[1] += 10.0;
+        }
+        let panned = first_symbol(&ev.evaluate(&host).unwrap().scene);
+        assert!(panned.x_adjustment.is_some() || panned.y_adjustment.is_some(), "{proj:?}");
+        assert_eq!(panned.x, initial.x, "{proj:?}");
+        assert_eq!(panned.y, initial.y, "{proj:?}");
+    }
+
+    // 4. Selection invalidates cache and preserves per-row masks when Mercator filters a polar row.
+    let polar_lons = [0.0, 10.0, 20.0];
+    let polar_lats = [89.0, 0.0, 30.0];
+    let mut ev = ChartEvaluator::new(
+        geo_symbol_chart(ProjectionType::Mercator, None, &polar_lons, &polar_lats, true),
+        cascade(),
+        engine(),
+        Registry::new(),
+    )
+    .unwrap();
+    let initial = first_symbol(&ev.evaluate(&host).unwrap().scene);
+    assert_eq!(initial.len, 2);
+    if let Some(crate::ProjectionView::Geo(p)) = ev.projection_view_mut(0) {
+        p.rotate[0] += 40.0;
+    }
+    let cached = first_symbol(&ev.evaluate(&host).unwrap().scene);
+    assert!(cached.x_wrap.is_some());
+
+    let mut clause = avenger_selection::Clause::new("");
+    clause.conditions.push(avenger_selection::Condition::Range {
+        column: "lat".into(),
+        channel: None,
+        ends: Arc::new(Float64Array::from(vec![20.0, 40.0])) as ArrayRef,
+        exclude_start: false,
+        exclude_end: false,
+        cells: None,
+    });
+    let selections = std::collections::BTreeMap::from([(
+        "pick".to_string(),
+        avenger_selection::SelectionState::new(
+            avenger_selection::Resolution::Global,
+            vec![clause],
+        ),
+    )]);
+    ev.set_selections(selections);
+    let restyled = first_symbol(&ev.evaluate(&host).unwrap().scene);
+    assert!(restyled.x_adjustment.is_none() && restyled.x_wrap.is_none());
+    assert_eq!(restyled.len, 2);
+    let fills = restyled.fill.as_vec(2, None);
+    // Row 0 is lat=0 (unselected -> steelblue, blue > red), row 1 is lat=30 (selected -> crimson, red > blue).
+    match (&fills[0], &fills[1]) {
+        (
+            avenger_color::ColorOrGradient::Color(c0),
+            avenger_color::ColorOrGradient::Color(c1),
+        ) => {
+            assert!(c0[2] > c0[0], "row 0 should be steelblue, got {c0:?}");
+            assert!(c1[0] > c1[2], "row 1 should be crimson, got {c1:?}");
+        }
+        other => panic!("unexpected fills: {other:?}"),
+    }
+
+    // 5. Non-orthogonal projections (EqualEarth, Orthographic) bypass symbol adjustment cache.
+    for proj in [ProjectionType::EqualEarth, ProjectionType::Orthographic] {
+        let mut ev = ChartEvaluator::new(
+            geo_symbol_chart(proj, None, &lons, &lats, false),
+            cascade(),
+            engine(),
+            Registry::new(),
+        )
+        .unwrap();
+        ev.evaluate(&host).unwrap();
+        if let Some(crate::ProjectionView::Geo(p)) = ev.projection_view_mut(0) {
+            p.rotate[0] += 30.0;
+        }
+        let sym = first_symbol(&ev.evaluate(&host).unwrap().scene);
+        assert!(
+            sym.x_adjustment.is_none() && sym.y_adjustment.is_none() && sym.x_wrap.is_none(),
+            "{proj:?}"
+        );
+    }
+}

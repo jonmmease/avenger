@@ -180,6 +180,10 @@ impl BuiltIndex {
                         draw_index_start: next_draw_index,
                         scale,
                         translate: [offset[0] + item.origin[0], offset[1] + item.origin[1]],
+                        x_wrap: sym.x_wrap.map(|w| avenger_common::types::WrapAdjustment {
+                            center: w.center + item.origin[0],
+                            period: w.period,
+                        }),
                     };
                     symbol_paths.insert(item.mark_path.clone(), layer_idx);
                     adjusted_symbols.push(layer);
@@ -1259,6 +1263,211 @@ mod tests {
                 .nearest(Nearest::new([70.0, 65.0], 50.0).metric(metric))
                 .take(5)
                 .map(|n| (n.instance.mark_instance.mark_path.clone(), n.instance.mark_instance.instance_index))
+                .collect();
+            assert_eq!(a, b);
+        }
+    }
+
+    #[test]
+    fn wrapped_symbol_tree_matches_direct_scene_across_antimeridian() {
+        use avenger_common::types::{LinearScaleAdjustment, SymbolShape, WrapAdjustment};
+        use avenger_scenegraph::marks::symbol::SceneSymbolMark;
+
+        let count = 120usize;
+        let base_xs: Vec<f32> = (0..count).map(|i| 5.0 + (i % 12) as f32 * 10.0).collect();
+        let base_ys: Vec<f32> = (0..count).map(|i| 10.0 + (i / 12) as f32 * 10.0).collect();
+        let sizes: Vec<f32> = (0..count)
+            .map(|i| if i % 3 == 0 { 100.0 } else { 36.0 })
+            .collect();
+        let shapes = vec![SymbolShape::Circle];
+
+        // Shift the base antimeridian cut (0 / 120) directly to the center of the wrapped view (90).
+        let x_adj = LinearScaleAdjustment {
+            scale: 1.5,
+            offset: 90.0,
+        };
+        let y_adj = LinearScaleAdjustment {
+            scale: 0.9,
+            offset: 6.0,
+        };
+        let x_wrap = WrapAdjustment {
+            center: 90.0,
+            period: 180.0,
+        };
+        let origin = [15.0, 12.0];
+        let clip = Clip::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 180.0,
+            height: 130.0,
+        };
+
+        let make_scene = |xs: Vec<f32>,
+                          ys: Vec<f32>,
+                          x_adjustment: Option<LinearScaleAdjustment>,
+                          y_adjustment: Option<LinearScaleAdjustment>,
+                          x_wrap: Option<WrapAdjustment>| SceneGraph {
+            marks: vec![SceneGroup {
+                origin,
+                clip: clip.clone(),
+                marks: vec![SceneSymbolMark {
+                    name: "pts".into(),
+                    len: count as u32,
+                    shapes: shapes.clone(),
+                    x: xs.into(),
+                    y: ys.into(),
+                    size: sizes.clone().into(),
+                    clip: true,
+                    x_adjustment,
+                    y_adjustment,
+                    x_wrap,
+                    ..Default::default()
+                }
+                .into()],
+                ..Default::default()
+            }
+            .into()],
+            width: 220.0,
+            height: 160.0,
+            origin: [0.0, 0.0],
+        };
+
+        let engine = bundled_label_engine();
+        let base_scene = make_scene(base_xs.clone(), base_ys.clone(), None, None, None);
+        let base_tree = SceneGraphRTree::from_scene_graph_reusing(&base_scene, &engine, None);
+        let p0 = base_tree.symbol_tree_ptr(&[0, 0]).unwrap();
+
+        let wrapped_scene = make_scene(
+            base_xs.clone(),
+            base_ys.clone(),
+            Some(x_adj),
+            Some(y_adj),
+            Some(x_wrap),
+        );
+        let wrapped_tree =
+            SceneGraphRTree::from_scene_graph_reusing(&wrapped_scene, &engine, Some(&base_tree));
+        assert_eq!(wrapped_tree.symbol_tree_ptr(&[0, 0]).unwrap(), p0);
+
+        // Ground-truth uncached tree with wrapped screen positions baked into x/y.
+        let direct_xs: Vec<f32> = base_xs
+            .iter()
+            .map(|x| x_wrap.apply(x * x_adj.scale + x_adj.offset))
+            .collect();
+        let direct_ys: Vec<f32> = base_ys
+            .iter()
+            .map(|y| y * y_adj.scale + y_adj.offset)
+            .collect();
+        let expected_scene = make_scene(direct_xs, direct_ys, None, None, None);
+        let expected_tree = {
+            let dl = SceneDisplayList::from_scene_graph(&expected_scene);
+            let mut geoms = Vec::new();
+            for item in dl.ordered_items() {
+                if let SceneDisplayMark::Borrowed(mark) = &item.mark {
+                    if item.interactive {
+                        geoms.extend(mark.geometry_iter(item.mark_path.clone(), item.origin, &engine));
+                    }
+                }
+            }
+            let mut index = BuiltIndex::from_geometries(geoms);
+            index.clips = dl
+                .items
+                .iter()
+                .filter(|item| !matches!(item.clip, Clip::None))
+                .map(|item| (item.mark_path.clone(), item.clip.clone()))
+                .collect();
+            index.clip_areas = index
+                .clips
+                .iter()
+                .map(|(path, clip)| (path.clone(), ClipArea::new(clip)))
+                .collect();
+            SceneGraphRTree {
+                index: Arc::new(index),
+                group_origins: expected_scene.group_origins(),
+                group_names: expected_scene.group_names(),
+                data: SceneData::new(),
+                stale: false,
+            }
+        };
+
+        assert_eq!(wrapped_tree.size(), expected_tree.size());
+
+        // Instance lookup across both sides of the antimeridian cut.
+        for idx in [0usize, 11, 60, 119] {
+            let mark = MarkInstance {
+                name: "pts".into(),
+                mark_path: vec![0, 0],
+                instance_index: Some(idx),
+            };
+            let a = wrapped_tree.instance(&mark).unwrap();
+            let b = expected_tree.instance(&mark).unwrap();
+            assert_eq!(a.radius, b.radius);
+            let ra = a.geometry.bounding_rect().unwrap();
+            let rb = b.geometry.bounding_rect().unwrap();
+            assert!((ra.min().x - rb.min().x).abs() < 1e-3);
+            assert!((ra.max().x - rb.max().x).abs() < 1e-3);
+        }
+
+        let id_list = |t: &SceneGraphRTree, q: &Query| -> Vec<Option<usize>> {
+            t.query(q)
+                .into_iter()
+                .map(|g| g.mark_instance.instance_index)
+                .collect()
+        };
+
+        // Rect straddling the wrapped antimeridian cut at x = 90 + origin[0] = 105.
+        for extent in [Extent::Drawn, Extent::Fill, Extent::Geometry, Extent::Centroid] {
+            let q_rect = Query::new(
+                QueryShape::Rect {
+                    min: [80.0, 20.0],
+                    max: [130.0, 120.0],
+                },
+                Relation::Intersects,
+            )
+            .extent(extent);
+            assert_eq!(id_list(&wrapped_tree, &q_rect), id_list(&expected_tree, &q_rect));
+
+            let q_circle = Query::new(
+                QueryShape::Circle {
+                    center: [105.0, 65.0],
+                    radius: 24.0,
+                },
+                Relation::Intersects,
+            )
+            .extent(extent);
+            assert_eq!(id_list(&wrapped_tree, &q_circle), id_list(&expected_tree, &q_circle));
+
+            let q_poly = Query::new(
+                QueryShape::Polygon {
+                    contours: vec![vec![[82.0, 25.0], [128.0, 35.0], [105.0, 115.0]]],
+                    fill_rule: FillRule::NonZero,
+                },
+                Relation::CoveredBy,
+            )
+            .extent(extent);
+            assert_eq!(id_list(&wrapped_tree, &q_poly), id_list(&expected_tree, &q_poly));
+        }
+
+        // Point pick on both sides of the antimeridian cut (base x = 115 wraps to 82.5 + 15 = 97.5).
+        for pt in [[97.5, 21.0], [112.5, 21.0], [105.0, 50.0]] {
+            let q_pt = Query::new(QueryShape::Point(pt), Relation::Intersects).limit(1);
+            assert_eq!(id_list(&wrapped_tree, &q_pt), id_list(&expected_tree, &q_pt));
+        }
+
+        // Nearest neighbor across the wrap cut.
+        for metric in [
+            crate::query::Metric::Euclidean,
+            crate::query::Metric::AlongX,
+            crate::query::Metric::AlongY,
+        ] {
+            let a: Vec<_> = wrapped_tree
+                .nearest(Nearest::new([105.0, 65.0], 50.0).metric(metric))
+                .take(8)
+                .map(|n| n.instance.mark_instance.instance_index)
+                .collect();
+            let b: Vec<_> = expected_tree
+                .nearest(Nearest::new([105.0, 65.0], 50.0).metric(metric))
+                .take(8)
+                .map(|n| n.instance.mark_instance.instance_index)
                 .collect();
             assert_eq!(a, b);
         }

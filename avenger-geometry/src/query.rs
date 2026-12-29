@@ -407,18 +407,26 @@ impl SceneGraphRTree {
                     });
                 }
             } else if let Some(neighborhood) = neighborhood {
-                let base_env = layer.base_envelope_from_screen(&neighborhood);
-                for node in layer.base.rtree.locate_in_envelope_intersecting(base_env) {
-                    if let Some(filter) = &query.filter {
-                        if !filter.keeps(&layer.mark_instance(node.local_index as usize)) {
-                            continue;
+                let base_envs = layer.base_envelopes_from_screen(&neighborhood);
+                let mut seen = (base_envs.len() > 1).then(std::collections::HashSet::new);
+                for base_env in base_envs {
+                    for node in layer.base.rtree.locate_in_envelope_intersecting(base_env) {
+                        if let Some(seen) = seen.as_mut() {
+                            if !seen.insert(node.local_index) {
+                                continue;
+                            }
                         }
+                        if let Some(filter) = &query.filter {
+                            if !filter.keeps(&layer.mark_instance(node.local_index as usize)) {
+                                continue;
+                            }
+                        }
+                        candidates.push(Candidate::Symbol {
+                            draw_index: layer.draw_index_start + node.local_index as usize,
+                            layer_idx,
+                            local_index: node.local_index,
+                        });
                     }
-                    candidates.push(Candidate::Symbol {
-                        draw_index: layer.draw_index_start + node.local_index as usize,
-                        layer_idx,
-                        local_index: node.local_index,
-                    });
                 }
             }
         }

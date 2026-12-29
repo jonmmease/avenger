@@ -12,7 +12,8 @@ struct MarkUniform {
     adjustment_scale: vec2<f32>,
     adjustment_offset: vec2<f32>,
     origin: vec2<f32>,
-    _pad: vec2<f32>,
+    x_wrap_center: f32,
+    x_wrap_period: f32,
 };
 
 @group(0) @binding(1)
@@ -65,9 +66,13 @@ fn vs_main(
         return out;
     }
 
-    let position = (
-        instance.position * mark_uniforms.adjustment_scale + mark_uniforms.adjustment_offset
-    ) + mark_uniforms.origin;
+    var adjusted = instance.position * mark_uniforms.adjustment_scale + mark_uniforms.adjustment_offset;
+    if (mark_uniforms.x_wrap_period > 0.0) {
+        let d = adjusted.x - mark_uniforms.x_wrap_center;
+        adjusted.x = mark_uniforms.x_wrap_center + d
+            - mark_uniforms.x_wrap_period * floor(d / mark_uniforms.x_wrap_period + 0.5);
+    }
+    let position = adjusted + mark_uniforms.origin;
 
     let outer_radius = instance.radius + 0.5 * instance.stroke_width;
     let aa_pad = 0.75 / max(chart_uniforms.scale, 1e-4);

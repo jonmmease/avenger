@@ -3,7 +3,10 @@
 
 use std::sync::Arc;
 
-use avenger_common::{canvas::CanvasDimensions, types::LinearScaleAdjustment};
+use avenger_common::{
+    canvas::CanvasDimensions,
+    types::{LinearScaleAdjustment, WrapAdjustment},
+};
 use avenger_scenegraph::scene_graph::SceneGraph;
 use avenger_typst_label::LabelEngine;
 use web_sys::HtmlCanvasElement;
@@ -242,6 +245,7 @@ impl Canvas for HtmlCanvasCanvas {
         fingerprint: u64,
         x_adjustment: Option<LinearScaleAdjustment>,
         y_adjustment: Option<LinearScaleAdjustment>,
+        x_wrap: Option<WrapAdjustment>,
         origin: [f32; 2],
         clip: avenger_scenegraph::marks::group::Clip,
     ) {
@@ -250,6 +254,7 @@ impl Canvas for HtmlCanvasCanvas {
             fingerprint,
             x_adjustment,
             y_adjustment,
+            x_wrap,
             origin,
             clip,
         );

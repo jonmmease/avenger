@@ -2,7 +2,9 @@ use std::{collections::HashMap, sync::Arc};
 
 use avenger_color::ColorOrGradient;
 use avenger_common::{
-    canvas::CanvasDimensions, types::LinearScaleAdjustment, value::ScalarOrArray,
+    canvas::CanvasDimensions,
+    types::{LinearScaleAdjustment, WrapAdjustment},
+    value::ScalarOrArray,
 };
 use avenger_image::{ImageLease, ImageResolver, ImageState};
 use avenger_scenegraph::{
@@ -35,6 +37,7 @@ pub enum MarkRenderer {
         renderer: Arc<InstancedMarkRenderer>,
         x_adjustment: Option<LinearScaleAdjustment>,
         y_adjustment: Option<LinearScaleAdjustment>,
+        x_wrap: Option<WrapAdjustment>,
         origin: [f32; 2],
         clip: Clip,
     },
@@ -233,6 +236,7 @@ impl Canvas for RendererCanvasAdapter<'_> {
         fingerprint: u64,
         x_adjustment: Option<LinearScaleAdjustment>,
         y_adjustment: Option<LinearScaleAdjustment>,
+        x_wrap: Option<WrapAdjustment>,
         origin: [f32; 2],
         clip: Clip,
     ) {
@@ -241,6 +245,7 @@ impl Canvas for RendererCanvasAdapter<'_> {
             fingerprint,
             x_adjustment,
             y_adjustment,
+            x_wrap,
             origin,
             clip,
         );
@@ -693,6 +698,7 @@ impl AvengerRendererCore {
                     renderer,
                     x_adjustment,
                     y_adjustment,
+                    x_wrap,
                     origin,
                     clip,
                 } => {
@@ -713,6 +719,7 @@ impl AvengerRendererCore {
                             LoadOp::Load,
                             *x_adjustment,
                             *y_adjustment,
+                            *x_wrap,
                             *origin,
                             clip,
                         );
@@ -765,6 +772,7 @@ impl AvengerRendererCore {
                             LoadOp::Clear(wgpu::Color::TRANSPARENT),
                             *x_adjustment,
                             *y_adjustment,
+                            *x_wrap,
                             *origin,
                             clip,
                         );
@@ -845,6 +853,7 @@ impl AvengerRendererCore {
         fingerprint: u64,
         x_adjustment: Option<LinearScaleAdjustment>,
         y_adjustment: Option<LinearScaleAdjustment>,
+        x_wrap: Option<WrapAdjustment>,
         origin: [f32; 2],
         clip: Clip,
     ) {
@@ -855,6 +864,7 @@ impl AvengerRendererCore {
             renderer: mark_renderer,
             x_adjustment,
             y_adjustment,
+            x_wrap,
             origin,
             clip,
         });
@@ -1352,6 +1362,163 @@ mod instanced_cache_tests {
             .unwrap();
         let expected = read_pixels(&mut expected_renderer);
         assert_eq!(actual.as_raw(), expected.as_raw());
+    }
+
+    #[test]
+    fn wrapped_symbol_reuses_renderer_and_matches_direct_positions() {
+        use std::sync::Arc;
+
+        use avenger_color::ColorOrGradient;
+        use avenger_common::types::{LinearScaleAdjustment, SymbolShape, WrapAdjustment};
+        use avenger_scenegraph::marks::group::Clip;
+
+        use crate::offscreen::{OffscreenTarget, OffscreenTargetDescriptor};
+
+        let (device, queue) = pollster::block_on(async {
+            let instance = make_wgpu_instance();
+            let adapter = make_wgpu_adapter(&instance, None).await.unwrap();
+            request_wgpu_device(&adapter).await.unwrap()
+        });
+        let dimensions = CanvasDimensions {
+            size: [220.0, 160.0],
+            scale: 1.0,
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let ctx = crate::context::AvengerGpuContext::new(&device);
+        let engine = avenger_typst_label::bundled_label_engine();
+        let target_desc = OffscreenTargetDescriptor::new(dimensions, format);
+
+        let base_xs: Vec<f32> = (0..120).map(|i| 5.0 + (i % 12) as f32 * 10.0).collect();
+        let base_ys: Vec<f32> = (0..120).map(|i| 16.0 + (i / 12) as f32 * 12.0).collect();
+        let x_adj = LinearScaleAdjustment {
+            scale: 1.5,
+            offset: 90.0,
+        };
+        let y_adj = LinearScaleAdjustment {
+            scale: 0.9,
+            offset: 4.0,
+        };
+        let x_wrap = WrapAdjustment {
+            center: 90.0,
+            period: 180.0,
+        };
+        let origin = [20.0, 8.0];
+        let clip = Clip::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 180.0,
+            height: 140.0,
+        };
+
+        let make_scene = |shape: SymbolShape,
+                          xs: Vec<f32>,
+                          ys: Vec<f32>,
+                          xa: Option<LinearScaleAdjustment>,
+                          ya: Option<LinearScaleAdjustment>,
+                          xw: Option<WrapAdjustment>| SceneGraph {
+            width: 220.0,
+            height: 160.0,
+            origin: [0.0, 0.0],
+            marks: vec![SceneGroup {
+                origin,
+                clip: clip.clone(),
+                marks: vec![SceneSymbolMark {
+                    len: 120,
+                    shapes: vec![shape],
+                    x: ScalarOrArray::new_array(xs),
+                    y: ScalarOrArray::new_array(ys),
+                    fill: ScalarOrArray::new_scalar(ColorOrGradient::Color([0.15, 0.55, 0.85, 1.0])),
+                    size: ScalarOrArray::new_scalar(36.0),
+                    x_adjustment: xa,
+                    y_adjustment: ya,
+                    x_wrap: xw,
+                    ..Default::default()
+                }
+                .into()],
+                ..Default::default()
+            }
+            .into()],
+        };
+
+        let read_pixels = |r: &mut AvengerWgpuRenderer| {
+            let target = OffscreenTarget::new(&device, &target_desc);
+            r.render_to_offscreen(&device, &queue, &target).unwrap();
+            let readback = crate::readback::TextureReadback::new(&device, target.extent);
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: None,
+            });
+            readback.encode_copy_from_texture(&mut enc, &target.texture);
+            queue.submit(Some(enc.finish()));
+            pollster::block_on(readback.read_rgba8(&device, 220, 160)).unwrap()
+        };
+
+        // Test both single-sample SDF circles and Lyon triangles.
+        for shape in [
+            SymbolShape::Circle,
+            SymbolShape::from_vega_str("triangle-up").unwrap(),
+        ] {
+            let base_scene = make_scene(shape.clone(), base_xs.clone(), base_ys.clone(), None, None, None);
+            let wrapped_scene = make_scene(
+                shape.clone(),
+                base_xs.clone(),
+                base_ys.clone(),
+                Some(x_adj),
+                Some(y_adj),
+                Some(x_wrap),
+            );
+            let direct_xs: Vec<f32> = base_xs
+                .iter()
+                .map(|x| x_wrap.apply(x * x_adj.scale + x_adj.offset))
+                .collect();
+            let direct_ys: Vec<f32> = base_ys
+                .iter()
+                .map(|y| y * y_adj.scale + y_adj.offset)
+                .collect();
+            let expected_scene = make_scene(shape.clone(), direct_xs, direct_ys, None, None, None);
+
+            let mut renderer =
+                AvengerWgpuRenderer::new(&ctx, AvengerRendererConfig::new(dimensions, format));
+            renderer
+                .set_scene(&device, &queue, &base_scene, &engine)
+                .unwrap();
+            let initial_ptr = renderer
+                .core
+                .instanced_renderers
+                .values()
+                .next()
+                .unwrap()
+                .clone();
+
+            renderer
+                .set_scene(&device, &queue, &wrapped_scene, &engine)
+                .unwrap();
+            assert_eq!(renderer.core.instanced_renderers.len(), 1);
+            let reused_ptr = renderer
+                .core
+                .instanced_renderers
+                .values()
+                .next()
+                .unwrap()
+                .clone();
+            assert!(Arc::ptr_eq(&initial_ptr, &reused_ptr), "shape {shape:?} did not reuse renderer");
+
+            let actual = read_pixels(&mut renderer);
+            let mut expected_renderer =
+                AvengerWgpuRenderer::new(&ctx, AvengerRendererConfig::new(dimensions, format));
+            expected_renderer
+                .set_scene(&device, &queue, &expected_scene, &engine)
+                .unwrap();
+            let expected = read_pixels(&mut expected_renderer);
+
+            let max_diff = actual
+                .as_raw()
+                .iter()
+                .zip(expected.as_raw().iter())
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap_or(0);
+            assert!(max_diff <= 1, "shape {shape:?} max channel diff {max_diff} > 1");
+        }
     }
 
     #[test]

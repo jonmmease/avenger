@@ -4,7 +4,10 @@ use std::{
     sync::Arc,
 };
 
-use avenger_common::{canvas::CanvasDimensions, types::LinearScaleAdjustment};
+use avenger_common::{
+    canvas::CanvasDimensions,
+    types::{LinearScaleAdjustment, WrapAdjustment},
+};
 use avenger_image::{ImageResolver, ImageState};
 use avenger_scenegraph::{
     marks::{
@@ -99,6 +102,7 @@ pub trait Canvas {
         fingerprint: u64,
         x_adjustment: Option<LinearScaleAdjustment>,
         y_adjustment: Option<LinearScaleAdjustment>,
+        x_wrap: Option<WrapAdjustment>,
         origin: [f32; 2],
         clip: Clip,
     );
@@ -220,6 +224,7 @@ pub trait Canvas {
                 fingerprint,
                 mark.x_adjustment,
                 mark.y_adjustment,
+                mark.x_wrap,
                 origin,
                 effective_clip,
             );
@@ -799,6 +804,7 @@ impl Canvas for PngCanvas {
         fingerprint: u64,
         x_adjustment: Option<LinearScaleAdjustment>,
         y_adjustment: Option<LinearScaleAdjustment>,
+        x_wrap: Option<WrapAdjustment>,
         origin: [f32; 2],
         clip: Clip,
     ) {
@@ -807,6 +813,7 @@ impl Canvas for PngCanvas {
             fingerprint,
             x_adjustment,
             y_adjustment,
+            x_wrap,
             origin,
             clip,
         );
