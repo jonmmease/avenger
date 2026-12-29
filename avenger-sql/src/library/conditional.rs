@@ -1,7 +1,7 @@
 //! The conditional functions.
 
 use datafusion::{
-    arrow::datatypes::{DataType, Field},
+    arrow::datatypes::DataType,
     common::DFSchema,
     functions::expr_fn as f,
     logical_expr::{case, cast, lit, when, Expr, ExprSchemable},
@@ -12,27 +12,38 @@ use super::Function;
 /// Conditional functions can coerce a NULL arm to BYTES and cast the other
 /// arm from BinaryView to Binary. Restore the chart field only if every
 /// non-null result came from a chart.
-pub(crate) fn chart_case(value: Expr, schema: &DFSchema) -> Expr {
-    if all_tagged(&value, schema, crate::functions::composition::is_chart) {
+fn chart_case(value: Expr, schema: &DFSchema) -> Expr {
+    if all_charts(&value, schema) {
         super::subquery::chart(cast(value, DataType::BinaryView))
     } else {
         value
     }
 }
 
-/// A conditional of geometries with the extension of a geometry, which a `CASE` drops.
-pub(crate) fn geometry_case(value: Expr, schema: &DFSchema) -> Expr {
-    if all_tagged(&value, schema, super::form::is_geometry) {
-        super::form::as_geometry(value)
-    } else {
-        value
+/// Restore any extension metadata (`avenger.chart`, `geoarrow.wkb`, `avenger.literal`,
+/// `avenger.enum`, `avenger.union`, or nested struct/array extensions) that DataFusion's `CASE` /
+/// `COALESCE` / `NULLIF` drops, using the known resolved type `ty`.
+pub(crate) fn preserve_case_field(value: Expr, ty: &super::Ty, schema: &DFSchema) -> Expr {
+    if *ty == super::Ty::Chart {
+        return chart_case(value, schema);
     }
+    let field = ty.field("");
+    if !crate::types::has_extension(&field) {
+        return value;
+    }
+    let current = value.to_field(schema).ok().map(|(_, f)| f);
+    if current
+        .as_ref()
+        .is_some_and(|f| super::Ty::of_field(f).as_ref().is_some_and(|c| super::form::same_type(c, ty)))
+    {
+        return value;
+    }
+    super::form::cast_to_field(value, &field)
 }
 
-/// Whether each result of the conditional `value` that is not a `NULL` has a field that
-/// `tagged` holds for, and one result has.
-fn all_tagged(value: &Expr, schema: &DFSchema, tagged: fn(&Field) -> bool) -> bool {
-    let all_charts = |branches: &mut dyn Iterator<Item = &Expr>| -> bool {
+/// Whether every non-NULL branch of the conditional `value` is a chart, and at least one is.
+fn all_charts(value: &Expr, schema: &DFSchema) -> bool {
+    let check = |branches: &mut dyn Iterator<Item = &Expr>| -> bool {
         let mut chart = false;
         for mut expr in branches {
             while let Expr::Cast(cast) = expr {
@@ -47,7 +58,10 @@ fn all_tagged(value: &Expr, schema: &DFSchema, tagged: fn(&Field) -> bool) -> bo
             if matches!(expr, Expr::Literal(v, _) if v.is_null()) {
                 continue;
             }
-            if !expr.to_field(schema).is_ok_and(|(_, f)| tagged(&f)) {
+            if !expr
+                .to_field(schema)
+                .is_ok_and(|(_, f)| crate::functions::composition::is_chart(&f))
+            {
                 return false;
             }
             chart = true;
@@ -55,12 +69,12 @@ fn all_tagged(value: &Expr, schema: &DFSchema, tagged: fn(&Field) -> bool) -> bo
         chart
     };
     match value {
-        Expr::Case(case) => all_charts(
+        Expr::Case(case) => check(
             &mut (case.when_then_expr.iter())
                 .map(|(_, then)| then.as_ref())
                 .chain(case.else_expr.as_deref()),
         ),
-        Expr::ScalarFunction(call) => all_charts(&mut call.args.iter()),
+        Expr::ScalarFunction(call) => check(&mut call.args.iter()),
         _ => false,
     }
 }
@@ -85,8 +99,9 @@ pub(super) fn functions() -> Vec<Function> {
                             .when(lit(true), call.arg(1))
                             .otherwise(call.arg(2))?);
                     }
-                    Ok(chart_case(
+                    Ok(preserve_case_field(
                         when(call.arg(0), call.arg(1)).otherwise(call.arg(2))?,
+                        call.var("T"),
                         call.context.schema,
                     ))
                 },
@@ -101,8 +116,9 @@ pub(super) fn functions() -> Vec<Function> {
         .param("value", "The value.")
         .param("null_result", "The result when the value is `NULL`.")
         .form("(value: T, null_result: T) -> T where T: ANY", |call| {
-            Ok(chart_case(
+            Ok(preserve_case_field(
                 f::coalesce(vec![call.arg(0), call.arg(1)]),
+                call.var("T"),
                 call.context.schema,
             ))
         })
@@ -116,7 +132,11 @@ pub(super) fn functions() -> Vec<Function> {
         .description("Returns `NULL` when every value is `NULL`.")
         .param("values", "The values, of one common supertype.")
         .form("(values: T...) -> T where T: ANY", |call| {
-            Ok(chart_case(f::coalesce(call.rest()), call.context.schema))
+            Ok(preserve_case_field(
+                f::coalesce(call.rest()),
+                call.var("T"),
+                call.context.schema,
+            ))
         })
         .safe()
         .example("COALESCE(NULL, 'b', 'c')", "'b'"),
@@ -131,7 +151,11 @@ pub(super) fn functions() -> Vec<Function> {
         )
         .form("(value: T, value_to_match: T) -> T where T: ANY", |call| {
             call.key("T")?;
-            Ok(f::nullif(call.arg(0), call.arg(1)))
+            Ok(preserve_case_field(
+                f::nullif(call.arg(0), call.arg(1)),
+                call.var("T"),
+                call.context.schema,
+            ))
         })
         .safe()
         .example("NULLIF(0, 0)", "NULL")

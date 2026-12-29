@@ -228,7 +228,11 @@ fn bind(plan: LogicalPlan, variables: &HashMap<String, Bound>) -> Result<Logical
                 };
                 Ok(match variables.get(id) {
                     Some(Bound::Value(value)) => {
-                        Transformed::yes(Expr::Literal(value.clone(), None))
+                        let meta = field
+                            .as_ref()
+                            .filter(|f| !f.metadata().is_empty())
+                            .map(|f| f.metadata().clone().into());
+                        Transformed::yes(Expr::Literal(value.clone(), meta))
                     }
                     Some(Bound::Placeholder(name)) => {
                         Transformed::yes(Expr::Placeholder(Placeholder {

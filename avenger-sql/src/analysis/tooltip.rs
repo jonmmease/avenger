@@ -460,7 +460,7 @@ impl Pass<'_> {
                         }
                         return None;
                     };
-                    let compatible = library::exact(&dt, fty)
+                    let compatible = library::exact_field(&crate::types::plain(dt.clone()), fty)
                         || Ty::of_arrow(&dt)
                             .as_ref()
                             .is_some_and(|a| library::form::coercion(a, false, fty).is_some());

@@ -148,6 +148,13 @@ fn instantiate<'a>(
                 .map(|(n, t)| Ok((n.clone(), child(t)?)))
                 .collect::<Result<_, TypeError>>()?,
         ),
+        Ty::Union(variants) => {
+            let expanded = variants
+                .iter()
+                .map(child)
+                .collect::<Result<Vec<_>, TypeError>>()?;
+            Ty::union(expanded).map_err(|msg| TypeError::new(at, msg))?
+        }
         _ => pattern.clone(),
     })
 }
@@ -212,6 +219,7 @@ pub(super) fn has_unbound(pattern: &Ty, bindings: &Types) -> bool {
         Ty::Struct(fields) | Ty::OpenStruct(fields) => {
             fields.iter().any(|(_, t)| has_unbound(t, bindings))
         }
+        Ty::Union(variants) => variants.iter().any(|t| has_unbound(t, bindings)),
         _ => false,
     }
 }
@@ -221,6 +229,7 @@ pub(super) fn has_chart(ty: &Ty) -> bool {
         Ty::Chart => true,
         Ty::Array(t) => has_chart(t),
         Ty::Struct(fields) | Ty::OpenStruct(fields) => fields.iter().any(|(_, t)| has_chart(t)),
+        Ty::Union(variants) => variants.iter().any(has_chart),
         _ => false,
     }
 }
@@ -262,12 +271,7 @@ pub(super) struct Generics {
 }
 
 pub(crate) fn symbolic(ty: &Ty) -> bool {
-    match ty {
-        Ty::Var(_) => true,
-        Ty::Array(element) => symbolic(element),
-        Ty::Struct(fields) | Ty::OpenStruct(fields) => fields.iter().any(|(_, t)| symbolic(t)),
-        _ => false,
-    }
+    ty.has_type_var()
 }
 
 fn contains(ty: &Ty, name: &str) -> bool {
@@ -277,6 +281,7 @@ fn contains(ty: &Ty, name: &str) -> bool {
         Ty::Struct(fields) | Ty::OpenStruct(fields) => {
             fields.iter().any(|(_, t)| contains(t, name))
         }
+        Ty::Union(variants) => variants.iter().any(|t| contains(t, name)),
         _ => false,
     }
 }
@@ -573,7 +578,16 @@ impl Generics {
                     continue;
                 } else {
                     let choices = &self.bound_text[name];
-                    pass.error(at, format!("Inferred {name} = {ty}, expected {choices}"));
+                    if matches!(ty, Ty::Union(_)) {
+                        pass.error(
+                            at,
+                            format!(
+                                "Inferred {name} = {ty}, expected a single concrete type from {choices}; narrow the union with CASE/IF or accept {ty} directly"
+                            ),
+                        );
+                    } else {
+                        pass.error(at, format!("Inferred {name} = {ty}, expected {choices}"));
+                    }
                     return None;
                 }
             }
@@ -590,6 +604,7 @@ fn known(t: &Ty) -> bool {
     match t {
         Ty::Array(t) => !matches!(**t, Ty::Array(_)) && known(t),
         Ty::Struct(f) | Ty::OpenStruct(f) => f.iter().all(|(_, t)| known(t)),
+        Ty::Union(variants) => variants.iter().all(known),
         Ty::Null | Ty::Var(_) | Ty::Any | Ty::Table => false,
         _ => true,
     }

@@ -1468,10 +1468,7 @@ impl Pass<'_> {
         let storage = Field::new(id.clone(), ty.data_type().clone(), true);
         let placeholder =
             Expr::Placeholder(Placeholder::new_with_field(id, Some(Arc::new(storage))));
-        match types::is_geometry(ty) {
-            true => crate::library::form::as_geometry(placeholder),
-            false => placeholder,
-        }
+        crate::library::form::preserve_field(placeholder, ty)
     }
 
     /// The placeholder of the script variable `name`, when the script declares one.
@@ -2114,8 +2111,14 @@ impl Pass<'_> {
                 expr: {
                     let expr = Expr::Column(col.column.clone());
                     let target = column.field.data_type();
-                    if types::is_geometry(&column.field) {
-                        crate::library::form::as_geometry(expr)
+                    if types::has_extension(&column.field) {
+                        if Ty::of_field(&column.field)
+                            .is_some_and(|ty| ty.contains_struct() || ty.has_general())
+                        {
+                            crate::library::structure::positional_field(expr, &column.field)
+                        } else {
+                            crate::library::form::cast_to_field(expr, &column.field)
+                        }
                     } else if Ty::of_arrow(target).is_some_and(|ty| ty.has_general()) {
                         crate::library::structure::positional(expr, target.clone())
                     } else {
