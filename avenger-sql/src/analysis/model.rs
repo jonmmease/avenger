@@ -41,6 +41,8 @@ pub struct Model {
     pub places: Vec<Place>,
     /// The type of the expression before each `.` of a field access.
     pub field_bases: Vec<FieldBase>,
+    /// The expected target shape and defaults for each braced literal `{ ... }`.
+    pub braced_shapes: Vec<BracedShape>,
     /// Each call of a constructor of a chart's option, by the name that its place gives it.
     pub constructors: Vec<ConstructorUse>,
 }
@@ -244,11 +246,43 @@ pub struct NameUse {
     pub definition: Definition,
 }
 
+/// The compile-time default text and `description` option of one named struct field.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BracedFieldDoc {
+    pub default: Option<String>,
+    pub description: Option<String>,
+}
+
+/// Tree-shaped field defaults and docs aligned structurally with a `Ty`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum BracedDefaults {
+    #[default]
+    None,
+    Struct(Vec<(String, Option<BracedFieldDoc>, BracedDefaults)>),
+    Array(Box<BracedDefaults>),
+    Union(Vec<BracedDefaults>),
+}
+
+impl BracedDefaults {
+    pub fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+}
+
+/// Expected target type and defaults recorded for a braced struct or union constructor `{ ... }`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BracedShape {
+    pub range: TextRange,
+    pub ty: crate::library::Ty,
+    pub defaults: BracedDefaults,
+}
+
 /// A single declaration, shared across uses with different arguments.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AliasTemplate {
     pub parameters: String,
     pub body: crate::library::Ty,
+    pub defaults: BracedDefaults,
 }
 
 /// What a name refers to.
@@ -262,6 +296,7 @@ pub enum Definition {
         template: Option<std::sync::Arc<AliasTemplate>>,
         /// The expansion at this lexical occurrence. May contain function variables.
         expansion: Option<std::sync::Arc<crate::library::Ty>>,
+        defaults: Option<std::sync::Arc<BracedDefaults>>,
         ty: Option<Field>,
         description: Option<String>,
     },
@@ -498,6 +533,11 @@ impl Model {
         (self.field_bases.iter())
             .rfind(|base| base.range.end() == offset)
             .map(|base| &base.ty)
+    }
+
+    /// The recorded expected target shape for a braced constructor with range `range`.
+    pub fn braced_shape_at(&self, range: TextRange) -> Option<&BracedShape> {
+        self.braced_shapes.iter().rfind(|shape| shape.range == range)
     }
 
     /// The innermost operator whose range holds `offset`.

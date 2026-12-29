@@ -1,7 +1,7 @@
 //! Hover: Markdown on the name, the call, or the value of a set at a cursor.
 
 use avenger_sql::{
-    analysis::{Column, Definition},
+    analysis::{BracedDefaults, Column, Definition},
     data::options_description,
     library::{Function, FORM},
     types::field_name,
@@ -66,6 +66,9 @@ impl Document {
         if let Some(hover) = self.argument_name(&root, offset) {
             return Some(hover);
         }
+        if let Some(hover) = self.braced_field_hover(&root, model, offset) {
+            return Some(hover);
+        }
         if let Some((range, markdown)) = self.data_hover(&root, offset) {
             return Some(Hover { range, markdown });
         }
@@ -108,6 +111,7 @@ impl Document {
                 ty,
                 template,
                 expansion,
+                defaults,
                 description,
                 ..
             } => {
@@ -126,6 +130,8 @@ impl Document {
                         text.push_str(&format!("\n\nExpands to `{actual}`."));
                     }
                     describe(&mut text, description.as_deref());
+                    let docs = defaults.as_deref().unwrap_or(&template.defaults);
+                    append_struct_default_notes(&mut text, docs);
                     return Some(Hover {
                         range: name.range,
                         markdown: text,
@@ -138,6 +144,9 @@ impl Document {
                 let written = self.slice(name.range);
                 let mut text = format!("```googlesql\nTYPE {written} AS {expansion}\n```");
                 describe(&mut text, description.as_deref());
+                if let Some(docs) = defaults.as_deref() {
+                    append_struct_default_notes(&mut text, docs);
+                }
                 text
             }
             Definition::TypeParameter { declaration, .. } => {
@@ -430,6 +439,49 @@ impl Document {
         Some(Hover { range, markdown })
     }
 
+    /// Hover info for a field key inside a braced constructor (`{ size: 10.0 }`), reusing
+    /// completion's recorded shape and union-narrowing logic so defaults, auto-filled literals,
+    /// and `OPTIONS (description = '...')` match completion popups. Passes `None` for
+    /// `exclude_offset` so hovering a union discriminant key still narrows to its active variant.
+    fn braced_field_hover(
+        &self,
+        root: &SyntaxNode,
+        model: &avenger_sql::analysis::Model,
+        offset: Offset,
+    ) -> Option<Hover> {
+        let field = root
+            .token_at_offset(offset)
+            .flat_map(|token| token.parent_ancestors())
+            .filter_map(ast::BracedField::cast)
+            .find(|field| {
+                field
+                    .name()
+                    .is_some_and(|name| name.range().contains_inclusive(offset))
+            })?;
+        let key = field.name()?;
+        let key_range = key.range();
+        let key_name = key.text()?;
+        let fields = field.syntax().parent().and_then(ast::BracedFields::cast)?;
+        let shape = crate::completion::constructor_shape(&fields, model, None)?;
+        let info = shape
+            .into_iter()
+            .find(|f| f.name.eq_ignore_ascii_case(&key_name))?;
+        let header = if info.auto_filled {
+            format!("{}: {} (auto-filled)", info.name, info.ty)
+        } else if let Some(default) = &info.default {
+            format!("{}: {} DEFAULT {default}", info.name, info.ty)
+        } else {
+            format!("{}: {}", info.name, info.ty)
+        };
+        let mut markdown = format!("```googlesql\n{header}\n```");
+        describe(&mut markdown, info.description.as_deref());
+        markdown.push_str("\n\nA field of a struct.");
+        Some(Hover {
+            range: key_range,
+            markdown,
+        })
+    }
+
     fn column(&self, column: &Column) -> String {
         let ty = column.ty.as_ref().map(field_name);
         let mut markdown = format!("```googlesql\n{}\n```", typed(&column.name, ty));
@@ -485,6 +537,99 @@ impl Document {
 pub(crate) fn describe(markdown: &mut String, description: Option<&str>) {
     if let Some(description) = description {
         markdown.push_str(&format!("\n\n{description}"));
+    }
+}
+
+fn code_span(text: &str) -> String {
+    let mut max_run = 0;
+    let mut run = 0;
+    for ch in text.chars() {
+        if ch == '`' {
+            run += 1;
+            max_run = max_run.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    let fence = "`".repeat(max_run + 1);
+    if text.starts_with('`')
+        || text.ends_with('`')
+        || (text.starts_with(' ') && text.ends_with(' ') && !text.trim().is_empty())
+    {
+        format!("{fence} {text} {fence}")
+    } else {
+        format!("{fence}{text}{fence}")
+    }
+}
+
+fn indent_desc(desc: &str) -> String {
+    desc.replace('\n', "\n  ").replace("\n  \n", "\n\n")
+}
+
+fn collect_struct_default_notes(
+    defaults: &BracedDefaults,
+    prefix: &str,
+    seen: &mut std::collections::HashSet<(String, Option<String>, Option<String>)>,
+    notes: &mut Vec<String>,
+) {
+    match defaults {
+        BracedDefaults::None => {}
+        BracedDefaults::Array(inner) => collect_struct_default_notes(inner, prefix, seen, notes),
+        BracedDefaults::Union(variants) => {
+            for v in variants {
+                collect_struct_default_notes(v, prefix, seen, notes);
+            }
+        }
+        BracedDefaults::Struct(fields) => {
+            for (name, doc, child) in fields {
+                let path = if prefix.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{prefix}.{name}")
+                };
+                if let Some(doc) = doc {
+                    if doc.default.is_some() || doc.description.is_some() {
+                        let key = (
+                            path.to_ascii_lowercase(),
+                            doc.default.clone(),
+                            doc.description.clone(),
+                        );
+                        if seen.insert(key) {
+                            let line = match (&doc.default, &doc.description) {
+                                (Some(def), Some(desc)) => {
+                                    format!(
+                                        "+ `{path}` (default {}): {}",
+                                        code_span(def),
+                                        indent_desc(desc)
+                                    )
+                                }
+                                (Some(def), None) => {
+                                    format!("+ `{path}` (default {})", code_span(def))
+                                }
+                                (None, Some(desc)) => {
+                                    format!("+ `{path}`: {}", indent_desc(desc))
+                                }
+                                (None, None) => unreachable!(),
+                            };
+                            notes.push(line);
+                        }
+                    }
+                }
+                collect_struct_default_notes(child, &path, seen, notes);
+            }
+        }
+    }
+}
+
+fn append_struct_default_notes(markdown: &mut String, defaults: &BracedDefaults) {
+    if defaults.is_none() {
+        return;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut notes = Vec::new();
+    collect_struct_default_notes(defaults, "", &mut seen, &mut notes);
+    if !notes.is_empty() {
+        markdown.push_str(&format!("\n\n{}", notes.join("\n")));
     }
 }
 

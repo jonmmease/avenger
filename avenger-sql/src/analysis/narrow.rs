@@ -709,6 +709,7 @@ impl Pass<'_> {
         let warn_len = self.warnings.len();
         let names_len = self.model.names.len();
         let fb_len = self.model.field_bases.len();
+        let bs_len = self.model.braced_shapes.len();
         let prev_len = self.previous_reads.len();
         let expr = self.resolve_narrow_path_expr(path, scope);
         let field = expr.and_then(|e| self.field_of(&e, scope));
@@ -716,6 +717,7 @@ impl Pass<'_> {
         self.warnings.truncate(warn_len);
         self.model.names.truncate(names_len);
         self.model.field_bases.truncate(fb_len);
+        self.model.braced_shapes.truncate(bs_len);
         self.previous_reads.truncate(prev_len);
         field
     }
