@@ -5,6 +5,7 @@ pub mod query;
 mod relate;
 pub mod rtree;
 mod shape;
+mod symbol_tree;
 
 pub use geo_types;
 pub use rtree::GeometryInstance;

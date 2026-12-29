@@ -2476,3 +2476,41 @@ async fn tooltip_content_captures_resolve_selection_field_and_detail_aliases() {
         .unwrap();
     assert_eq!(tail.value(0), "tail-1");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tooltip_scatter_tracks_transformed_symbol_after_pan() {
+    let xs: Vec<f64> = (0..120).map(|i| 10.0 + (i % 12) as f64 * 8.0).collect();
+    let ys: Vec<f64> = (0..120).map(|i| 10.0 + (i / 12) as f64 * 8.0).collect();
+    let table = RecordBatch::try_from_iter(vec![
+        ("x", Arc::new(Float64Array::from(xs)) as ArrayRef),
+        ("y", Arc::new(Float64Array::from(ys)) as ArrayRef),
+    ])
+    .unwrap();
+    let symbols = CartesianLayer::symbol(table.clone(), SymbolMark::builder().x("x").y("y"))
+        .tools([Tooltip::builder().nearest(true).max_radius(15.0)]);
+    let chart = Chart::builder(Plot::cartesian([symbols]).tools(navigate()))
+        .build()
+        .unwrap();
+    let (mut app, _, _) = app(chart).await;
+
+    let start = center(&app, 0);
+    let end = [start[0] + 50.0, start[1] - 30.0];
+    send(&mut app, drag(start, end)).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    app.refresh().await;
+
+    // Pick point 0 at its panned screen location and verify the tooltip scene shows content.
+    let plot = &app.state().plots()[0];
+    let x = table.column_by_name("x").unwrap().slice(0, 1);
+    let y = table.column_by_name("y").unwrap().slice(0, 1);
+    let [px, py] = plot.coords.pixels([&x, &y]).unwrap();
+    let pt = [plot.rect[0] + px.value(0), plot.rect[1] + py.value(0)];
+    send(&mut app, [moved(pt)]).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    app.refresh().await;
+    let tooltip_scene = app.scene(avenger_chart_app::TOOLTIP_SCENE).unwrap();
+    assert!(
+        !tooltip_scene.marks.is_empty(),
+        "expected tooltip over transformed symbol after pan"
+    );
+}

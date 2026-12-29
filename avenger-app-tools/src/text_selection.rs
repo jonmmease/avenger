@@ -377,7 +377,8 @@ impl TextSelectionState {
         for (index, (scene, tree)) in self.scenes.iter().zip(trees).enumerate() {
             let hit = hit_at(tree, point);
             match scene.topmost(point) {
-                Some(label) if scene.current && hit.is_none_or(|hit| !scene.covers(hit, label)) => {
+                Some(label)
+                    if scene.current && hit.as_ref().is_none_or(|hit| !scene.covers(hit, label)) => {
                     return Some((index, label))
                 }
                 Some(_) => return None,
@@ -449,9 +450,9 @@ impl TextSelectionState {
 }
 
 /// Return the topmost mark instance at `point` in `tree`.
-fn hit_at(tree: &SceneGraphRTree, point: [f32; 2]) -> Option<&MarkInstance> {
+fn hit_at(tree: &SceneGraphRTree, point: [f32; 2]) -> Option<MarkInstance> {
     let topmost = Query::new(QueryShape::Point(point), Relation::Intersects).limit(1);
-    (tree.query(&topmost).into_iter().next()).map(|instance| &instance.mark_instance)
+    (tree.query(&topmost).into_iter().next()).map(|instance| instance.mark_instance.clone())
 }
 
 /// Handles selection events: pointer movement, presses, releases, and Escape. It consumes a

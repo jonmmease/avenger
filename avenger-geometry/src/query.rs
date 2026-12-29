@@ -15,8 +15,9 @@ use geo_types::{Geometry, MultiPolygon, Point, Rect};
 use rstar::{ParentNode, RTreeNode, AABB};
 
 use crate::relate::{holds, Target};
-use crate::rtree::{GeometryInstance, Node, SceneGraphRTree};
+use crate::rtree::{BuiltIndex, GeometryInstance, Node, SceneGraphRTree};
 use crate::shape::{rect_or_flat, ClipArea, Shape};
+use crate::symbol_tree::SymbolCenterNode;
 
 /// The shape that a query relates the tree's instances to, in scene coordinates.
 #[derive(Debug, Clone)]
@@ -256,11 +257,54 @@ impl<'a> Nearest<'a> {
 }
 
 /// An instance that `nearest` finds, with its distance from the query's point.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Neighbor<'t> {
-    pub instance: &'t GeometryInstance,
+    pub instance: Cow<'t, GeometryInstance>,
     /// The distance by the query's metric to the instance's shape.
     pub distance: f32,
+}
+
+#[derive(Clone, Copy)]
+enum Candidate {
+    Regular {
+        draw_index: usize,
+        instance_idx: usize,
+    },
+    Symbol {
+        draw_index: usize,
+        layer_idx: usize,
+        local_index: u32,
+    },
+}
+
+impl Candidate {
+    fn draw_index(self) -> usize {
+        match self {
+            Candidate::Regular { draw_index, .. } | Candidate::Symbol { draw_index, .. } => {
+                draw_index
+            }
+        }
+    }
+}
+
+impl PartialEq for Candidate {
+    fn eq(&self, other: &Self) -> bool {
+        self.draw_index() == other.draw_index()
+    }
+}
+
+impl Eq for Candidate {}
+
+impl PartialOrd for Candidate {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Candidate {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.draw_index().cmp(&other.draw_index())
+    }
 }
 
 impl GeometryInstance {
@@ -280,41 +324,27 @@ impl SceneGraphRTree {
     /// clips it.
     pub fn clip(&self, mark_path: &[usize]) -> &Clip {
         static NONE: Clip = Clip::None;
-        self.clips.get(mark_path).unwrap_or(&NONE)
+        self.index().clips.get(mark_path).unwrap_or(&NONE)
     }
 
     /// The instances whose shapes at the query's extent stand in its relation to its shape,
     /// topmost first. An instance that its clip shows none of has no shape, and a query of
     /// `Intersects`, `Disjoint`, `Touches`, or `InteriorsIntersect` whose shape a mark's clip
     /// shows none of, such as the pointer over an axis beside a plot, sees none of the mark.
-    pub fn query(&self, query: &Query) -> Vec<&GeometryInstance> {
+    pub fn query(&self, query: &Query) -> Vec<Cow<'_, GeometryInstance>> {
+        let index = self.index();
         let shape = match &query.shape {
             QueryShape::Instance(instance) => Shape::of(instance, query.extent)
                 .visible(self.clip_area(&instance.mark_instance.mark_path)),
             shape => shape_of(shape),
         };
         let target = Target::new(shape);
-        let keep = |node: &Node| {
-            let mark = &self.instances[node.draw_index].mark_instance;
+        let keep_regular = |node: &Node| {
+            let mark = &index.instances[node.instance_idx].mark_instance;
             (query.filter.as_ref()).is_none_or(|filter| filter.keeps(mark))
         };
         let neighborhood = target.shape.envelope();
-        // A relation that can hold between shapes apart, such as `Disjoint`, searches every
-        // instance, and any other searches near the query shape.
-        let candidates: Vec<usize> = match neighborhood {
-            _ if apart(&query.relation) => (self.rtree.iter())
-                .filter(|node| keep(node))
-                .map(|node| node.draw_index)
-                .collect(),
-            None => return Vec::new(),
-            Some(neighborhood) => (self.rtree.locate_in_envelope_intersecting(neighborhood))
-                .filter(|node| keep(node))
-                .map(|node| node.draw_index)
-                .collect(),
-        };
-        // The heap yields the candidates topmost first, so a query with a limit tests only as
-        // many as it needs.
-        let mut candidates = BinaryHeap::from(candidates);
+        let is_apart = apart(&query.relation);
         // These relations see a candidate only inside the query shape's box, so a clip that shows
         // none of that box leaves nothing of its mark for them to see.
         let local = matches!(
@@ -324,15 +354,98 @@ impl SceneGraphRTree {
                 | Relation::Touches
                 | Relation::InteriorsIntersect
         );
+
+        let mut candidates: Vec<Candidate> = Vec::new();
+        match neighborhood {
+            _ if is_apart => {
+                for node in index.rtree.iter() {
+                    if keep_regular(node) {
+                        candidates.push(Candidate::Regular {
+                            draw_index: node.draw_index,
+                            instance_idx: node.instance_idx,
+                        });
+                    }
+                }
+            }
+            None => return Vec::new(),
+            Some(neighborhood) => {
+                for node in index.rtree.locate_in_envelope_intersecting(neighborhood) {
+                    if keep_regular(node) {
+                        candidates.push(Candidate::Regular {
+                            draw_index: node.draw_index,
+                            instance_idx: node.instance_idx,
+                        });
+                    }
+                }
+            }
+        }
+
         let mut shown: HashMap<&[usize], bool> = HashMap::new();
+        for (layer_idx, layer) in index.adjusted_symbols.iter().enumerate() {
+            if let Some(neighborhood) = neighborhood {
+                if local {
+                    let clip = self.clip_area(&layer.mark_path);
+                    let visible = *shown
+                        .entry(layer.mark_path.as_slice())
+                        .or_insert_with(|| clip.meets(&neighborhood));
+                    if !visible {
+                        continue;
+                    }
+                }
+            }
+            if is_apart {
+                for local_index in 0..layer.base.len {
+                    if let Some(filter) = &query.filter {
+                        if !filter.keeps(&layer.mark_instance(local_index)) {
+                            continue;
+                        }
+                    }
+                    candidates.push(Candidate::Symbol {
+                        draw_index: layer.draw_index_start + local_index,
+                        layer_idx,
+                        local_index: local_index as u32,
+                    });
+                }
+            } else if let Some(neighborhood) = neighborhood {
+                let base_env = layer.base_envelope_from_screen(&neighborhood);
+                for node in layer.base.rtree.locate_in_envelope_intersecting(base_env) {
+                    if let Some(filter) = &query.filter {
+                        if !filter.keeps(&layer.mark_instance(node.local_index as usize)) {
+                            continue;
+                        }
+                    }
+                    candidates.push(Candidate::Symbol {
+                        draw_index: layer.draw_index_start + node.local_index as usize,
+                        layer_idx,
+                        local_index: node.local_index,
+                    });
+                }
+            }
+        }
+
+        // The heap yields the candidates topmost first, so a query with a limit tests only as
+        // many as it needs.
+        let mut candidates = BinaryHeap::from(candidates);
         let limit = query.limit.unwrap_or(usize::MAX);
         let mut found = Vec::new();
-        while let Some(draw_index) = candidates.pop() {
+        while let Some(candidate) = candidates.pop() {
             if found.len() >= limit {
                 break;
             }
-            let instance = &self.instances[draw_index];
-            let path = instance.mark_instance.mark_path.as_slice();
+            let (path, instance) = match candidate {
+                Candidate::Regular { instance_idx, .. } => (
+                    index.instances[instance_idx].mark_instance.mark_path.as_slice(),
+                    index.materialize_regular(instance_idx),
+                ),
+                Candidate::Symbol {
+                    layer_idx,
+                    local_index,
+                    ..
+                } => (
+                    index.adjusted_symbols[layer_idx].mark_path.as_slice(),
+                    index.materialize_symbol(layer_idx, local_index),
+                ),
+            };
             let clip = self.clip_area(path);
             let shows_query = match neighborhood {
                 Some(neighborhood) if local => {
@@ -341,7 +454,7 @@ impl SceneGraphRTree {
                 _ => true,
             };
             let shape = if shows_query {
-                Shape::of(instance, query.extent).visible(clip)
+                Shape::of(&instance, query.extent).visible(clip)
             } else {
                 Shape::Empty
             };
@@ -359,16 +472,37 @@ impl SceneGraphRTree {
     where
         't: 'q,
     {
+        let index = self.index();
         let mut heap = BinaryHeap::new();
-        heap.push(Reverse(Entry::Parent {
-            bound: 0.0,
-            node: self.rtree.root(),
-        }));
-        NearestIter {
+        if index.rtree.size() > 0 {
+            heap.push(Reverse(Entry::Parent {
+                bound: 0.0,
+                node: index.rtree.root(),
+            }));
+        }
+        let max = query.max_distance;
+        let iter = NearestIter {
             tree: self,
+            index,
             query,
             heap,
+        };
+        let mut seeded = iter;
+        for (layer_idx, layer) in index.adjusted_symbols.iter().enumerate() {
+            if layer.base.rtree.size() > 0 {
+                let root = layer.base.rtree.root();
+                let screen_env = layer.screen_envelope_from_base(&root.envelope());
+                let bound = seeded.bound(&screen_env);
+                if bound <= max {
+                    seeded.heap.push(Reverse(Entry::SymbolParent {
+                        bound,
+                        layer_idx,
+                        node: root,
+                    }));
+                }
+            }
         }
+        seeded
     }
 }
 
@@ -443,10 +577,20 @@ enum Entry<'t> {
         bound: f32,
         node: Node,
     },
+    SymbolParent {
+        bound: f32,
+        layer_idx: usize,
+        node: &'t ParentNode<SymbolCenterNode>,
+    },
+    SymbolLeaf {
+        bound: f32,
+        layer_idx: usize,
+        node: SymbolCenterNode,
+    },
     Found {
         distance: f32,
         plane: f32,
-        draw_index: usize,
+        candidate: Candidate,
     },
 }
 
@@ -456,12 +600,15 @@ impl Entry<'_> {
     /// distance in the plane, then topmost first.
     fn key(&self) -> (f32, u8, f32, Reverse<usize>) {
         match self {
-            Entry::Parent { bound, .. } | Entry::Leaf { bound, .. } => (*bound, 0, 0.0, Reverse(0)),
+            Entry::Parent { bound, .. }
+            | Entry::Leaf { bound, .. }
+            | Entry::SymbolParent { bound, .. }
+            | Entry::SymbolLeaf { bound, .. } => (*bound, 0, 0.0, Reverse(0)),
             Entry::Found {
                 distance,
                 plane,
-                draw_index,
-            } => (*distance, 1, *plane, Reverse(*draw_index)),
+                candidate,
+            } => (*distance, 1, *plane, Reverse(candidate.draw_index())),
         }
     }
 }
@@ -492,6 +639,7 @@ impl Ord for Entry<'_> {
 
 struct NearestIter<'t, 'q> {
     tree: &'t SceneGraphRTree,
+    index: &'t BuiltIndex,
     query: Nearest<'q>,
     heap: BinaryHeap<Reverse<Entry<'t>>>,
 }
@@ -510,10 +658,9 @@ impl NearestIter<'_, '_> {
         distance * (1.0 - 4.0 * f32::EPSILON)
     }
 
-    /// The distances by the query's metric and in the plane to the instance at `draw_index`'s
-    /// shape, or `None` when it has none or its clip shows none of it.
-    fn measure(&self, draw_index: usize) -> Option<(f32, f32)> {
-        let instance = &self.tree.instances[draw_index];
+    /// The distances by the query's metric and in the plane to `instance`'s shape, or `None` when
+    /// it has none or its clip shows none of it.
+    fn measure(&self, instance: &GeometryInstance) -> Option<(f32, f32)> {
         let clip = self.tree.clip_area(&instance.mark_instance.mark_path);
         let shape = Shape::of(instance, self.query.extent).visible(clip);
         shape_distance(&shape, self.query.point, self.query.metric)
@@ -529,13 +676,20 @@ impl<'t> Iterator for NearestIter<'t, '_> {
             match entry {
                 Entry::Found {
                     distance,
-                    draw_index,
+                    candidate,
                     ..
                 } => {
-                    return Some(Neighbor {
-                        instance: &self.tree.instances[draw_index],
-                        distance,
-                    })
+                    let instance = match candidate {
+                        Candidate::Regular { instance_idx, .. } => {
+                            self.index.materialize_regular(instance_idx)
+                        }
+                        Candidate::Symbol {
+                            layer_idx,
+                            local_index,
+                            ..
+                        } => self.index.materialize_symbol(layer_idx, local_index),
+                    };
+                    return Some(Neighbor { instance, distance });
                 }
                 Entry::Parent { node, .. } => {
                     for child in node.children() {
@@ -555,18 +709,76 @@ impl<'t> Iterator for NearestIter<'t, '_> {
                     }
                 }
                 Entry::Leaf { node, .. } => {
-                    let mark = &self.tree.instances[node.draw_index].mark_instance;
+                    let instance = &self.index.instances[node.instance_idx];
+                    let mark = &instance.mark_instance;
                     if !(self.query.filter.as_ref()).is_none_or(|filter| filter.keeps(mark)) {
                         continue;
                     }
-                    let Some((distance, plane)) = self.measure(node.draw_index) else {
+                    let Some((distance, plane)) = self.measure(instance) else {
                         continue;
                     };
                     if distance <= max {
                         self.heap.push(Reverse(Entry::Found {
                             distance,
                             plane,
-                            draw_index: node.draw_index,
+                            candidate: Candidate::Regular {
+                                draw_index: node.draw_index,
+                                instance_idx: node.instance_idx,
+                            },
+                        }));
+                    }
+                }
+                Entry::SymbolParent {
+                    layer_idx, node, ..
+                } => {
+                    let layer = &self.index.adjusted_symbols[layer_idx];
+                    for child in node.children() {
+                        let entry = match child {
+                            RTreeNode::Parent(parent) => {
+                                let screen_env = layer.screen_envelope_from_base(&parent.envelope());
+                                Entry::SymbolParent {
+                                    bound: self.bound(&screen_env),
+                                    layer_idx,
+                                    node: parent,
+                                }
+                            }
+                            RTreeNode::Leaf(leaf) => {
+                                let screen_env = layer
+                                    .screen_envelope_from_base(&AABB::from_point(leaf.point));
+                                Entry::SymbolLeaf {
+                                    bound: self.bound(&screen_env),
+                                    layer_idx,
+                                    node: *leaf,
+                                }
+                            }
+                        };
+                        if entry.key().0 <= max {
+                            self.heap.push(Reverse(entry));
+                        }
+                    }
+                }
+                Entry::SymbolLeaf {
+                    layer_idx, node, ..
+                } => {
+                    let layer = &self.index.adjusted_symbols[layer_idx];
+                    if let Some(filter) = &self.query.filter {
+                        if !filter.keeps(&layer.mark_instance(node.local_index as usize)) {
+                            continue;
+                        }
+                    }
+                    let instance = layer.materialize(node.local_index as usize);
+                    let Some((distance, plane)) = self.measure(&instance) else {
+                        continue;
+                    };
+                    if distance <= max {
+                        self.heap.push(Reverse(Entry::Found {
+                            distance,
+                            plane,
+                            candidate: Candidate::Symbol {
+                                draw_index: layer.draw_index_start + node.local_index as usize,
+                                layer_idx,
+                                local_index: node.local_index,
+                            },
                         }));
                     }
                 }

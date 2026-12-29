@@ -191,7 +191,7 @@ impl InstanceTarget {
         &self,
         tree: &'t SceneGraphRTree,
         pointer: [f32; 2],
-    ) -> Option<&'t GeometryInstance> {
+    ) -> Option<std::borrow::Cow<'t, GeometryInstance>> {
         let keep = |mark: &MarkInstance| {
             mark.instance_index.is_some()
                 && tree.data().rows(&mark.name).is_some()
@@ -202,7 +202,7 @@ impl InstanceTarget {
                 let query = Query::new(QueryShape::Point(pointer), Relation::Intersects)
                     .filter(keep)
                     .limit(1);
-                tree.query(&query).first().copied()
+                tree.query(&query).into_iter().next()
             }
             Strategy::Nearest { max_radius, metric } => {
                 let nearest = Nearest::new(pointer, max_radius)

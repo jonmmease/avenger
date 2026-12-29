@@ -418,7 +418,7 @@ impl MarkGeometryUtils for SceneSymbolMark {
 }
 
 /// Whether a path has curves, which flattening approximates.
-fn has_curves(path: &lyon_path::Path) -> bool {
+pub(crate) fn has_curves(path: &lyon_path::Path) -> bool {
     path.iter()
         .any(|event| matches!(event, Event::Quadratic { .. } | Event::Cubic { .. }))
 }
