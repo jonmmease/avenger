@@ -3,7 +3,7 @@ mod pass;
 const START: &str = "
 DECLARE n INT64 DEFAULT 0;
 CREATE STREAM presses AS (
-    FROM avenger.events |> WHERE type = 'key_press' |> SELECT key, seq AS source_seq
+    FROM avenger.events |> WHERE event.type = 'key_press' |> SELECT event.key AS key, seq AS source_seq
 );
 CREATE STREAM keys AS (FROM presses |> SELECT key);
 ";
@@ -27,7 +27,7 @@ fn resolve_earlier_streams_and_typed_readers() {
         "FROM keys |> SELECT *",
         "FROM STREAM_MERGE(keys,presses) |> SELECT source_seq, key",
         "FROM STREAM_MERGE(keys,keys) |> SELECT key",
-        "FROM avenger.events |> SELECT type, seq",
+        "FROM avenger.events |> SELECT event.type AS type, seq",
     ] {
         let sql = format!(
             "{START} CREATE STREAM actions AS ({body});
@@ -196,7 +196,7 @@ fn live_measure_types_and_nullability() {
         fields,
         vec![
             ("seq", &DataType::Int64, false),
-            ("key", &DataType::Utf8, true),
+            ("key", &DataType::Utf8View, true),
             ("source_seq", &DataType::Int64, false),
             ("c", &DataType::Utf8, false),
             ("m", &DataType::Int64, false),

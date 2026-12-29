@@ -25,7 +25,7 @@ BEGIN
   -- Emit the payload and check the state that was drawn when the user clicked.
   INSERT INTO on_click
   FROM STREAM_NEW(avenger.events)
-  |> WHERE type = 'activate' AND mark_id = 'btn'
+  |> WHERE event.type = 'activate' AND event.mark_id = 'btn'
     AND NOT IFNULL(avenger.previous.disabled, FALSE)
   |> SELECT avenger.previous.value AS value;
 
@@ -100,7 +100,7 @@ BEGIN
   );
   CREATE STREAM actions AS (
     FROM avenger.events
-    |> WHERE type = 'activate' AND mark_id = 'list'
+    |> WHERE event.type = 'activate' AND event.mark_id = 'list'
     |> SELECT keys.list.token AS token
   );
 
@@ -149,20 +149,20 @@ BEGIN
   -- cannot start a new gesture.
   CREATE STREAM clicks AS (
     FROM avenger.events
-    |> WHERE type = 'click' AND button = 'left' AND mark_id = 'row'
+    |> WHERE event.type = 'click' AND event.button = 'left' AND event.mark_id = 'row'
     |> SELECT TRUE AS completed
   );
   CREATE STREAM spaces AS (
     FROM avenger.events
-    |> WHERE type IN ('blur', 'reload', 'mouse_cancel')
-      OR (type = 'key_press' AND key IN ('Escape', 'Space'))
-      OR (type = 'key_release' AND key = 'Space')
+    |> WHERE event.type IN ('blur', 'reload', 'mouse_cancel')
+      OR (event.type = 'key_press' AND event.key IN ('Escape', 'Space'))
+      OR (event.type = 'key_release' AND event.key = 'Space')
     |> MATCH_RECOGNIZE(
-      MEASURES COUNTIF(type = 'mouse_cancel' OR key = 'Escape') = 0 AS completed
+      MEASURES COUNTIF(event.type = 'mouse_cancel' OR (event.type = 'key_press' AND event.key = 'Escape')) = 0 AS completed
       PATTERN (press held* lift)
-      DEFINE press AS type = 'key_press' AND key = 'Space',
-        held AS type IN ('key_press', 'mouse_cancel'),
-        lift AS type = 'key_release'
+      DEFINE press AS event.type = 'key_press' AND event.key = 'Space',
+        held AS event.type IN ('key_press', 'mouse_cancel'),
+        lift AS event.type = 'key_release'
     )
   );
   CREATE STREAM activations AS (FROM STREAM_MERGE(clicks, spaces));
@@ -262,7 +262,7 @@ BEGIN
   );
   CREATE STREAM actions AS (
     FROM avenger.events
-    |> WHERE type = 'activate' AND mark_id = 'choices'
+    |> WHERE event.type = 'activate' AND event.mark_id = 'choices'
     |> SELECT keys.choices.token AS token
   );
 
@@ -335,9 +335,11 @@ BEGIN
   -- itself, the literal of the clear item is a non-null key.
   CREATE STREAM actions AS (
     FROM avenger.events
-    |> WHERE (type = 'click' AND button = 'left' AND mark_id = 'option')
-       OR (type = 'key_press' AND key IN ('ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'))
-    |> SELECT type, key, keys.option.pos AS idx, keys.option.token AS token
+    |> WHERE (event.type = 'click' AND event.button = 'left' AND event.mark_id = 'option')
+       OR (event.type = 'key_press' AND event.key IN ('ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'))
+    |> SELECT event.type AS type,
+              IF(event.type = 'key_press', event.key, CAST(NULL AS STRING)) AS key,
+              keys.option.pos AS idx, keys.option.token AS token
   );
 
   -- Apply every action in order. If the selection disappears, keep it until
@@ -415,11 +417,13 @@ BEGIN
 
   CREATE STREAM actions AS (
     FROM avenger.events
-    |> WHERE (type = 'click' AND button = 'left' AND mark_id = 'option')
-       OR (type = 'key_press' AND key IN ('ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space', 'Escape'))
-       OR (type = 'key_release' AND key = 'Space')
-       OR type IN ('focus', 'blur', 'reload', 'mouse_cancel')
-    |> SELECT type, key, keys.option.pos AS idx, keys.option.token AS token
+    |> WHERE (event.type = 'click' AND event.button = 'left' AND event.mark_id = 'option')
+       OR (event.type = 'key_press' AND event.key IN ('ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space', 'Escape'))
+       OR (event.type = 'key_release' AND event.key = 'Space')
+       OR event.type IN ('focus', 'blur', 'reload', 'mouse_cancel')
+    |> SELECT event.type AS type,
+              CASE WHEN event.type IN ('key_press', 'key_release', 'focus', 'blur') THEN event.key ELSE CAST(NULL AS STRING) END AS key,
+              keys.option.pos AS idx, keys.option.token AS token
   );
 
   CREATE STREAM updates (
@@ -621,13 +625,13 @@ BEGIN
 
   CREATE STREAM actions AS (
     FROM avenger.events
-    |> WHERE (type = 'mouse_down' AND button = 'left' AND mark_id IN ('track', 'thumb'))
-      OR (type = 'mouse_up' AND button = 'left')
-      OR type IN ('cursor_moved', 'mouse_cancel', 'blur', 'reload')
-      OR (type = 'key_press' AND key IN (
+    |> WHERE (event.type = 'mouse_down' AND event.button = 'left' AND event.mark_id IN ('track', 'thumb'))
+      OR (event.type = 'mouse_up' AND event.button = 'left')
+      OR event.type IN ('cursor_moved', 'mouse_cancel', 'blur', 'reload')
+      OR (event.type = 'key_press' AND event.key IN (
         'Home', 'End', 'ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp', 'PageDown', 'PageUp', 'Escape'))
     |> EXTEND inverted.track.x AS pointed
-    |> SELECT IF(type = 'key_press', key, type) AS action, pointed
+    |> SELECT IF(event.type = 'key_press', event.key, event.type) AS action, pointed
   );
 
   CREATE STREAM updates (pos T, changed BOOL, dragging BOOL, saved T);
@@ -731,17 +735,17 @@ BEGIN
 
   CREATE STREAM actions AS (
     FROM avenger.events
-    |> WHERE (type = 'mouse_down' AND button = 'left' AND mark_id IN ('track', 'low', 'high'))
-      OR (type = 'mouse_up' AND button = 'left')
-      OR type IN ('cursor_moved', 'mouse_cancel', 'focus', 'blur', 'reload')
-      OR (type = 'key_release' AND key = 'Space')
-      OR (type = 'key_press' AND key IN (
+    |> WHERE (event.type = 'mouse_down' AND event.button = 'left' AND event.mark_id IN ('track', 'low', 'high'))
+      OR (event.type = 'mouse_up' AND event.button = 'left')
+      OR event.type IN ('cursor_moved', 'mouse_cancel', 'focus', 'blur', 'reload')
+      OR (event.type = 'key_release' AND event.key = 'Space')
+      OR (event.type = 'key_press' AND event.key IN (
         'Home', 'End', 'ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp', 'PageDown', 'PageUp', 'Space', 'Escape'))
     |> EXTEND inverted.track.x AS pointed
-    |> SELECT IF(type = 'key_press', key, type) AS action, pointed,
-              mark_id IN ('low', 'high') AS on_thumb,
-              type = 'key_press' AND key NOT IN ('Space', 'Escape') AS move_key,
-              type IN ('key_press', 'key_release') OR (type = 'focus' AND key = 'Tab') AS show_cursor
+    |> SELECT IF(event.type = 'key_press', event.key, event.type) AS action, pointed,
+              event.type = 'mouse_down' AND event.mark_id IN ('low', 'high') AS on_thumb,
+              event.type = 'key_press' AND event.key NOT IN ('Space', 'Escape') AS move_key,
+              event.type IN ('key_press', 'key_release') OR (event.type = 'focus' AND event.key = 'Tab') AS show_cursor
   );
 
   CREATE STREAM updates (
@@ -900,23 +904,23 @@ BEGIN
 
   CREATE STREAM scrub AS (
     FROM avenger.events AS e
-    |> WHERE type IN ('mouse_down', 'mouse_up', 'mouse_cancel', 'cursor_moved')
-      OR (type = 'key_press' AND key = 'Escape')
+    |> WHERE e.event.type IN ('mouse_down', 'mouse_up', 'mouse_cancel', 'cursor_moved')
+      OR (e.event.type = 'key_press' AND e.event.key = 'Escape')
     |> EXTEND inverted.track.x AS pointed,
         e.domain.track.x[SAFE_OFFSET(0)] AS captured_low,
         e.domain.track.x[SAFE_OFFSET(1)] AS captured_high
-    |> EXTEND IFNULL(type = 'mouse_down' AND button = 'left'
-         AND mark_id IN ('track', 'fill', 'thumb'), FALSE) AS starts_here
+    |> EXTEND IFNULL(e.event.type = 'mouse_down' AND e.event.button = 'left'
+         AND e.event.mark_id IN ('track', 'fill', 'thumb'), FALSE) AS starts_here
     |> MATCH_RECOGNIZE(
       MEASURES CLASSIFIER() AS phase
       ALL ROWS PER MATCH
       PATTERN (press motion* (release | cancel | interrupted)?)
       DEFINE
         press AS starts_here,
-        motion AS type = 'cursor_moved',
-        release AS type = 'mouse_up',
-        cancel AS type IN ('mouse_cancel', 'key_press'),
-        interrupted AS type = 'mouse_down' AND NOT starts_here
+        motion AS e.event.type = 'cursor_moved',
+        release AS e.event.type = 'mouse_up',
+        cancel AS e.event.type IN ('mouse_cancel', 'key_press'),
+        interrupted AS e.event.type = 'mouse_down' AND NOT starts_here
     )
     |> SELECT phase AS action, pointed, captured_low, captured_high
   );
@@ -925,11 +929,11 @@ BEGIN
   -- End the drag at its current value, leaving ordinary playback alone.
   CREATE STREAM buttons AS (
     FROM avenger.events AS e
-    |> WHERE type = 'reload'
-      OR (type = 'click' AND button = 'left' AND mark_id IN ('prev', 'play', 'next'))
-      OR (type = 'key_press' AND key IN (
+    |> WHERE e.event.type = 'reload'
+      OR (e.event.type = 'click' AND e.event.button = 'left' AND e.event.mark_id IN ('prev', 'play', 'next'))
+      OR (e.event.type = 'key_press' AND e.event.key IN (
         'ArrowRight', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', 'Space'))
-    |> SELECT CASE type WHEN 'reload' THEN 'interrupted' WHEN 'click' THEN mark_id ELSE key END AS action,
+    |> SELECT CASE e.event.type WHEN 'reload' THEN 'interrupted' WHEN 'click' THEN e.event.mark_id ELSE e.event.key END AS action,
       e.domain.track.x[SAFE_OFFSET(0)] AS captured_low,
       e.domain.track.x[SAFE_OFFSET(1)] AS captured_high
   );
@@ -1036,8 +1040,8 @@ BEGIN
 
   CREATE STREAM hover_changes AS (
     FROM avenger.events
-    |> WHERE type IN ('cursor_moved', 'cursor_left', 'reload')
-    |> SELECT type, IF(type = 'cursor_moved', IFNULL(mark_id, ''), '') AS target
+    |> WHERE event.type IN ('cursor_moved', 'cursor_left', 'reload')
+    |> SELECT event.type AS type, IF(event.type = 'cursor_moved', IFNULL(event.mark_id, ''), '') AS target
     |> MATCH_RECOGNIZE(
       ALL ROWS PER MATCH PATTERN (changed)
       DEFINE changed AS type = 'reload' OR target != IFNULL(PREV(target), '')
@@ -1051,9 +1055,9 @@ BEGIN
 
   CREATE STREAM focus_changes AS (
     FROM avenger.events
-    |> WHERE type IN ('focus', 'blur', 'key_press', 'mouse_down', 'reload')
-      AND (type != 'key_press' OR key NOT IN ('Alt', 'CapsLock', 'Control', 'Shift', 'Super'))
-    |> SELECT type = 'key_press' OR (type = 'focus' AND IFNULL(key = 'Tab', FALSE)) AS visible
+    |> WHERE event.type IN ('focus', 'blur', 'key_press', 'mouse_down', 'reload')
+      AND (event.type != 'key_press' OR event.key NOT IN ('Alt', 'CapsLock', 'Control', 'Shift', 'Super'))
+    |> SELECT event.type = 'key_press' OR (event.type = 'focus' AND IFNULL(event.key = 'Tab', FALSE)) AS visible
   );
   SET ring = STREAM_REDUCE(
     focus_changes,
@@ -1352,9 +1356,10 @@ BEGIN
   INSERT INTO events
   FROM STREAM_NEW(avenger.events)
   |> WHERE popup_session IS NOT NULL AND (
-    (type = 'click' AND button = 'left' AND mark_id = 'chip') OR
-    (type = 'key_press' AND key IN ('ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'Enter', 'Space')))
-  |> SELECT popup_session AS ticket, 'palette' AS part, IFNULL(key, 'click') AS action,
+    (event.type = 'click' AND event.button = 'left' AND event.mark_id = 'chip') OR
+    (event.type = 'key_press' AND event.key IN ('ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'Enter', 'Space')))
+  |> SELECT popup_session AS ticket, 'palette' AS part,
+            IF(event.type = 'key_press', event.key, 'click') AS action,
             CAST(keys.chip.pos AS FLOAT64) AS x, CAST(NULL AS FLOAT64) AS y;
 
   FROM UNNEST(colors) AS ink WITH OFFSET AS pos
@@ -1388,13 +1393,13 @@ BEGIN
   INSERT INTO events
   FROM STREAM_NEW(avenger.events)
   |> WHERE popup_session IS NOT NULL AND (
-    (type = 'mouse_down' AND mark_id = 'surface' AND button = 'left') OR
-    (type = 'cursor_moved' AND inverted.surface.x IS NOT NULL) OR
-    (type = 'mouse_up' AND button = 'left') OR
-    type IN ('mouse_cancel', 'blur', 'reload') OR
-    (type = 'key_press' AND key IN ('ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
+    (event.type = 'mouse_down' AND event.mark_id = 'surface' AND event.button = 'left') OR
+    (event.type = 'cursor_moved' AND inverted.surface.x IS NOT NULL) OR
+    (event.type = 'mouse_up' AND event.button = 'left') OR
+    event.type IN ('mouse_cancel', 'blur', 'reload') OR
+    (event.type = 'key_press' AND event.key IN ('ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
       'Home', 'End', 'PageUp', 'PageDown', 'Enter')))
-  |> SELECT popup_session AS ticket, channel AS part, IF(type = 'key_press', key, type) AS action,
+  |> SELECT popup_session AS ticket, channel AS part, IF(event.type = 'key_press', event.key, event.type) AS action,
             inverted.surface.x AS x, inverted.surface.y AS y;
 
   -- One strip per column. The field adds a translucent black row at each
@@ -1612,8 +1617,8 @@ BEGIN
 
   INSERT INTO picker_events
   FROM STREAM_NEW(avenger.events)
-  |> WHERE type IN ('popup_open', 'popup_close')
-  |> SELECT popup_session AS ticket, type AS part, CAST(NULL AS STRING) AS action,
+  |> WHERE event.type IN ('popup_open', 'popup_close')
+  |> SELECT popup_session AS ticket, event.type AS part, CAST(NULL AS STRING) AS action,
             CAST(NULL AS FLOAT64) AS x, CAST(NULL AS FLOAT64) AS y;
 
   INSERT INTO updates
@@ -1737,8 +1742,8 @@ BEGIN
   DECLARE mode STRING DEFAULT COALESCE(update, 'input');
   CREATE STREAM edits AS (
     FROM avenger.events
-    |> WHERE mark_id = 'editor' AND type IN ('input', 'submit')
-    |> SELECT type, keys.editor.text AS text
+    |> WHERE event.type IN ('input', 'submit') AND event.mark_id = 'editor'
+    |> SELECT event.type AS type, keys.editor.text AS text
   );
 
   INSERT INTO on_input

@@ -103,22 +103,22 @@ async fn with_stream_default_and_custom_reducer_and_null_clear() {
 
         INSERT INTO bins
         FROM STREAM_NEW(avenger.events)
-        |> WHERE type = 'activate' AND mark_id = 'set_50'
+        |> WHERE event.type = 'activate' AND event.mark_id = 'set_50'
         |> SELECT 50;
 
         INSERT INTO bins
         FROM STREAM_NEW(avenger.events)
-        |> WHERE type = 'activate' AND mark_id = 'clear_bins'
+        |> WHERE event.type = 'activate' AND event.mark_id = 'clear_bins'
         |> SELECT CAST(NULL AS INT64);
 
         INSERT INTO title
         FROM STREAM_NEW(avenger.events)
-        |> WHERE type = 'activate' AND mark_id = 'blank'
+        |> WHERE event.type = 'activate' AND event.mark_id = 'blank'
         |> SELECT '   ';
 
         INSERT INTO title
         FROM STREAM_NEW(avenger.events)
-        |> WHERE type = 'activate' AND mark_id = 'rename'
+        |> WHERE event.type = 'activate' AND event.mark_id = 'rename'
         |> SELECT '  Sales  ';
 
         FROM one_row
@@ -296,12 +296,12 @@ async fn section_10_5_in_stream_with_stream_changes_and_cross_component_dag_orde
 
         INSERT INTO level
         FROM STREAM_NEW(avenger.events)
-        |> WHERE type = 'activate' AND mark_id = 'set_75'
+        |> WHERE event.type = 'activate' AND event.mark_id = 'set_75'
         |> SELECT 75.0;
 
         INSERT INTO level
         FROM STREAM_NEW(avenger.events)
-        |> WHERE type = 'activate' AND mark_id = 'set_50'
+        |> WHERE event.type = 'activate' AND event.mark_id = 'set_50'
         |> SELECT 50.0;
 
         CREATE TABLE hist (seq INT64, v FLOAT64) AS (
@@ -354,7 +354,7 @@ async fn section_10_6_reactive_intermediate_table_and_sparse_event_bus() {
 
         INSERT INTO trigger_n
         FROM STREAM_NEW(avenger.events)
-        |> WHERE type = 'activate' AND mark_id = 'hit'
+        |> WHERE event.type = 'activate' AND event.mark_id = 'hit'
         |> SELECT avenger.previous.trigger_n + 1;
 
         CREATE TABLE brick_hits AS (
@@ -446,7 +446,7 @@ async fn array_type_with_stream_works() {
         DECLARE tags ARRAY<STRING> DEFAULT [] WITH STREAM;
         INSERT INTO tags
         FROM STREAM_NEW(avenger.events)
-        |> WHERE type = 'activate' AND mark_id = 'pick'
+        |> WHERE event.type = 'activate' AND event.mark_id = 'pick'
         |> SELECT ['a', 'b'];
 
         FROM one_row |> SELECT ARRAY_LENGTH(tags) AS n;
@@ -486,7 +486,7 @@ fn static_cycle_detection_and_diagnostics() {
         BEGIN
           INSERT INTO on_change
           FROM STREAM_NEW(avenger.events)
-          |> WHERE type = 'activate'
+          |> WHERE event.type = 'activate'
           |> SELECT NOT value AS value;
           FROM one_row |> SELECT text_box('cb') AS chart;
         END;
@@ -663,7 +663,7 @@ async fn scheduled_frame_stream_reduce_resets_edge_flag_on_quiet_frames() {
 
         INSERT INTO pings
         FROM STREAM_NEW(avenger.events)
-        |> WHERE type = 'activate' AND mark_id = 'ping'
+        |> WHERE event.type = 'activate' AND event.mark_id = 'ping'
         |> SELECT TRUE AS ok;
 
         DECLARE flashed BOOL DEFAULT FALSE;
@@ -703,11 +703,11 @@ async fn provenance_ordering_across_join_aggregate_and_cte_self_join() {
     let sql = r#"
         CREATE STREAM ab_events AS (
           FROM avenger.events
-          |> WHERE type = 'activate' AND mark_id IN ('a', 'b')
+          |> WHERE event.type = 'activate' AND event.mark_id IN ('a', 'b')
         );
         CREATE STREAM c_events AS (
           FROM avenger.events
-          |> WHERE type = 'activate' AND mark_id = 'c'
+          |> WHERE event.type = 'activate' AND event.mark_id = 'c'
         );
 
         CREATE STREAM out_s (tag STRING);
@@ -715,7 +715,7 @@ async fn provenance_ordering_across_join_aggregate_and_cte_self_join() {
         -- Writer 1: LEFT OUTER JOIN against static lookup table over `ab_events`
         INSERT INTO out_s
         FROM STREAM_NEW(ab_events) AS e
-        |> LEFT JOIN (FROM one_row |> SELECT 'a' AS k, 'A_hit' AS lbl) AS lut ON e.mark_id = lut.k
+        |> LEFT JOIN (FROM one_row |> SELECT 'a' AS k, 'A_hit' AS lbl) AS lut ON e.event.mark_id = lut.k
         |> SELECT IFNULL(lut.lbl, 'B_miss') AS tag;
 
         -- Writer 2: AGGREGATE over `ab_events` (same max_input_pos as Writer 1, higher writer_order)
@@ -732,7 +732,7 @@ async fn provenance_ordering_across_join_aggregate_and_cte_self_join() {
              FROM STREAM_NEW(c_events)
            )
         |> JOIN ev AS l ON TRUE
-        |> JOIN ev AS r ON l.mark_id = r.mark_id
+        |> JOIN ev AS r ON l.event.mark_id = r.event.mark_id
         |> SELECT 'self_c' AS tag;
 
         DECLARE trace STRING DEFAULT '';
@@ -846,8 +846,8 @@ async fn standard_controls_and_tools_compile_plan_and_bake() {
               (FROM field_submits |> SELECT 'submit' AS cmd, value AS text, CAST(NULL AS STRING) AS ticket),
               (FROM button_actions |> SELECT value AS cmd, CAST(NULL AS STRING) AS text, CAST(NULL AS STRING) AS ticket),
               (FROM avenger.events
-               |> WHERE popup_session IS NOT NULL AND type IN ('popup_open', 'popup_close')
-               |> SELECT type AS cmd, CAST(NULL AS STRING) AS text, popup_session AS ticket)
+               |> WHERE popup_session IS NOT NULL AND event.type IN ('popup_open', 'popup_close')
+               |> SELECT event.type AS cmd, CAST(NULL AS STRING) AS text, popup_session AS ticket)
             )
           );
 
@@ -966,7 +966,7 @@ async fn insert_provenance_interleaves_across_all_sql_operators() {
             -- Writer B (plain sibling writer interleaved between a1 and a2)
             INSERT INTO log
             FROM STREAM_NEW(avenger.events)
-            |> WHERE type = 'activate' AND mark_id = 'b'
+            |> WHERE event.type = 'activate' AND event.mark_id = 'b'
             |> SELECT 'B' AS tag;
 
             SET trace = STREAM_REDUCE(
@@ -998,8 +998,8 @@ async fn insert_provenance_interleaves_across_all_sql_operators() {
     assert_eq!(
         run_log(
             "FROM STREAM_NEW(avenger.events) AS e
-             |> WHERE e.type = 'activate' AND e.mark_id IN ('a1', 'a2')
-             |> JOIN labels AS l ON e.mark_id = l.id
+             |> WHERE e.event.type = 'activate' AND e.event.mark_id IN ('a1', 'a2')
+             |> JOIN labels AS l ON e.event.mark_id = l.id
              |> SELECT l.label AS tag",
             &seq,
         )
@@ -1011,8 +1011,8 @@ async fn insert_provenance_interleaves_across_all_sql_operators() {
     //    ('EXTRA') gets NULL origin -> runtime fills (tick_id, max_input_pos) and sorts after A2.
     assert_eq!(
         run_log(
-            "FROM (FROM STREAM_NEW(avenger.events) |> WHERE type = 'activate' AND mark_id IN ('a1', 'a2')) AS e
-             |> RIGHT JOIN labels AS l ON e.mark_id = l.id
+            "FROM (FROM STREAM_NEW(avenger.events) |> WHERE event.type = 'activate' AND event.mark_id IN ('a1', 'a2')) AS e
+             |> RIGHT JOIN labels AS l ON e.event.mark_id = l.id
              |> SELECT l.label AS tag",
             &seq,
         )
@@ -1024,11 +1024,11 @@ async fn insert_provenance_interleaves_across_all_sql_operators() {
     assert_eq!(
         run_log(
             "FROM STREAM_NEW(avenger.events)
-             |> WHERE type = 'activate' AND mark_id IN ('a1', 'a2')
+             |> WHERE event.type = 'activate' AND event.mark_id IN ('a1', 'a2')
              |> EXTEND ROW_NUMBER() OVER (ORDER BY seq) AS rn
              |> ORDER BY rn DESC
              |> LIMIT 2
-             |> SELECT CONCAT(mark_id, ':', CAST(rn AS STRING)) AS tag",
+             |> SELECT CONCAT(event.mark_id, ':', CAST(rn AS STRING)) AS tag",
             &seq,
         )
         .await,
@@ -1039,9 +1039,9 @@ async fn insert_provenance_interleaves_across_all_sql_operators() {
     assert_eq!(
         run_log(
             "FROM STREAM_NEW(avenger.events)
-             |> WHERE type = 'activate' AND mark_id IN ('a1', 'a2')
+             |> WHERE event.type = 'activate' AND event.mark_id IN ('a1', 'a2')
              |> CROSS JOIN UNNEST([1, 2]) AS k
-             |> SELECT CONCAT(mark_id, '-', CAST(k AS STRING)) AS tag",
+             |> SELECT CONCAT(event.mark_id, '-', CAST(k AS STRING)) AS tag",
             &seq,
         )
         .await,
@@ -1052,8 +1052,8 @@ async fn insert_provenance_interleaves_across_all_sql_operators() {
     assert_eq!(
         run_log(
             "FROM STREAM_NEW(avenger.events)
-             |> WHERE type = 'activate' AND mark_id IN ('a1', 'a2')
-             |> AGGREGATE COUNT(*) AS n GROUP BY mark_id
+             |> WHERE event.type = 'activate' AND event.mark_id IN ('a1', 'a2')
+             |> AGGREGATE COUNT(*) AS n GROUP BY event.mark_id AS mark_id
              |> SELECT CONCAT(mark_id, '=', CAST(n AS STRING)) AS tag",
             &seq,
         )
@@ -1065,8 +1065,8 @@ async fn insert_provenance_interleaves_across_all_sql_operators() {
     assert_eq!(
         run_log(
             "FROM STREAM_NEW(avenger.events)
-             |> WHERE type = 'activate' AND mark_id IN ('a1', 'a2')
-             |> SELECT DISTINCT mark_id AS tag",
+             |> WHERE event.type = 'activate' AND event.mark_id IN ('a1', 'a2')
+             |> SELECT DISTINCT event.mark_id AS tag",
             &[
                 activate_event("a1"),
                 activate_event("a1"),
@@ -1082,8 +1082,8 @@ async fn insert_provenance_interleaves_across_all_sql_operators() {
     assert_eq!(
         run_log(
             "FROM STREAM_NEW(avenger.events)
-             |> WHERE type = 'activate' AND mark_id IN ('a1', 'a2')
-             |> SELECT mark_id AS tag
+             |> WHERE event.type = 'activate' AND event.mark_id IN ('a1', 'a2')
+             |> SELECT event.mark_id AS tag
              |> UNION ALL (FROM one_row |> SELECT 'STATIC' AS tag)",
             &seq,
         )
@@ -1097,8 +1097,8 @@ async fn insert_provenance_interleaves_across_all_sql_operators() {
             "FROM one_row
              |> WITH ev AS (
                   FROM STREAM_NEW(avenger.events)
-                  |> WHERE type = 'activate' AND mark_id IN ('a1', 'a2')
-                  |> SELECT mark_id, seq
+                  |> WHERE event.type = 'activate' AND event.mark_id IN ('a1', 'a2')
+                  |> SELECT event.mark_id, seq
                 )
              |> JOIN ev AS l ON TRUE
              |> JOIN ev AS r ON l.mark_id = r.mark_id
@@ -1113,7 +1113,7 @@ async fn insert_provenance_interleaves_across_all_sql_operators() {
     assert_eq!(
         run_log(
             "FROM STREAM_NEW(avenger.events)
-             |> WHERE type = 'activate' AND mark_id = 'none'
+             |> WHERE event.type = 'activate' AND event.mark_id = 'none'
              |> AGGREGATE CONCAT('cnt=', CAST(COUNT(*) AS STRING)) AS tag",
             &[activate_event("b")],
         )
@@ -1194,7 +1194,7 @@ async fn previous_tick_controls_and_input_pruning_avoid_false_reactive_cycles() 
           SET bounds = (FROM GROUP ROWS |> AGGREGATE MIN(lo));
           INSERT INTO on_change
           FROM STREAM_NEW(avenger.events)
-          |> WHERE type = 'click'
+          |> WHERE event.type = 'click'
           |> SELECT bounds AS value;
           FROM one_row |> SELECT text_box(FORMAT('%.1f', val)) AS chart;
         END;
@@ -1233,7 +1233,7 @@ async fn union_streams_reduce_and_chart_graph_baking() {
         CREATE STREAM intents (intent Status);
         INSERT INTO intents
         FROM STREAM_NEW(avenger.events)
-        |> WHERE type = 'activate'
+        |> WHERE event.type = 'activate'
         |> SELECT NEW Ready { n: 7 } AS intent;
 
         DECLARE state Status DEFAULT NEW Idle {};
@@ -1286,9 +1286,9 @@ async fn streaming_pipe_case_order_and_union_stream_merge() {
         CREATE STREAM raw (item Input);
         INSERT INTO raw
         FROM STREAM_NEW(avenger.events)
-        |> WHERE type = 'activate'
+        |> WHERE event.type = 'activate'
         |> SELECT
-             CASE mark_id
+             CASE event.mark_id
                WHEN 'c0' THEN NEW Input { kind: 'click', x: 0 }
                WHEN 'c1' THEN NEW Input { kind: 'click', x: 1 }
                WHEN 'k1' THEN NEW Input { kind: 'key', code: 'a' }

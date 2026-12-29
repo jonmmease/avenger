@@ -24,7 +24,7 @@ use super::{
     selection::named,
     Diagnostic, Pass,
 };
-use crate::library::{Family, Library};
+use crate::library::{form::cast_to_field, union, Family, Library, Ty};
 
 /// A struct column of the table of events, which has a field for each part of the charts that a
 /// statement names in it.
@@ -230,18 +230,453 @@ pub(super) fn named_parts(statement: &SyntaxNode, active: &super::pipe_if::Activ
     found
 }
 
-/// Whether `statement` holds a string literal equal to `events::types::VIEWPORT` in an active
-/// branch.
+/// Leaf identifiers of any `NamedType` or `Path` nodes under `node` (handling qualified paths
+/// like `events.ViewportEvent` or `events.KeyEvent`).
+pub(super) fn named_type_leaf_names(node: &SyntaxNode) -> Vec<String> {
+    (node.descendants().filter_map(ast::NamedType::cast))
+        .filter_map(|ty| ty.name_refs().last()?.text())
+        .chain(
+            (node.descendants().filter_map(ast::Path::cast))
+                .filter_map(|p| p.names()?.pop()),
+        )
+        .collect()
+}
+
+/// Extract unquoted string literal values and ranges from a `Pattern`, recursively descending
+/// through `OrPattern`, `AsPattern`, and `TuplePattern`.
+pub(super) fn pattern_string_literals(
+    pat: &ast::Pattern,
+    out: &mut Vec<(String, TextRange)>,
+) {
+    match pat {
+        ast::Pattern::LiteralPattern(lp) => {
+            for tok in lp.syntax().descendants_with_tokens().filter_map(|e| e.into_token()) {
+                let raw = tok.text();
+                if let Some(unquoted) = raw
+                    .strip_prefix('\'')
+                    .and_then(|s| s.strip_suffix('\''))
+                    .or_else(|| raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
+                {
+                    out.push((unquoted.to_string(), lp.syntax().text_range()));
+                }
+            }
+        }
+        ast::Pattern::OrPattern(or) => {
+            for alt in or.patterns() {
+                pattern_string_literals(&alt, out);
+            }
+        }
+        ast::Pattern::AsPattern(ap) => {
+            if let Some(inner) = ap.pattern() {
+                pattern_string_literals(&inner, out);
+            }
+        }
+        ast::Pattern::TuplePattern(tp) => {
+            let mut items = tp.patterns();
+            if let (Some(first), None) = (items.next(), items.next()) {
+                pattern_string_literals(&first, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether `statement` holds a string literal equal to `events::types::VIEWPORT`, a pattern
+/// matching `'viewport'`, or a type test/pattern naming `ViewportEvent`, in an active branch.
 pub(super) fn mentions_viewport_literal(
     statement: &SyntaxNode,
     active: &super::pipe_if::Active,
 ) -> bool {
-    statement
+    let mentions_viewport_type = |node: &SyntaxNode| {
+        named_type_leaf_names(node)
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case("ViewportEvent"))
+    };
+    let expr_hit = statement
         .descendants()
         .filter_map(ast::Expr::cast)
         .filter(|expr| active.contains(expr.syntax()))
-        .filter_map(|expr| literal_string(&expr))
-        .any(|text| text == events::types::VIEWPORT)
+        .any(|expr| {
+            literal_string(&expr).as_deref() == Some(events::types::VIEWPORT)
+                || (matches!(expr, ast::Expr::TypeTestExpr(_))
+                    && mentions_viewport_type(expr.syntax()))
+        });
+    if expr_hit {
+        return true;
+    }
+    statement
+        .descendants()
+        .filter_map(ast::Pattern::cast)
+        .filter(|pat| active.contains(pat.syntax()))
+        .any(|pat| match pat {
+            ast::Pattern::LiteralPattern(_) => {
+                let mut lits = Vec::new();
+                pattern_string_literals(&pat, &mut lits);
+                lits.iter()
+                    .any(|(s, _)| s == events::types::VIEWPORT)
+            }
+            ast::Pattern::TypePattern(tp) => mentions_viewport_type(tp.syntax()),
+            ast::Pattern::StructPattern(sp) => sp
+                .syntax()
+                .children()
+                .filter_map(ast::NamedType::cast)
+                .any(|nt| mentions_viewport_type(nt.syntax())),
+            _ => false,
+        })
+}
+
+/// The canonical `avenger.events.Event` closed tagged-union type.
+/// Matches `avenger-sql/src/library/standard/avenger/events.av.sql` identically.
+pub fn event_union_ty() -> Ty {
+    static TY: std::sync::LazyLock<Ty> = std::sync::LazyLock::new(|| {
+        let button = Ty::string_enum(["left", "middle", "right", "back", "forward", "other"]);
+        let modifiers = Ty::Struct(vec![
+            ("shift".into(), Ty::Bool),
+            ("alt".into(), Ty::Bool),
+            ("ctrl".into(), Ty::Bool),
+            ("meta".into(), Ty::Bool),
+        ]);
+        let variants = vec![
+            Ty::Struct(vec![
+                (
+                    "type".into(),
+                    Ty::string_enum(["mouse_down", "mouse_up", "click", "double_click"]),
+                ),
+                ("button".into(), button),
+                ("px".into(), Ty::Float64),
+                ("py".into(), Ty::Float64),
+                ("modifiers".into(), modifiers.clone()),
+                ("mark_id".into(), Ty::String),
+                ("mark_type".into(), Ty::String),
+                ("mark_role".into(), Ty::String),
+                ("instance".into(), Ty::Int64),
+            ]),
+            Ty::Struct(vec![
+                ("type".into(), Ty::StringLiteral("cursor_moved".into())),
+                ("px".into(), Ty::Float64),
+                ("py".into(), Ty::Float64),
+                ("modifiers".into(), modifiers.clone()),
+                ("mark_id".into(), Ty::String),
+                ("mark_type".into(), Ty::String),
+                ("mark_role".into(), Ty::String),
+                ("instance".into(), Ty::Int64),
+            ]),
+            Ty::Struct(vec![(
+                "type".into(),
+                Ty::string_enum(["cursor_left", "mouse_cancel"]),
+            )]),
+            Ty::Struct(vec![
+                ("type".into(), Ty::StringLiteral("mouse_wheel".into())),
+                ("wheel_x".into(), Ty::Float64),
+                ("wheel_y".into(), Ty::Float64),
+                ("px".into(), Ty::Float64),
+                ("py".into(), Ty::Float64),
+                ("modifiers".into(), modifiers.clone()),
+                ("mark_id".into(), Ty::String),
+                ("mark_type".into(), Ty::String),
+                ("mark_role".into(), Ty::String),
+                ("instance".into(), Ty::Int64),
+            ]),
+            Ty::Struct(vec![
+                ("type".into(), Ty::string_enum(["key_press", "key_release"])),
+                ("key".into(), Ty::String),
+                ("modifiers".into(), modifiers),
+                ("focused".into(), Ty::String),
+            ]),
+            Ty::Struct(vec![
+                ("type".into(), Ty::string_enum(["focus", "blur"])),
+                ("mark_id".into(), Ty::String),
+                ("focused".into(), Ty::String),
+                ("key".into(), Ty::String),
+            ]),
+            Ty::Struct(vec![
+                (
+                    "type".into(),
+                    Ty::string_enum(["activate", "input", "submit"]),
+                ),
+                ("mark_id".into(), Ty::String),
+            ]),
+            Ty::Struct(vec![
+                (
+                    "type".into(),
+                    Ty::string_enum(["popup_open", "popup_close"]),
+                ),
+                ("mark_id".into(), Ty::String),
+                ("session".into(), Ty::String),
+            ]),
+            Ty::Struct(vec![
+                ("type".into(), Ty::StringLiteral("viewport".into())),
+                ("mark_id".into(), Ty::String),
+            ]),
+            Ty::Struct(vec![("type".into(), Ty::StringLiteral("reload".into()))]),
+        ];
+        Ty::union(variants).expect("avenger.events.Event variants are distinct")
+    });
+    TY.clone()
+}
+
+/// The Arrow `Field` of the `event` column on `avenger.events`.
+pub fn event_field() -> Field {
+    static FIELD: std::sync::LazyLock<Field> =
+        std::sync::LazyLock::new(|| event_union_ty().field("event"));
+    FIELD.clone()
+}
+
+/// User-visible fixed columns of `avenger.events` (excluding `seq` and dynamic struct columns).
+pub fn user_schema_columns() -> Vec<(String, DataType)> {
+    vec![
+        (events::TS.to_string(), events::timestamp()),
+        (events::CONSUMED.to_string(), DataType::Boolean),
+        (events::POPUP_SESSION.to_string(), DataType::Utf8View),
+        ("event".to_string(), event_field().data_type().clone()),
+    ]
+}
+
+/// Build the packed `avenger.events.Event` union expression over the raw log scan `qualifier`.
+pub(super) fn event_union_expr(
+    qualifier: &TableReference,
+    mark_id: Expr,
+    focused: Expr,
+) -> Expr {
+    use datafusion::{functions::core::expr_fn::coalesce, logical_expr::cast};
+    let raw = |name: &str| Expr::Column(Column::new(Some(qualifier.clone()), name));
+    let as_view = |expr: Expr| cast(expr, DataType::Utf8View);
+    let ty_col = as_view(raw(events::TYPE));
+    let button = as_view(raw(events::BUTTON));
+    let key = as_view(raw(events::KEY));
+    let px = raw(events::PX);
+    let py = raw(events::PY);
+    let wheel_x = raw(events::WHEEL_X);
+    let wheel_y = raw(events::WHEEL_Y);
+    let mark_type = as_view(raw(events::MARK_TYPE));
+    let mark_role = as_view(raw(events::MARK_ROLE));
+    let instance = raw(events::INSTANCE);
+    let popup_session = as_view(raw(events::POPUP_SESSION));
+    let modifiers = core::named_struct(vec![
+        lit("shift"),
+        coalesce(vec![raw(events::SHIFT), lit(false)]),
+        lit("alt"),
+        coalesce(vec![raw(events::ALT), lit(false)]),
+        lit("ctrl"),
+        coalesce(vec![raw(events::CTRL), lit(false)]),
+        lit("meta"),
+        coalesce(vec![raw(events::META), lit(false)]),
+    ]);
+
+    let event_ty = event_union_ty();
+    let event_field = event_ty.field("event");
+    let Ty::Union(variants) = &event_ty else {
+        unreachable!("event_union_ty is a union");
+    };
+    let tag_of = |first_type: &str| -> usize {
+        variants
+            .iter()
+            .position(|v| match v {
+                Ty::Struct(fields) => fields.iter().any(|(name, fty)| {
+                    name == "type"
+                        && fty
+                            .string_enum_values()
+                            .is_some_and(|vals| vals.contains(&first_type))
+                }),
+                _ => false,
+            })
+            .expect("variant tag exists for event type")
+    };
+    let variant_field = |tag: usize, field_name: &str| -> Field {
+        let Ty::Struct(fields) = &variants[tag] else {
+            unreachable!();
+        };
+        fields
+            .iter()
+            .find(|(n, _)| n == field_name)
+            .map(|(n, t)| t.field(n))
+            .expect("field exists on event variant")
+    };
+    let type_is = |names: &[&str]| {
+        if names.len() == 1 {
+            raw(events::TYPE).eq(lit(names[0]))
+        } else {
+            raw(events::TYPE).in_list(names.iter().map(|n| lit(*n)).collect(), false)
+        }
+    };
+    let typed_type = |tag: usize| cast_to_field(ty_col.clone(), &variant_field(tag, "type"));
+
+    let t_btn = tag_of(events::types::CLICK);
+    let t_move = tag_of(events::types::CURSOR_MOVED);
+    let t_end = tag_of(events::types::CURSOR_LEFT);
+    let t_wheel = tag_of(events::types::MOUSE_WHEEL);
+    let t_key = tag_of(events::types::KEY_PRESS);
+    let t_focus = tag_of(events::types::FOCUS);
+    let t_action = tag_of(events::types::ACTIVATE);
+    let t_popup = tag_of(events::types::POPUP_OPEN);
+    let t_viewport = tag_of(events::types::VIEWPORT);
+    let t_reload = tag_of(events::types::RELOAD);
+
+    let arms: Vec<(Expr, usize, Expr)> = vec![
+        (
+            type_is(&[
+                events::types::MOUSE_DOWN,
+                events::types::MOUSE_UP,
+                events::types::CLICK,
+                events::types::DOUBLE_CLICK,
+            ]),
+            t_btn,
+            core::named_struct(vec![
+                lit("type"),
+                typed_type(t_btn),
+                lit("button"),
+                cast_to_field(button, &variant_field(t_btn, "button")),
+                lit("px"),
+                px.clone(),
+                lit("py"),
+                py.clone(),
+                lit("modifiers"),
+                modifiers.clone(),
+                lit("mark_id"),
+                mark_id.clone(),
+                lit("mark_type"),
+                mark_type.clone(),
+                lit("mark_role"),
+                mark_role.clone(),
+                lit("instance"),
+                instance.clone(),
+            ]),
+        ),
+        (
+            type_is(&[events::types::CURSOR_MOVED]),
+            t_move,
+            core::named_struct(vec![
+                lit("type"),
+                typed_type(t_move),
+                lit("px"),
+                px.clone(),
+                lit("py"),
+                py.clone(),
+                lit("modifiers"),
+                modifiers.clone(),
+                lit("mark_id"),
+                mark_id.clone(),
+                lit("mark_type"),
+                mark_type.clone(),
+                lit("mark_role"),
+                mark_role.clone(),
+                lit("instance"),
+                instance.clone(),
+            ]),
+        ),
+        (
+            type_is(&[events::types::CURSOR_LEFT, events::types::MOUSE_CANCEL]),
+            t_end,
+            core::named_struct(vec![lit("type"), typed_type(t_end)]),
+        ),
+        (
+            type_is(&[events::types::MOUSE_WHEEL]),
+            t_wheel,
+            core::named_struct(vec![
+                lit("type"),
+                typed_type(t_wheel),
+                lit("wheel_x"),
+                wheel_x,
+                lit("wheel_y"),
+                wheel_y,
+                lit("px"),
+                px,
+                lit("py"),
+                py,
+                lit("modifiers"),
+                modifiers.clone(),
+                lit("mark_id"),
+                mark_id.clone(),
+                lit("mark_type"),
+                mark_type,
+                lit("mark_role"),
+                mark_role,
+                lit("instance"),
+                instance,
+            ]),
+        ),
+        (
+            type_is(&[events::types::KEY_PRESS, events::types::KEY_RELEASE]),
+            t_key,
+            core::named_struct(vec![
+                lit("type"),
+                typed_type(t_key),
+                lit("key"),
+                key.clone(),
+                lit("modifiers"),
+                modifiers,
+                lit("focused"),
+                focused.clone(),
+            ]),
+        ),
+        (
+            type_is(&[events::types::FOCUS, events::types::BLUR]),
+            t_focus,
+            core::named_struct(vec![
+                lit("type"),
+                typed_type(t_focus),
+                lit("mark_id"),
+                mark_id.clone(),
+                lit("focused"),
+                focused,
+                lit("key"),
+                key,
+            ]),
+        ),
+        (
+            type_is(&[
+                events::types::ACTIVATE,
+                events::types::INPUT,
+                events::types::SUBMIT,
+            ]),
+            t_action,
+            core::named_struct(vec![
+                lit("type"),
+                typed_type(t_action),
+                lit("mark_id"),
+                mark_id.clone(),
+            ]),
+        ),
+        (
+            type_is(&[events::types::POPUP_OPEN, events::types::POPUP_CLOSE]),
+            t_popup,
+            core::named_struct(vec![
+                lit("type"),
+                typed_type(t_popup),
+                lit("mark_id"),
+                mark_id.clone(),
+                lit("session"),
+                popup_session,
+            ]),
+        ),
+        (
+            type_is(&[events::types::VIEWPORT]),
+            t_viewport,
+            core::named_struct(vec![
+                lit("type"),
+                typed_type(t_viewport),
+                lit("mark_id"),
+                mark_id,
+            ]),
+        ),
+        (
+            type_is(&[events::types::RELOAD]),
+            t_reload,
+            core::named_struct(vec![lit("type"), typed_type(t_reload)]),
+        ),
+    ];
+
+    let mut iter = arms.into_iter();
+    let (first_cond, first_tag, first_struct) = iter.next().expect("event arms non-empty");
+    let mut case = when(
+        first_cond,
+        union::pack(first_struct, first_tag, &event_field),
+    );
+    for (cond, tag, val) in iter {
+        case = case.when(cond, union::pack(val, tag, &event_field));
+    }
+    let expr = case.end().expect("event union CASE");
+    cast_to_field(expr, &event_field)
 }
 pub(super) fn is_facet(name: &str) -> bool {
     avenger_chart::functions::composition(&name.to_ascii_lowercase())

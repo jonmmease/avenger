@@ -3987,12 +3987,7 @@ impl super::Pass<'_> {
         resolved: &super::streams::ResolvedStream,
     ) -> Vec<(String, DataType)> {
         match resolved {
-            super::streams::ResolvedStream::RawEvents(_) => avenger_chart::events::schema()
-                .fields()
-                .iter()
-                .skip(1)
-                .map(|f| (f.name().clone(), f.data_type().clone()))
-                .collect(),
+            super::streams::ResolvedStream::RawEvents(_) => super::events::user_schema_columns(),
             super::streams::ResolvedStream::Stream(s) => s
                 .schema
                 .fields()
@@ -5841,7 +5836,25 @@ fn key_type_test(body: &ast::ComponentBody) -> Option<(String, TextRange)> {
                 event_tables.push(name);
             }
         }
+        let is_keyboard_type_name = |node: &avenger_sql_syntax::SyntaxNode| -> Option<String> {
+            super::events::named_type_leaf_names(node)
+                .into_iter()
+                .find_map(|name| {
+                    if name.eq_ignore_ascii_case("KeyEvent") {
+                        Some("key_press".to_string())
+                    } else if name.eq_ignore_ascii_case("FocusEvent") {
+                        Some("focus".to_string())
+                    } else {
+                        None
+                    }
+                })
+        };
         let found = (syntax.descendants().filter_map(ast::Expr::cast)).find_map(|expr| {
+            if matches!(expr, ast::Expr::TypeTestExpr(_)) {
+                if let Some(kind) = is_keyboard_type_name(expr.syntax()) {
+                    return Some((kind, expr.syntax().text_range()));
+                }
+            }
             let value = super::expr::literal_string(&expr)?;
             let kind = KEYBOARD_TYPES
                 .iter()
@@ -5850,6 +5863,37 @@ fn key_type_test(body: &ast::ComponentBody) -> Option<(String, TextRange)> {
                 ast::BinExpr::can_cast(node.kind()) || ast::InExpr::can_cast(node.kind())
             })?;
             reads_type(&test).then(|| (kind.to_string(), test.text_range()))
+        });
+        let found = found.or_else(|| {
+            (syntax.descendants().filter_map(ast::Pattern::cast)).find_map(|pat| match pat {
+                ast::Pattern::TypePattern(tp) => is_keyboard_type_name(tp.syntax())
+                    .map(|kind| (kind, tp.syntax().text_range())),
+                ast::Pattern::StructPattern(sp) => {
+                    if let Some(nt) = sp.syntax().children().find_map(ast::NamedType::cast) {
+                        if let Some(kind) = is_keyboard_type_name(nt.syntax()) {
+                            return Some((kind, nt.syntax().text_range()));
+                        }
+                    }
+                    sp.struct_pattern_entries().find_map(|entry| {
+                        let ast::StructPatternEntry::StructPatternField(fe) = entry else {
+                            return None;
+                        };
+                        let field_name = fe.name()?.text()?;
+                        if !field_name.eq_ignore_ascii_case("type") {
+                            return None;
+                        }
+                        let mut lits = Vec::new();
+                        super::events::pattern_string_literals(&fe.pattern()?, &mut lits);
+                        lits.into_iter().find_map(|(unquoted, range)| {
+                            KEYBOARD_TYPES
+                                .iter()
+                                .find(|kind| unquoted.eq_ignore_ascii_case(kind))
+                                .map(|kind| (kind.to_string(), range))
+                        })
+                    })
+                }
+                _ => None,
+            })
         });
         if found.is_some() {
             return found;

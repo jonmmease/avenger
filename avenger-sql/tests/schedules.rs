@@ -567,13 +567,13 @@ fn a_statement_with_a_schedule_reads_the_new_events() {
     use avenger_sql::analysis::reads_new_events;
     let analysis = pass::analysis(
         "DECLARE clicks INT64 DEFAULT 0;\n\
-         SET clicks = avenger.previous.clicks + (FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' |> AGGREGATE count(*))\n\
+         SET clicks = avenger.previous.clicks + (FROM STREAM_NEW(avenger.events) |> WHERE event.type = 'click' |> AGGREGATE count(*))\n\
              OPTIONS (every = 'frame');\n\
          CREATE TABLE balls (id INT64, stamp TIMESTAMP) OPTIONS (every = 'frame') AS (\n\
              FROM avenger.previous.balls\n\
              |> UNION ALL (\n\
                  FROM STREAM_NEW(avenger.events)\n\
-                 |> WHERE type = 'click'\n\
+                 |> WHERE event.type = 'click'\n\
                  |> SELECT seq AS id, ts AS stamp\n\
              )\n\
          );\n\

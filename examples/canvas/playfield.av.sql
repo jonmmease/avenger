@@ -5,7 +5,7 @@ IMPORT MODULE avenger.controls.fps;
 DECLARE ball_position STRUCT<cx FLOAT64, cy FLOAT64> DEFAULT (120.0, 60.0);
 SET ball_position = IFNULL((
   FROM STREAM_NEW(avenger.events)
-  |> WHERE type = 'click' AND inverted.ball.x IS NOT NULL
+  |> WHERE event.type = 'click' AND inverted.ball.x IS NOT NULL
   |> ORDER BY seq DESC
   |> LIMIT 1
   |> SELECT AS STRUCT inverted.ball.x AS cx, inverted.ball.y AS cy

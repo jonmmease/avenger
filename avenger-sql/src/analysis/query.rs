@@ -8,6 +8,7 @@ use avenger_sql_syntax::{
     TextRange,
 };
 use datafusion::{
+    arrow::datatypes::DataType,
     common::{
         tree_node::{Transformed, TreeNode},
         Column, DFSchema, ExprSchema, JoinType, NullEquality, Result, ScalarValue,
@@ -847,7 +848,6 @@ impl Pass<'_> {
             },
         );
         let qualifier = self.qualifiers.fresh(&name);
-        let names = std::iter::once(avenger_streaming::SEQ).chain(events::SCRIPT_COLUMNS);
         let col = |column: &str| Col {
             origins: Vec::new(),
             name: column.to_string(),
@@ -857,19 +857,33 @@ impl Pass<'_> {
             record: None,
             open_bound: None,
         };
-        let mut columns: Vec<Col> = names.map(col).collect();
-        let mut exprs: Vec<Expr> = (columns.iter())
-            .map(|col| {
-                let logged = Expr::Column(col.column.clone());
-                match col.name.as_str() {
-                    events::MARK_ID | events::FOCUSED if !self.instances.is_empty() => self
-                        .event_name(logged, &qualifier, col.name == events::FOCUSED)
-                        .alias_qualified(Some(qualifier.clone()), col.name.clone()),
-                    _ => logged,
-                }
-            })
-            .collect();
         let field = |name: &str| Expr::Column(Column::new(Some(qualifier.clone()), name));
+        let scoped_text = |col: &str, focused: bool| {
+            let expr = if !self.instances.is_empty() {
+                self.event_name(field(col), &qualifier, focused)
+            } else {
+                field(col)
+            };
+            datafusion::logical_expr::cast(expr, DataType::Utf8View)
+        };
+        let mark_id = scoped_text(events::MARK_ID, false);
+        let focused = scoped_text(events::FOCUSED, true);
+        let event_expr = super::events::event_union_expr(&qualifier, mark_id, focused);
+        let mut columns: Vec<Col> = vec![
+            col(avenger_streaming::SEQ),
+            col(events::TS),
+            col(events::CONSUMED),
+            col(events::POPUP_SESSION),
+            col("event"),
+        ];
+        let mut exprs: Vec<Expr> = vec![
+            field(avenger_streaming::SEQ),
+            field(events::TS),
+            field(events::CONSUMED),
+            datafusion::logical_expr::cast(field(events::POPUP_SESSION), DataType::Utf8View)
+                .alias_qualified(Some(qualifier.clone()), events::POPUP_SESSION),
+            event_expr.alias_qualified(Some(qualifier.clone()), "event"),
+        ];
         // Match the declaring scope before projecting its local ids. The
         // script and other components continue to receive the real raw input.
         let owner = self.instance.map_or("", |i| self.instances[i].id.as_str());
@@ -3467,11 +3481,11 @@ impl Pass<'_> {
         };
         // When every item is a branch, a GROUP ROWS subquery or a field-only
         // component, keep one output row even if the input is empty.
-        let planned_aggregates =
+        let (planned_aggregates, agg_aliases) =
             if aggregates.is_empty() && group_exprs.is_empty() && !items.is_empty() {
-                vec![count_all().alias("__rows")]
+                (vec![count_all().alias("__rows")], Vec::new())
             } else {
-                aggregates.clone()
+                rows::alias_exprs(&aggregates, "__agg_")
             };
         // A chart drawn entirely from state needs one row even on empty input.
         // Its body already reads the source. Avoid a second scan just to count it.
@@ -3637,7 +3651,8 @@ impl Pass<'_> {
         };
         for item in &items {
             let expr = item.expr.clone().expect("an item");
-            let rebased = rows::rebase(expr, &aggregates).and_then(|expr| regroup(expr, &grouped));
+            let rebased =
+                rows::rebase_aliased(expr, &agg_aliases).and_then(|expr| regroup(expr, &grouped));
             let rebased = match rebased {
                 Ok(expr) => expr,
                 Err(error) => {

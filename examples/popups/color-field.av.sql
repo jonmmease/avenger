@@ -11,8 +11,8 @@ OPTIONS (focusable = TRUE, activation_keys = ['ArrowLeft','ArrowRight','ArrowUp'
 BEGIN
   CREATE STREAM choices AS (
     FROM avenger.events
-    |> WHERE type = 'key_press' OR (type = 'click' AND mark_id = 'chips')
-    |> SELECT key, keys.chips.angle AS angle
+    |> WHERE event.type = 'key_press' OR (event.type = 'click' AND event.mark_id = 'chips')
+    |> SELECT IF(event.type = 'key_press', event.key, CAST(NULL AS STRING)) AS key, keys.chips.angle AS angle
   );
   INSERT INTO on_change
   FROM STREAM_NEW(choices)
@@ -45,9 +45,9 @@ BEGIN
   DECLARE dragging BOOL DEFAULT FALSE;
   CREATE STREAM changes AS (
     FROM avenger.events
-    |> WHERE (type = 'mouse_down' AND mark_id = 'field' AND button = 'left')
-          OR type IN ('cursor_moved','mouse_up','mouse_cancel','blur','key_press')
-    |> SELECT type, key, inverted.field.x AS px, inverted.field.y AS py
+    |> WHERE (event.type = 'mouse_down' AND event.mark_id = 'field' AND event.button = 'left')
+          OR event.type IN ('cursor_moved','mouse_up','mouse_cancel','blur','key_press')
+    |> SELECT event.type AS type, IF(event.type = 'key_press', event.key, CAST(NULL AS STRING)) AS key, inverted.field.x AS px, inverted.field.y AS py
   );
 
   CREATE STREAM updates (x INT64, y INT64, held BOOL, changed BOOL);

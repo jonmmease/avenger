@@ -2,7 +2,7 @@
 //! which the log of the document holds and its queries read.
 //!
 //! A frame of events is a batch of [`schema`]. A log numbers the rows in a column `seq` before
-//! these columns. The columns of [`SCRIPT_COLUMNS`] are the same in every script. The other
+//! these columns. The SQL analyzer packs event fields into the `event` tagged union. The other
 //! columns hold text that no script reads: a query gets their values as the typed fields of the
 //! marks and of the facets that it names.
 
@@ -106,29 +106,6 @@ pub const DOMAIN: &str = "domain";
 /// plot area of each element in a field of its `id`, from [`SIZE_WIDTHS`], [`SIZE_HEIGHTS`],
 /// [`PLOT_WIDTHS`], [`PLOT_HEIGHTS`], and [`PIXEL_RATIO`].
 pub const SIZE: &str = "size";
-
-/// The columns of the table of events that are the same in every script, after `seq`.
-pub const SCRIPT_COLUMNS: [&str; 19] = [
-    TS,
-    TYPE,
-    BUTTON,
-    KEY,
-    SHIFT,
-    ALT,
-    CTRL,
-    META,
-    CONSUMED,
-    PX,
-    PY,
-    WHEEL_X,
-    WHEEL_Y,
-    MARK_ID,
-    MARK_TYPE,
-    MARK_ROLE,
-    INSTANCE,
-    FOCUSED,
-    POPUP_SESSION,
-];
 
 /// The values of [`TYPE`].
 pub mod types {

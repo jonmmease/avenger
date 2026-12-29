@@ -14,7 +14,7 @@ BEGIN
   DECLARE picked ARRAY<STRING> DEFAULT [];
   CREATE STREAM taps AS (
     FROM avenger.events
-    |> WHERE type = 'click' AND button = 'left' AND mark_id = 'bars'
+    |> WHERE event.type = 'click' AND event.button = 'left' AND event.mark_id = 'bars'
     |> SELECT keys.bars.category AS label
     |> WHERE label IS NOT NULL
   );
@@ -54,10 +54,13 @@ BEGIN
 
   CREATE STREAM pulls AS (
     FROM avenger.events
-    |> WHERE (type IN ('mouse_down', 'mouse_up') AND button = 'left')
-        OR (type = 'cursor_moved' AND inverted.probe.x IS NOT NULL)
-        OR type = 'mouse_cancel' OR (type = 'key_press' AND key = 'Escape')
-    |> SELECT type, mark_id AS part, px, inverted.probe.x AS x_pos,
+    |> WHERE (event.type IN ('mouse_down', 'mouse_up') AND event.button = 'left')
+        OR (event.type = 'cursor_moved' AND inverted.probe.x IS NOT NULL)
+        OR event.type = 'mouse_cancel' OR (event.type = 'key_press' AND event.key = 'Escape')
+    |> SELECT event.type AS type,
+      CASE WHEN event.type IN ('mouse_down', 'mouse_up', 'cursor_moved') THEN event.mark_id ELSE CAST(NULL AS STRING) END AS part,
+      CASE WHEN event.type IN ('mouse_down', 'mouse_up', 'cursor_moved') THEN event.px ELSE CAST(NULL AS FLOAT64) END AS px,
+      inverted.probe.x AS x_pos,
       domain.probe.x[SAFE_OFFSET(0)] AS xmin, domain.probe.x[SAFE_OFFSET(1)] AS xmax
     |> MATCH_RECOGNIZE(
       MEASURES CLASSIFIER() AS phase ALL ROWS PER MATCH
@@ -69,9 +72,9 @@ BEGIN
   );
   CREATE STREAM commands AS (
     FROM avenger.events
-    |> WHERE type = 'reload'
-        OR (type = 'double_click' AND button = 'left' AND inverted.probe.x IS NOT NULL)
-    |> SELECT IF(type = 'reload', 'reload', 'clear') AS phase
+    |> WHERE event.type = 'reload'
+        OR (event.type = 'double_click' AND event.button = 'left' AND inverted.probe.x IS NOT NULL)
+    |> SELECT IF(event.type = 'reload', 'reload', 'clear') AS phase
   );
   CREATE STREAM changes AS (FROM STREAM_MERGE(pulls, commands));
 
@@ -105,8 +108,9 @@ BEGIN
 
   CREATE STREAM hover_changes AS (
     FROM avenger.events
-    |> WHERE type IN ('cursor_moved', 'cursor_left', 'mouse_up', 'reload')
-    |> SELECT type, IFNULL(mark_id IN ('probe', 'edge'), FALSE) AS over_handle
+    |> WHERE event.type IN ('cursor_moved', 'cursor_left', 'mouse_up', 'reload')
+    |> SELECT event.type AS type,
+      IF(event.type IN ('cursor_moved', 'mouse_up'), IFNULL(event.mark_id IN ('probe', 'edge'), FALSE), FALSE) AS over_handle
     |> MATCH_RECOGNIZE(
       ALL ROWS PER MATCH PATTERN (changed)
       DEFINE changed AS type = 'reload' OR over_handle != IFNULL(PREV(over_handle), FALSE)

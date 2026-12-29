@@ -6,8 +6,8 @@ BEGIN
   DECLARE seen STRING DEFAULT 'none';
   CREATE STREAM moves AS (
     FROM avenger.events
-    |> WHERE type IN ('cursor_moved', 'cursor_left')
-    |> SELECT type, mark_id
+    |> WHERE event.type IN ('cursor_moved', 'cursor_left')
+    |> SELECT event.type AS type, IF(event.type = 'cursor_moved', event.mark_id, CAST(NULL AS STRING)) AS mark_id
   );
   SET hovered = IFNULL((
     FROM STREAM_NEW(moves)
@@ -18,8 +18,8 @@ BEGIN
 
   CREATE STREAM presses AS (
     FROM avenger.events
-    |> WHERE type = 'key_press'
-    |> SELECT mark_id, inverted.thumb.x AS value_at_press
+    |> WHERE event.type = 'key_press'
+    |> SELECT event.focused AS mark_id, inverted.thumb.x AS value_at_press
   );
   SET seen = IFNULL((
     FROM STREAM_NEW(presses)

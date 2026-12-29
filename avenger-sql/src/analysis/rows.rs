@@ -452,6 +452,30 @@ pub(crate) fn rebase(expr: Expr, bases: &[Expr]) -> Result<Expr> {
     .map(|t| t.data)
 }
 
+/// Alias each expression deterministically (`{prefix}{i}`) so DataFusion's schema and
+/// protobuf round-trips do not depend on `Field` metadata `HashMap` iteration order.
+pub(crate) fn alias_exprs(exprs: &[Expr], prefix: &str) -> (Vec<Expr>, Vec<(Expr, String)>) {
+    let mut aliased = Vec::with_capacity(exprs.len());
+    let mut map = Vec::with_capacity(exprs.len());
+    for (i, expr) in exprs.iter().enumerate() {
+        let name = format!("{prefix}{i}");
+        aliased.push(expr.clone().alias(name.clone()));
+        map.push((expr.clone(), name));
+    }
+    (aliased, map)
+}
+
+pub(crate) fn rebase_aliased(expr: Expr, bases: &[(Expr, String)]) -> Result<Expr> {
+    if bases.is_empty() {
+        return Ok(expr);
+    }
+    expr.transform_down(|e| match bases.iter().find(|(b, _)| b == &e) {
+        Some((_, name)) => Ok(Transformed::yes(Expr::Column(Column::from_name(name)))),
+        None => Ok(Transformed::no(e)),
+    })
+    .map(|t| t.data)
+}
+
 /// The rows that `predicate` keeps. A predicate that calls a window function, as GoogleSQL's
 /// pipe `WHERE` allows, reads a window node over the rows, whose columns the filter drops.
 pub(crate) fn filter(rows: Rows, predicate: Expr) -> Result<Rows> {

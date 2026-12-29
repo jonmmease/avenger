@@ -610,7 +610,7 @@ fn evaluator_of(chart: &avenger_chart::Chart) -> avenger_chart_eval::ChartEvalua
 
 /// The latest click on the bars of a chart, as a query of one row.
 const CLICKED: &str =
-    "FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' AND mark_id = 'bars' \
+    "FROM STREAM_NEW(avenger.events) |> WHERE event.type = 'click' AND event.mark_id = 'bars' \
                        |> ORDER BY seq DESC |> LIMIT 1";
 
 /// The bars of the cars of each origin, with the `id` `bars` and the origin as their key.
@@ -1634,7 +1634,7 @@ async fn a_single_chart_receives_clause_only_changes_and_keeps_a_global_clear_ac
     let path = "charts/writer.av.sql";
     let source = "DECLARE b SELECTION OPTIONS (resolution='global');
         DECLARE n INT64 DEFAULT 1;
-        SET n = avenger.previous.n + (FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' |> AGGREGATE COUNT(*));
+        SET n = avenger.previous.n + (FROM STREAM_NEW(avenger.events) |> WHERE event.type = 'click' |> AGGREGATE COUNT(*));
         SET b = x >= n OPTIONS (id='cutoff');
         FROM UNNEST([1,2,3]) AS x |> AGGREGATE mark_symbol(x => x,y => x,opacity => IF(b,value(1.0),value(0.1))) AS chart";
     let step = || {
@@ -1726,7 +1726,7 @@ async fn a_paged_output_follows_a_writer_without_a_chart() {
         DECLARE n INT64 DEFAULT 0;
         DECLARE presses INT64 DEFAULT 0;
         SET n = avenger.previous.n + 1 OPTIONS (every='frame');
-        SET presses = avenger.previous.presses + (FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' |> AGGREGATE COUNT(*));
+        SET presses = avenger.previous.presses + (FROM STREAM_NEW(avenger.events) |> WHERE event.type = 'click' |> AGGREGATE COUNT(*));
         SET b = x <= n + presses;
         FROM UNNEST([1,2,3]) AS x |> WHERE b |> SELECT x";
     std::fs::write(&path, text).unwrap();

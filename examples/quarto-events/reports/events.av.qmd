@@ -54,7 +54,7 @@ CREATE TABLE places AS (
 -- The place of the latest click, on a bar or on a crumb.
 CREATE STREAM visits AS (
     FROM avenger.events
-    |> WHERE type = 'click' AND mark_id IN ('bars', 'crumbs')
+    |> WHERE event.type = 'click' AND event.mark_id IN ('bars', 'crumbs')
     |> SELECT coalesce(keys.bars.target, keys.crumbs.path) AS destination
 );
 SET here = STREAM_REDUCE(visits, avenger.previous.here, (_, e) -> e.destination);
@@ -107,7 +107,7 @@ FROM penguins
 DECLARE chosen_species STRING;
 CREATE STREAM species_clicks AS (
     FROM avenger.events
-    |> WHERE type = 'click' AND mark_id = 'species_bars'
+    |> WHERE event.type = 'click' AND event.mark_id = 'species_bars'
     |> SELECT keys.species_bars.species AS choice
 );
 SET chosen_species = STREAM_REDUCE(species_clicks, avenger.previous.chosen_species, (_, e) -> e.choice);
@@ -142,8 +142,8 @@ DECLARE span STRUCT<lo FLOAT64, hi FLOAT64>;
 
 CREATE STREAM strokes AS (
     FROM avenger.events
-    |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up') AND inverted.dots IS NOT NULL
-    |> SELECT type, inverted.dots.x AS mass
+    |> WHERE event.type IN ('mouse_down', 'cursor_moved', 'mouse_up') AND inverted.dots IS NOT NULL
+    |> SELECT event.type AS type, inverted.dots.x AS mass
     |> MATCH_RECOGNIZE(
         MEASURES CLASSIFIER() AS phase ALL ROWS PER MATCH
         PATTERN (press move* release?)
@@ -279,8 +279,8 @@ BEGIN
     -- commands. The edit history belongs to this drawing.
     CREATE STREAM pen AS (
         FROM avenger.events
-        |> WHERE type IN ('mouse_down', 'mouse_up', 'cursor_moved')
-        |> SELECT ts, type, mark_id, keys.rects AS rect, keys.handles AS grip,
+        |> WHERE event.type IN ('mouse_down', 'mouse_up', 'cursor_moved')
+        |> SELECT ts, event.type AS type, event.mark_id AS mark_id, keys.rects AS rect, keys.handles AS grip,
             inverted.rects.x AS plot_x, inverted.rects.y AS plot_y
         |> MATCH_RECOGNIZE(
             ALL ROWS PER MATCH PATTERN (press motion* release?)
@@ -290,8 +290,8 @@ BEGIN
     );
     CREATE STREAM picks AS (
         FROM avenger.events
-        |> WHERE type = 'click' OR (type = 'key_press' AND key IN ('Delete', 'Backspace'))
-        |> SELECT type, mark_id, coalesce(keys.rects.id, keys.handles.id) AS picked_id
+        |> WHERE event.type = 'click' OR (event.type = 'key_press' AND event.key IN ('Delete', 'Backspace'))
+        |> SELECT event.type AS type, IF(event.type = 'click', event.mark_id, CAST(NULL AS STRING)) AS mark_id, coalesce(keys.rects.id, keys.handles.id) AS picked_id
     );
     CREATE STREAM edits_in AS (FROM STREAM_MERGE(pen, picks));
     CREATE TABLE edit_history (
@@ -480,8 +480,8 @@ after a double click starts the next shape. A closed shape draws back to its fir
 -- One row for each shape: its corners in the order of their clicks, and whether it is closed.
 CREATE STREAM corners_in AS (
     FROM avenger.events
-    |> WHERE type IN ('click', 'double_click') AND inverted.sheet IS NOT NULL
-    |> SELECT type, inverted.sheet.x AS cx, inverted.sheet.y AS cy
+    |> WHERE event.type IN ('click', 'double_click') AND inverted.sheet IS NOT NULL
+    |> SELECT event.type AS type, inverted.sheet.x AS cx, inverted.sheet.y AS cy
 );
 CREATE TABLE points (seq INT64, type STRING, cx FLOAT64, cy FLOAT64) AS (
     FROM avenger.previous.points |> UNION ALL (FROM STREAM_NEW(corners_in) |> SELECT seq, type, cx, cy)
@@ -561,7 +561,7 @@ CREATE TABLE deck AS (
 -- The turns: a click on a card that is face down, then a click on another one.
 CREATE STREAM flips AS (
     FROM avenger.events
-    |> WHERE type = 'click' AND mark_id = 'cards' AND NOT keys.cards.matched
+    |> WHERE event.type = 'click' AND event.mark_id = 'cards' AND NOT keys.cards.matched
     |> SELECT ts, keys.cards.card AS card
 );
 CREATE TABLE picks (seq INT64, ts TIMESTAMP, card INT64) AS (
@@ -701,8 +701,8 @@ CREATE STREAM crash_events (ts TIMESTAMP, hit BOOL);
 CREATE STREAM flight_actions AS (
     FROM STREAM_MERGE(
         (FROM avenger.events
-         |> WHERE (type = 'click' AND inverted.sky IS NOT NULL)
-             OR (type = 'key_press' AND key = 'Space')
+         |> WHERE (event.type = 'click' AND inverted.sky IS NOT NULL)
+             OR (event.type = 'key_press' AND event.key = 'Space')
          |> SELECT ts, FALSE AS hit),
         crash_events
     )

@@ -28,37 +28,29 @@ fn values(table: &str) -> Vec<String> {
 #[test]
 fn a_read_has_the_columns_that_every_script_reads() {
     let plan = projection("FROM STREAM_NEW(avenger.events)");
-    let columns: Vec<String> = (plan.schema().fields().iter())
+    let fields = plan.schema().fields();
+    let columns: Vec<String> = fields
+        .iter()
         .map(|field| format!("{} {}", field.name(), field.data_type()))
         .collect();
+    assert_eq!(columns.len(), 5, "{columns:?}");
     assert_eq!(
-        columns,
+        &columns[..4],
         [
             "seq Int64",
             "ts Timestamp(µs, \"UTC\")",
-            "type Utf8",
-            "button Utf8",
-            "key Utf8",
-            "shift Boolean",
-            "alt Boolean",
-            "ctrl Boolean",
-            "meta Boolean",
             "consumed Boolean",
-            "px Float64",
-            "py Float64",
-            "wheel_x Float64",
-            "wheel_y Float64",
-            "mark_id Utf8",
-            "mark_type Utf8",
-            "mark_role Utf8",
-            "instance Int64",
-            "focused Utf8",
-            "popup_session Utf8",
+            "popup_session Utf8View",
         ]
+    );
+    assert_eq!(fields[4].name(), "event");
+    assert_eq!(
+        fields[4].metadata().get("ARROW:extension:name").map(String::as_str),
+        Some("avenger.union")
     );
     // The path is the table's whatever the case of its names, and behind a range variable.
     let analysis = pass::analysis(
-        "CREATE STREAM mixed_case AS (FROM Avenger.Events AS e |> SELECT e.seq, e.type);",
+        "CREATE STREAM mixed_case AS (FROM Avenger.Events AS e |> SELECT e.seq, e.event.type AS type);",
     );
     assert!(
         analysis.diagnostics.is_empty(),
@@ -76,11 +68,11 @@ fn a_read_has_the_columns_that_every_script_reads() {
 #[tokio::test]
 async fn before_any_event_a_table_has_no_row_and_a_value_is_null() {
     let script = "DECLARE latest STRING;\n\
-                  SET latest = (FROM STREAM_NEW(avenger.events) |> ORDER BY seq DESC |> LIMIT 1 |> SELECT type);\n\
+                  SET latest = (FROM STREAM_NEW(avenger.events) |> ORDER BY seq DESC |> LIMIT 1 |> SELECT event.type);\n\
                   FROM one_row |> SELECT latest IS NULL AS none";
     assert_eq!(values(&table(script).await), ["true"]);
     let script = "DECLARE clicks INT64;\n\
-                  SET clicks = (FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' |> AGGREGATE COUNT(*));\n\
+                  SET clicks = (FROM STREAM_NEW(avenger.events) |> WHERE event.type = 'click' |> AGGREGATE COUNT(*));\n\
                   FROM one_row |> SELECT clicks";
     assert_eq!(values(&table(script).await), ["0"]);
 }
@@ -89,10 +81,10 @@ async fn before_any_event_a_table_has_no_row_and_a_value_is_null() {
 fn raw_events_are_only_a_producer_input() {
     for text in [
         "FROM avenger.events",
-        "FROM Avenger.Events AS e |> SELECT e.type",
+        "FROM Avenger.Events AS e |> SELECT e.event.type",
         "DECLARE n INT64; SET n=(FROM avenger.events |> AGGREGATE COUNT(*));",
         "CREATE VIEW v AS (FROM avenger.events); FROM v",
-        "CREATE TABLE t (k STRING) AS (FROM avenger.events |> SELECT key); FROM t",
+        "CREATE TABLE t (k STRING) AS (FROM avenger.events |> WHERE event.type = 'key_press' |> SELECT event.key); FROM t",
         "FROM one_row |> SELECT (FROM avenger.events |> AGGREGATE COUNT(*)) AS n",
     ] {
         let diagnostics = pass::analysis(text).diagnostics;
@@ -285,8 +277,8 @@ FROM STREAM_NEW(avenger.events) AS e
        MAX(drag.inverted.dots.x) AS reach
      PATTERN (press drag+)
      DEFINE
-       press AS type = 'mouse_down' AND mark_id = 'dots',
-       drag AS type = 'cursor_moved'
+       press AS event.type = 'mouse_down' AND event.mark_id = 'dots',
+       drag AS event.type = 'cursor_moved'
    )"
     );
     assert_eq!(columns(&script), ["species Utf8", "reach Float64"]);
@@ -659,7 +651,7 @@ fn bars(filter: &str) -> String {
 
 /// The latest click on the bars, as a query of one value.
 const PICKED: &str = "FROM STREAM_NEW(avenger.events)
-|> WHERE type = 'click' AND mark_id = 'bars'
+|> WHERE event.type = 'click' AND event.mark_id = 'bars'
 |> ORDER BY seq DESC
 |> LIMIT 1
 |> SELECT keys.bars.species";
@@ -710,7 +702,7 @@ fn a_chart_reads_a_table_with_columns_whose_query_names_the_mark_of_the_chart() 
     let script = format!(
         "CREATE TABLE clicks (seq INT64, species STRING) AS (
            FROM STREAM_NEW(avenger.events)
-           |> WHERE type = 'click'
+           |> WHERE event.type = 'click'
            |> SELECT seq, keys.bars.species AS species
          );
          CREATE TABLE latest AS (FROM clicks |> ORDER BY seq DESC |> LIMIT 1);
@@ -721,7 +713,7 @@ fn a_chart_reads_a_table_with_columns_whose_query_names_the_mark_of_the_chart() 
     assert_eq!(pass::errors(&script), []);
     let script = format!(
         "CREATE TABLE clicks (species STRING) AS (
-           FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' |> SELECT keys.bars.species AS species
+           FROM STREAM_NEW(avenger.events) |> WHERE event.type = 'click' |> SELECT keys.bars.species AS species
          );
          {};
          FROM clicks |> AGGREGATE COUNT(*) AS n GROUP BY species",
@@ -785,7 +777,7 @@ fn a_cycle_with_no_declaration_has_the_declaration_to_add() {
     let errors = pass::errors(&format!(
         "CREATE TABLE clicks AS (
            FROM STREAM_NEW(avenger.events)
-           |> WHERE type = 'click'
+           |> WHERE event.type = 'click'
            |> SELECT seq, keys.bars.species AS species
          );
          CREATE TABLE latest AS (FROM clicks |> ORDER BY seq DESC |> LIMIT 1);
@@ -923,7 +915,7 @@ fn a_faceted_chart_reads_a_typed_variable_whose_set_names_its_facet() {
     let script = "DECLARE picked STRING;
          SET picked = (
            FROM STREAM_NEW(avenger.events)
-           |> WHERE type = 'click'
+           |> WHERE event.type = 'click'
            |> ORDER BY seq DESC
            |> LIMIT 1
            |> SELECT facet.by_island.island
@@ -1043,7 +1035,7 @@ async fn a_set_that_reads_its_own_variable_in_a_read_of_the_events_runs_with_a_c
     let script = "DECLARE v INT64 DEFAULT 5;
          SET v = IFNULL((
            FROM STREAM_NEW(avenger.events)
-           |> WHERE type = 'click'
+           |> WHERE event.type = 'click'
            |> ORDER BY seq DESC
            |> LIMIT 1
            |> SELECT seq + avenger.previous.v
@@ -1094,13 +1086,13 @@ async fn size_events_type_layouts_and_plots_and_subscribe_only_named_ids() {
 
     let layout_sql = "FROM one_row |> SELECT layout(text_box('A'), id => 'frame') AS chart;
         DECLARE w FLOAT64;
-        SET w = (FROM STREAM_NEW(avenger.events) |> WHERE type = 'viewport' |> SELECT size.frame.width);
+        SET w = (FROM STREAM_NEW(avenger.events) |> WHERE event.type = 'viewport' |> SELECT size.frame.width);
         DECLARE h FLOAT64;
-        SET h = (FROM STREAM_NEW(avenger.events) |> WHERE type = 'viewport' |> SELECT size.frame.height);
+        SET h = (FROM STREAM_NEW(avenger.events) |> WHERE event.type = 'viewport' |> SELECT size.frame.height);
         DECLARE pr FLOAT64;
-        SET pr = (FROM STREAM_NEW(avenger.events) |> WHERE type = 'viewport' |> SELECT size.frame.pixel_ratio);
+        SET pr = (FROM STREAM_NEW(avenger.events) |> WHERE event.type = 'viewport' |> SELECT size.frame.pixel_ratio);
         DECLARE no_plot BOOL;
-        SET no_plot = (FROM STREAM_NEW(avenger.events) |> WHERE type = 'viewport' |> SELECT size.frame.plot_area IS NULL);
+        SET no_plot = (FROM STREAM_NEW(avenger.events) |> WHERE event.type = 'viewport' |> SELECT size.frame.plot_area IS NULL);
         FROM one_row |> SELECT w, h, pr, no_plot";
     let layout_analysis = pass::analysis(layout_sql);
     assert!(
@@ -1137,13 +1129,13 @@ async fn size_events_type_layouts_and_plots_and_subscribe_only_named_ids() {
 
     let plot_sql = "FROM UNNEST([1.0, 2.0]) AS x |> AGGREGATE mark_symbol(x => x, y => x, id => 'dots') AS chart;
         DECLARE w FLOAT64;
-        SET w = (FROM STREAM_NEW(avenger.events) |> WHERE type = 'viewport' |> SELECT size.dots.width);
+        SET w = (FROM STREAM_NEW(avenger.events) |> WHERE event.type = 'viewport' |> SELECT size.dots.width);
         DECLARE h FLOAT64;
-        SET h = (FROM STREAM_NEW(avenger.events) |> WHERE type = 'viewport' |> SELECT size.dots.height);
+        SET h = (FROM STREAM_NEW(avenger.events) |> WHERE event.type = 'viewport' |> SELECT size.dots.height);
         DECLARE pw FLOAT64;
-        SET pw = (FROM STREAM_NEW(avenger.events) |> WHERE type = 'viewport' |> SELECT size.dots.plot_area.width);
+        SET pw = (FROM STREAM_NEW(avenger.events) |> WHERE event.type = 'viewport' |> SELECT size.dots.plot_area.width);
         DECLARE ph FLOAT64;
-        SET ph = (FROM STREAM_NEW(avenger.events) |> WHERE type = 'viewport' |> SELECT size.dots.plot_area.height);
+        SET ph = (FROM STREAM_NEW(avenger.events) |> WHERE event.type = 'viewport' |> SELECT size.dots.plot_area.height);
         FROM one_row |> SELECT w, h, pw, ph";
     let plot_analysis = pass::analysis(plot_sql);
     assert!(
@@ -1173,10 +1165,10 @@ async fn size_events_type_layouts_and_plots_and_subscribe_only_named_ids() {
         "| 400.0 | 300.0 | 320.0 | 240.0 |"
     );
 
-    // Filtering type = 'viewport' without naming size.<id> subscribes to All.
+    // Filtering event.type = 'viewport' without naming size.<id> subscribes to All.
     let all_sql = "FROM one_row |> SELECT layout(text_box('A'), id => 'frame') AS chart;
         DECLARE m STRING;
-        SET m = (FROM STREAM_NEW(avenger.events) |> WHERE type = 'viewport' |> SELECT mark_id);
+        SET m = (FROM STREAM_NEW(avenger.events) |> WHERE event.type = 'viewport' |> SELECT event.mark_id);
         FROM one_row |> SELECT m";
     assert_eq!(
         pass::analysis(all_sql).viewport_subscription,
@@ -1186,7 +1178,7 @@ async fn size_events_type_layouts_and_plots_and_subscribe_only_named_ids() {
     // Ordinary event-reading scripts leave viewport capture disabled.
     let click_sql = "FROM one_row |> SELECT layout(text_box('A'), id => 'frame') AS chart;
         DECLARE m STRING;
-        SET m = (FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' |> SELECT mark_id);
+        SET m = (FROM STREAM_NEW(avenger.events) |> WHERE event.type = 'click' |> SELECT event.mark_id);
         FROM one_row |> SELECT m";
     assert_eq!(
         pass::analysis(click_sql).viewport_subscription,
@@ -1211,7 +1203,7 @@ async fn size_events_isolate_component_instances() {
         DECLARE w FLOAT64 DEFAULT 0.0;
         SET w = IFNULL((
             FROM STREAM_NEW(avenger.events)
-            |> WHERE type = 'viewport' AND size.frame.width IS NOT NULL
+            |> WHERE event.type = 'viewport' AND size.frame.width IS NOT NULL
             |> ORDER BY seq DESC
             |> LIMIT 1
             |> SELECT size.frame.width
@@ -1253,4 +1245,305 @@ async fn size_events_isolate_component_instances() {
     };
     let rows = pass::run_delivery(sql, &[left, right]).await;
     assert_eq!(rows.iter().map(|b| b.num_rows()).sum::<usize>(), 1);
+}
+
+#[test]
+fn event_field_matches_standard_events_module() {
+    let sql = "IMPORT MODULE avenger.events.*;
+        DECLARE sample Event;
+        CREATE TABLE raw (event Event) AS (FROM STREAM_NEW(avenger.events) |> SELECT event);
+        FROM one_row |> SELECT sample;";
+    let analysis = pass::analysis(sql);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let module_field = analysis
+        .statements
+        .iter()
+        .find_map(|s| match &s.plan {
+            avenger_sql::analysis::StatementPlan::Variable { name, plan, .. } if name == "sample" => {
+                Some(plan.schema().field(0).data_type().clone())
+            }
+            _ => None,
+        })
+        .expect("sample variable");
+    let expected = avenger_sql::analysis::event_field();
+    assert_eq!(&module_field, expected.data_type());
+    let raw_meta = analysis
+        .statements
+        .iter()
+        .find_map(|s| match &s.plan {
+            avenger_sql::analysis::StatementPlan::Table { name, plan, .. } if name == "raw" => {
+                Some(plan.schema().field(0).metadata().clone())
+            }
+            _ => None,
+        })
+        .expect("raw table");
+    assert_eq!(
+        raw_meta.get("ARROW:extension:name").map(String::as_str),
+        Some("avenger.union")
+    );
+    assert_eq!(&raw_meta, expected.metadata());
+}
+
+#[tokio::test]
+async fn event_union_narrowing_pipe_match_and_module_coexistence() {
+    use avenger_chart::events::ViewportSubscription;
+
+    // 1. WHERE event.type = 'click' AND event.button = 'left' narrows `event`,
+    //    and rejects invalid fields or invalid literal values.
+    let ok_narrow = "CREATE STREAM s AS (FROM avenger.events
+        |> WHERE event.type = 'click' AND event.button = 'left'
+        |> SELECT event.px, event.modifiers.shift);";
+    assert_eq!(pass::errors(ok_narrow), []);
+
+    let bad_field = "CREATE STREAM s AS (FROM avenger.events
+        |> WHERE event.type = 'click' AND event.button = 'left'
+        |> SELECT event.key);";
+    assert!(!pass::errors(bad_field).is_empty(), "expected event.key error on click");
+
+    let bad_lit = "CREATE STREAM s AS (FROM avenger.events
+        |> WHERE event.type = 'clicked');";
+    assert!(!pass::errors(bad_lit).is_empty(), "expected invalid event.type literal error");
+
+    // 2. IMPORT MODULE avenger.events.* coexists cleanly with FROM avenger.events.
+    let coexist_sql = format!(
+        "IMPORT MODULE avenger.events.*;
+         {MARKS}
+         CREATE STREAM actions AS (
+             FROM avenger.events
+             |> MATCH event
+                 WHEN {{ type: 'click', modifiers: {{ shift, ... }}, ... }} THEN (
+                     |> SELECT keys.dots.species AS species, shift
+                 )
+                 WHEN KeyEvent {{ key, modifiers: {{ shift, ... }}, ... }} THEN (
+                     |> SELECT key AS species, shift
+                 )
+             END
+         );
+         DECLARE last_label STRING;
+         SET last_label = STREAM_REDUCE(actions, CAST(NULL AS STRING), (_, e) -> CONCAT(e.species, ':', CAST(e.shift AS STRING)));
+         FROM one_row |> SELECT last_label;"
+    );
+    let analysis = pass::analysis(&coexist_sql);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "coexistence + |> MATCH errors: {:?}",
+        analysis.diagnostics
+    );
+
+    // 3. MATCH_RECOGNIZE narrowing over avenger.events.
+    let mr_sql = "CREATE STREAM s AS (FROM avenger.events
+        |> MATCH_RECOGNIZE(
+            MEASURES FIRST(press.event.px) AS start_x
+            ALL ROWS PER MATCH
+            PATTERN (press)
+            DEFINE press AS event.type = 'mouse_down' AND event.button = 'left'
+        ));";
+    assert_eq!(pass::errors(mr_sql), []);
+
+    // 4. Viewport subscription activates for |> MATCH and IS ViewportEvent.
+    let vp_match = "IMPORT MODULE avenger.events.*;
+        FROM one_row |> SELECT layout(text_box('A'), id => 'frame') AS chart;
+        CREATE STREAM vps AS (
+            FROM avenger.events
+            |> MATCH event
+                WHEN { type: 'viewport', mark_id } THEN (|> SELECT mark_id)
+            END
+        );
+        DECLARE m STRING;
+        SET m = STREAM_REDUCE(vps, CAST(NULL AS STRING), (_, e) -> e.mark_id);
+        FROM one_row |> SELECT m;";
+    assert_eq!(
+        pass::analysis(vp_match).viewport_subscription,
+        ViewportSubscription::All
+    );
+
+    let vp_is = "IMPORT MODULE avenger.events.*;
+        FROM one_row |> SELECT layout(text_box('A'), id => 'frame') AS chart;
+        DECLARE m STRING;
+        SET m = (FROM STREAM_NEW(avenger.events) |> WHERE event IS ViewportEvent |> SELECT event.mark_id);
+        FROM one_row |> SELECT m;";
+    assert_eq!(
+        pass::analysis(vp_is).viewport_subscription,
+        ViewportSubscription::All
+    );
+
+    let vp_struct_pat = "IMPORT MODULE avenger.events.*;
+        FROM one_row |> SELECT layout(text_box('A'), id => 'frame') AS chart;
+        CREATE STREAM vps AS (
+            FROM avenger.events
+            |> MATCH event WHEN ViewportEvent { mark_id } THEN (|> SELECT mark_id) END
+        );
+        DECLARE m STRING;
+        SET m = STREAM_REDUCE(vps, CAST(NULL AS STRING), (_, e) -> e.mark_id);
+        FROM one_row |> SELECT m;";
+    assert_eq!(
+        pass::analysis(vp_struct_pat).viewport_subscription,
+        ViewportSubscription::All
+    );
+
+    let vp_qualified = "IMPORT MODULE avenger.events;
+        FROM one_row |> SELECT layout(text_box('A'), id => 'frame') AS chart;
+        DECLARE m STRING;
+        SET m = (FROM STREAM_NEW(avenger.events) |> WHERE event IS events.ViewportEvent |> SELECT event.mark_id);
+        FROM one_row |> SELECT m;";
+    assert_eq!(
+        pass::analysis(vp_qualified).viewport_subscription,
+        ViewportSubscription::All
+    );
+
+    // 5. Component focusable check triggers for event IS KeyEvent, qualified events.KeyEvent,
+    //    named struct patterns, and OR-patterns on `type`.
+    for (label, sql) in [
+        (
+            "IS KeyEvent",
+            "IMPORT MODULE avenger.events.*;
+             CREATE COMPONENT c() BEGIN
+                 DECLARE k STRING;
+                 SET k = (FROM STREAM_NEW(avenger.events) |> WHERE event IS KeyEvent |> SELECT event.key);
+                 FROM one_row |> SELECT text_box(IFNULL(k, '')) AS chart;
+             END;
+             FROM one_row |> SELECT c() AS chart;",
+        ),
+        (
+            "IS events.KeyEvent",
+            "IMPORT MODULE avenger.events;
+             CREATE COMPONENT c() BEGIN
+                 DECLARE k STRING;
+                 SET k = (FROM STREAM_NEW(avenger.events) |> WHERE event IS events.KeyEvent |> SELECT event.key);
+                 FROM one_row |> SELECT text_box(IFNULL(k, '')) AS chart;
+             END;
+             FROM one_row |> SELECT c() AS chart;",
+        ),
+        (
+            "WHEN KeyEvent struct pattern",
+            "IMPORT MODULE avenger.events.*;
+             CREATE COMPONENT c() BEGIN
+                 CREATE STREAM ks AS (FROM avenger.events |> MATCH event WHEN KeyEvent { key, ... } THEN (|> SELECT key) END);
+                 DECLARE k STRING;
+                 SET k = STREAM_REDUCE(ks, CAST(NULL AS STRING), (_, e) -> e.key);
+                 FROM one_row |> SELECT text_box(IFNULL(k, '')) AS chart;
+             END;
+             FROM one_row |> SELECT c() AS chart;",
+        ),
+        (
+            "WHEN FocusEvent struct pattern",
+            "IMPORT MODULE avenger.events.*;
+             CREATE COMPONENT c() BEGIN
+                 CREATE STREAM fs AS (FROM avenger.events |> MATCH event WHEN FocusEvent { mark_id, ... } THEN (|> SELECT mark_id) END);
+                 DECLARE k STRING;
+                 SET k = STREAM_REDUCE(fs, CAST(NULL AS STRING), (_, e) -> e.mark_id);
+                 FROM one_row |> SELECT text_box(IFNULL(k, '')) AS chart;
+             END;
+             FROM one_row |> SELECT c() AS chart;",
+        ),
+        (
+            "WHEN OR-pattern on type",
+            "CREATE COMPONENT c() BEGIN
+                 CREATE STREAM ks AS (
+                     FROM avenger.events
+                     |> MATCH event WHEN { type: 'key_press' | 'key_release', key, ... } THEN (|> SELECT key) END
+                 );
+                 DECLARE k STRING;
+                 SET k = STREAM_REDUCE(ks, CAST(NULL AS STRING), (_, e) -> e.key);
+                 FROM one_row |> SELECT text_box(IFNULL(k, '')) AS chart;
+             END;
+             FROM one_row |> SELECT c() AS chart;",
+        ),
+    ] {
+        let errs = pass::errors(sql);
+        assert!(
+            errs.iter().any(|(m, _)| m.contains("keyboard focus")),
+            "expected keyboard focus error for {label}: {errs:?}"
+        );
+    }
+
+    // 6. Runtime event packing across pointer (incl. 'back'/'other' + modifiers), wheel,
+    //    popup, focus, pointer-end, reload, and unrecognized raw `ty` -> NULL event.
+    let runtime_sql = "DECLARE out ARRAY<STRUCT<is_null BOOL, tag STRING>>;
+    SET out = (
+        FROM STREAM_NEW(avenger.events)
+        |> SELECT
+            seq,
+            event IS NULL AS is_null,
+            MATCH event
+                WHEN { type: 'click', button, modifiers: { shift, ... }, ... } THEN CONCAT('click:', button, ':', CAST(shift AS STRING))
+                WHEN { type: 'mouse_wheel', wheel_x, wheel_y, ... } THEN CONCAT('wheel:', CAST(CAST(wheel_x AS INT64) AS STRING), ',', CAST(CAST(wheel_y AS INT64) AS STRING))
+                WHEN { type: 'popup_open', session, ... } THEN CONCAT('popup:', session)
+                WHEN { type: 'focus', mark_id, ... } THEN CONCAT('focus:', IFNULL(mark_id, 'none'))
+                WHEN { type: 'cursor_left' } THEN 'left'
+                WHEN { type: 'reload' } THEN 'reload'
+                ELSE 'other'
+            END AS tag
+        |> AGGREGATE ARRAY_AGG(STRUCT(is_null, tag) ORDER BY seq)
+    );
+    FROM UNNEST(IFNULL(out, [])) AS r |> SELECT 0 AS seq, r.is_null, r.tag";
+    let evs = [
+        Event {
+            ty: "click".into(),
+            button: Some("back".into()),
+            shift: true,
+            ..Default::default()
+        },
+        Event {
+            ty: "mouse_wheel".into(),
+            wheel_x: Some(1.0),
+            wheel_y: Some(-2.0),
+            ..Default::default()
+        },
+        Event {
+            ty: "popup_open".into(),
+            popup_session: Some("s1".into()),
+            ..Default::default()
+        },
+        Event {
+            ty: "focus".into(),
+            mark_id: Some("btn".into()),
+            ..Default::default()
+        },
+        Event {
+            ty: "cursor_left".into(),
+            ..Default::default()
+        },
+        Event {
+            ty: "reload".into(),
+            ..Default::default()
+        },
+        Event {
+            ty: "unknown_future_event".into(),
+            ..Default::default()
+        },
+    ];
+    let batches = pass::run_delivery(runtime_sql, &evs).await;
+    let mut tags = Vec::new();
+    for b in &batches {
+        let is_null = b
+            .column(1)
+            .as_any()
+            .downcast_ref::<datafusion::arrow::array::BooleanArray>()
+            .unwrap();
+        let tag = b
+            .column(2)
+            .as_any()
+            .downcast_ref::<datafusion::arrow::array::StringViewArray>()
+            .unwrap();
+        for r in 0..b.num_rows() {
+            tags.push((is_null.value(r), tag.value(r).to_string()));
+        }
+    }
+    assert_eq!(
+        tags,
+        vec![
+            (false, "click:back:true".into()),
+            (false, "wheel:1,-2".into()),
+            (false, "popup:s1".into()),
+            (false, "focus:btn".into()),
+            (false, "left".into()),
+            (false, "reload".into()),
+            (true, "other".into()),
+        ]
+    );
 }

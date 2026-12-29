@@ -372,3 +372,44 @@ fn match_pattern_completions_and_binding_hover() {
         "unexpected hover for ev: {h_ev:?}"
     );
 }
+
+#[test]
+fn avenger_events_completions_and_narrowing() {
+    let base = "CREATE STREAM s AS (FROM avenger.events";
+    let c = complete(&format!("{base} |> SELECT event.$0"));
+    let fields = labels(&c, CompletionKind::Field);
+    assert_eq!(fields, vec!["type"]);
+
+    let narrowed = complete(&format!("{base} |> WHERE event.type = 'click' |> SELECT event.$0"));
+    let mut narrowed_fields = labels(&narrowed, CompletionKind::Field);
+    narrowed_fields.sort();
+    assert_eq!(
+        narrowed_fields,
+        vec![
+            "button",
+            "instance",
+            "mark_id",
+            "mark_role",
+            "mark_type",
+            "modifiers",
+            "px",
+            "py",
+            "type",
+        ]
+    );
+
+    let btns = complete(&format!(
+        "{base} |> WHERE event.type = 'click' AND event.button = '$0'"
+    ));
+    let mut btn_vals = labels(&btns, CompletionKind::EnumValue);
+    btn_vals.sort();
+    assert_eq!(
+        btn_vals,
+        vec!["'back'", "'forward'", "'left'", "'middle'", "'other'", "'right'"]
+    );
+
+    let types = complete(&format!("{base} |> WHERE event.type = '$0'"));
+    let type_vals = labels(&types, CompletionKind::EnumValue);
+    assert!(type_vals.contains(&"'click'"), "{type_vals:?}");
+    assert!(type_vals.contains(&"'viewport'"), "{type_vals:?}");
+}

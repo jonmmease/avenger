@@ -78,6 +78,13 @@ pub const MODULES: &[StandardModule] = &[
         stylesheets: &[],
     },
     StandardModule {
+        path: &["avenger", "events"],
+        family: None,
+        internal: false,
+        text: include_str!("avenger/events.av.sql"),
+        stylesheets: &[],
+    },
+    StandardModule {
         path: &["avenger", "tools"],
         family: Some(Family::Tool),
         internal: false,

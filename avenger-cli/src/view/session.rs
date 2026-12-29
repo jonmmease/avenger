@@ -1487,9 +1487,9 @@ mod tests {
             .unwrap()
             .join("charts/reload.av.sql");
         let text = "DECLARE edits, hits, total, frames INT64 DEFAULT 0;
-            CREATE STREAM taps AS (FROM avenger.events |> WHERE type = 'click');
+            CREATE STREAM taps AS (FROM avenger.events |> WHERE event.type = 'click');
             SET hits = avenger.previous.hits + (FROM STREAM_NEW(taps) |> AGGREGATE COUNT(*));
-            SET edits = avenger.previous.edits + (FROM STREAM_NEW(avenger.events) |> WHERE type = 'reload' |> AGGREGATE COUNT(*));
+            SET edits = avenger.previous.edits + (FROM STREAM_NEW(avenger.events) |> WHERE event.type = 'reload' |> AGGREGATE COUNT(*));
             SET total = avenger.previous.total + (FROM STREAM_NEW(avenger.events) |> AGGREGATE COUNT(*));
             SET frames = avenger.previous.frames + 1 OPTIONS (every = 'frame');
             FROM UNNEST([1,2]) AS x |> AGGREGATE mark_symbol(x => x, y => edits+hits+total+frames) AS chart";

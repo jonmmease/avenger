@@ -179,7 +179,7 @@ BEGIN
 
   SET plot_size = (
     FROM STREAM_NEW(avenger.events)
-    |> WHERE type = 'viewport' AND size.raster.plot_area.width IS NOT NULL
+    |> WHERE event.type = 'viewport' AND size.raster.plot_area.width IS NOT NULL
     |> ORDER BY seq DESC
     |> LIMIT 1
     |> SELECT STRUCT(
@@ -192,7 +192,7 @@ BEGIN
 
   SET vp_dom = (
     FROM STREAM_NEW(avenger.events)
-    |> WHERE type = 'viewport' AND size.raster.plot_area.width IS NOT NULL
+    |> WHERE event.type = 'viewport' AND size.raster.plot_area.width IS NOT NULL
       AND (ARRAY_LENGTH(domain.raster.x) >= 2 OR ARRAY_LENGTH(domain.raster.y) >= 2)
     |> ORDER BY seq DESC
     |> LIMIT 1

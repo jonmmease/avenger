@@ -182,7 +182,7 @@ fn a_parameter_that_takes_constructors_documents_its_forms() {
     );
     assert!(
         pin.ends_with(
-            "```googlesql\npin => pin(value: ANY, position => 'low' | 'mid' | 'high')\n```"
+            "```googlesql\npin => pin(value: ANY, position => 'high' | 'low' | 'mid')\n```"
         ),
         "{pin}"
     );

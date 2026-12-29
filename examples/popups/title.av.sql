@@ -21,8 +21,8 @@ BEGIN
       (FROM field_submits |> SELECT 'submit' AS cmd, value AS text, CAST(NULL AS STRING) AS ticket),
       (FROM button_actions |> SELECT value AS cmd, CAST(NULL AS STRING) AS text, CAST(NULL AS STRING) AS ticket),
       (FROM avenger.events
-       |> WHERE popup_session IS NOT NULL AND type IN ('popup_open', 'popup_close')
-       |> SELECT type AS cmd, CAST(NULL AS STRING) AS text, popup_session AS ticket)
+       |> WHERE popup_session IS NOT NULL AND event.type IN ('popup_open', 'popup_close')
+       |> SELECT event.type AS cmd, CAST(NULL AS STRING) AS text, popup_session AS ticket)
     )
   );
 
