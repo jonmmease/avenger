@@ -777,14 +777,32 @@ impl Formatter {
         Doc::group(Doc::Concat(docs))
     }
 
-    /// A query: its source, then each pipe operator on a line of its own.
+    /// A query: its source (or a bare leading `SELECT`), then each pipe operator on a line of its own.
     fn query(&self, node: &SyntaxNode) -> Doc {
         let children = solid_children(node);
-        let start = (children.iter())
-            .position(|child| is_pipe_operator(child.kind()))
-            .unwrap_or(children.len());
-        let mut docs = vec![self.row(&children[..start])];
-        for operator in &children[start..] {
+        let leading_select = children.first().is_some_and(|first| {
+            first.kind() == K::PIPE_SELECT
+                && first
+                    .as_node()
+                    .and_then(|n| solid_children(n).into_iter().next())
+                    .is_some_and(|tok| tok.kind() != K::PIPE)
+        });
+        let (head, rest) = if leading_select {
+            let Some(first) = children[0].as_node() else {
+                unreachable!("PIPE_SELECT is a node");
+            };
+            let top = self.top.replace(true);
+            let head = self.keyword_list(&solid_children(first));
+            self.top.set(top);
+            (head, &children[1..])
+        } else {
+            let start = (children.iter())
+                .position(|child| is_pipe_operator(child.kind()))
+                .unwrap_or(children.len());
+            (self.row(&children[..start]), &children[start..])
+        };
+        let mut docs = vec![head];
+        for operator in rest {
             docs.push(Doc::HardLine);
             if self.blank(operator) {
                 docs.push(Doc::HardLine);

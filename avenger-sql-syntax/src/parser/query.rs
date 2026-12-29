@@ -92,6 +92,14 @@ impl Parser<'_> {
             self.bump_keyword();
             self.sources();
             from.complete(self, FROM_CLAUSE);
+        } else if self.at_keyword("SELECT") && !self.has_non_pipe_select_clause() {
+            let select = self.start();
+            self.pipe_select_body();
+            select.complete(self, PIPE_SELECT);
+            if !self.at_operator_end() {
+                self.error_expected("`|>`, `;` or the end of the query");
+                self.skip_until(|p| p.at_sync());
+            }
         } else if self.keyword_at(0, "TABLE") && matches!(self.nth(1), WORD | QUOTED_IDENT | STRING)
         {
             // GoogleSQL's `TABLE t`, a query of a table's rows.
@@ -158,6 +166,90 @@ impl Parser<'_> {
         }
         self.leave();
         Some(marker.complete(self, QUERY))
+    }
+
+    /// Whether a `SELECT` at token 0 contains a non-pipe SQL clause keyword at depth 0 before
+    /// `|>`, `;`, `)`, `]`, `}`, or EOF. Tracks `CASE`/`MATCH ... END` blocks and `{ ... }`
+    /// delimiters, and exempts `IS [NOT] DISTINCT FROM` and `EXCEPT (`.
+    fn has_non_pipe_select_clause(&self) -> bool {
+        let mut delim_depth: usize = 0;
+        let mut block_depth: usize = 0;
+        let mut n = 1;
+        loop {
+            match self.nth(n) {
+                EOF => return false,
+                SEMICOLON | PIPE if delim_depth == 0 => return false,
+                L_PAREN | L_BRACK | L_BRACE => delim_depth += 1,
+                R_PAREN | R_BRACK | R_BRACE if delim_depth == 0 => return false,
+                R_PAREN | R_BRACK | R_BRACE => delim_depth -= 1,
+                WORD if delim_depth == 0 => {
+                    let word = self.nth_text(n).to_ascii_uppercase();
+                    match word.as_str() {
+                        "CASE" => block_depth += 1,
+                        "MATCH" if self.match_expr_ahead_at(n) => block_depth += 1,
+                        "END" if block_depth > 0 => block_depth -= 1,
+                        "FROM" if block_depth == 0 => {
+                            let is_distinct = n >= 2
+                                && self.keyword_at(n - 1, "DISTINCT")
+                                && self.keyword_at(n - 2, "IS");
+                            let is_not_distinct = n >= 3
+                                && self.keyword_at(n - 1, "DISTINCT")
+                                && self.keyword_at(n - 2, "NOT")
+                                && self.keyword_at(n - 3, "IS");
+                            if !is_distinct && !is_not_distinct {
+                                return true;
+                            }
+                        }
+                        "EXCEPT" if block_depth == 0 => {
+                            if self.nth(n + 1) != L_PAREN {
+                                return true;
+                            }
+                        }
+                        "WHERE" | "GROUP" | "HAVING" | "QUALIFY" | "ORDER" | "LIMIT" | "UNION"
+                        | "INTERSECT"
+                            if block_depth == 0 =>
+                        {
+                            return true;
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+            n += 1;
+        }
+    }
+
+    /// The body of a pipe `SELECT` (shared by `|> SELECT` and bare `SELECT`).
+    fn pipe_select_body(&mut self) {
+        self.bump_keyword();
+        if !self.eat_keyword("DISTINCT") {
+            self.eat_keyword("ALL");
+        }
+        // `AS STRUCT` and `AS VALUE`, which the parser expects whole: `AS` and a type is
+        // an error.
+        let as_struct = self.at_keywords(&["AS", "STRUCT"]);
+        let as_value = self.at_keywords(&["AS", "VALUE"]);
+        if self.keyword_at(0, "AS") {
+            if as_struct || as_value {
+                let marker = self.start();
+                self.bump_keyword();
+                self.bump_keyword();
+                marker.complete(self, SELECT_AS);
+            } else {
+                // `AS <type>` names a protocol buffer type.
+                let range = self.range().cover(self.nth_range(1));
+                self.error(
+                    DiagnosticCode::Unsupported,
+                    range,
+                    "avenger-sql has no protocol buffer types, so no SELECT AS a type",
+                );
+                self.skip_until(|p| p.at_sync());
+                return;
+            }
+        }
+        self.select_list();
+        self.window_clause();
     }
 
     /// The range of the standard query at the current `SELECT` and the pipe query that says the
@@ -973,34 +1065,7 @@ impl Parser<'_> {
     fn operator(&mut self, word: &str) -> Option<SyntaxKind> {
         let kind = match word {
             "SELECT" => {
-                self.bump_keyword();
-                if !self.eat_keyword("DISTINCT") {
-                    self.eat_keyword("ALL");
-                }
-                // `AS STRUCT` and `AS VALUE`, which the parser expects whole: `AS` and a type is
-                // an error.
-                let as_struct = self.at_keywords(&["AS", "STRUCT"]);
-                let as_value = self.at_keywords(&["AS", "VALUE"]);
-                if self.keyword_at(0, "AS") {
-                    if as_struct || as_value {
-                        let marker = self.start();
-                        self.bump_keyword();
-                        self.bump_keyword();
-                        marker.complete(self, SELECT_AS);
-                    } else {
-                        // `AS <type>` names a protocol buffer type.
-                        let range = self.range().cover(self.nth_range(1));
-                        self.error(
-                            DiagnosticCode::Unsupported,
-                            range,
-                            "avenger-sql has no protocol buffer types, so no SELECT AS a type",
-                        );
-                        self.skip_until(|p| p.at_sync());
-                        return Some(PIPE_SELECT);
-                    }
-                }
-                self.select_list();
-                self.window_clause();
+                self.pipe_select_body();
                 PIPE_SELECT
             }
             "EXTEND" => {

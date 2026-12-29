@@ -739,3 +739,24 @@ fn hover_keeps_the_declared_bound_in_a_cast_target() {
         "{description}"
     );
 }
+
+#[test]
+fn hover_resolves_columns_from_bare_select_views_and_ctes() {
+    let view_doc = document("CREATE VIEW v AS (SELECT 1 AS a);\nFROM v |> SELECT a");
+    assert!(
+        view_doc.diagnostics().is_empty(),
+        "{:?}",
+        view_doc.diagnostics()
+    );
+    let (_, md) = hover(&view_doc, "a", 1).unwrap();
+    assert!(md.contains("a: INT64"), "{md}");
+
+    let cte_doc = document("FROM penguins |> WITH c AS (SELECT 1 AS a) |> JOIN c ON TRUE |> SELECT c.a");
+    assert!(
+        cte_doc.diagnostics().is_empty(),
+        "{:?}",
+        cte_doc.diagnostics()
+    );
+    let (_, md) = hover(&cte_doc, "a", 1).unwrap();
+    assert!(md.contains("a: INT64"), "{md}");
+}

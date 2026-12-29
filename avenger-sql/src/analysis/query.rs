@@ -156,6 +156,14 @@ impl Pass<'_> {
                 self.record_operator(paren.syntax().text_range(), None, &rows);
                 rows
             }
+            (None, None)
+                if matches!(
+                    query.pipe_operators().next(),
+                    Some(ast::PipeOperator::PipeSelect(_))
+                ) =>
+            {
+                self.one_row()
+            }
             _ => Rows::failed(Vec::new(), Vec::new()),
         }
     }

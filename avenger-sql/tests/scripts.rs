@@ -2236,3 +2236,62 @@ async fn discrete_percentile_orders_fixed_durations() {
     .await;
     assert_eq!(values.matches("true").count(), 2, "{values}");
 }
+
+#[tokio::test]
+async fn bare_select_runs_pipe_select_over_one_row_without_shadowing() {
+    assert_eq!(values(&table("SELECT 1 + 1 AS two").await), ["2"]);
+    assert_eq!(
+        values(&table("SELECT 1 AS a, 2 AS b |> EXTEND a + b AS c |> WHERE c = 3 |> SELECT c").await),
+        ["3"]
+    );
+    // A user table named `one_row` does not shadow bare SELECT.
+    let text = table("CREATE TABLE one_row AS (FROM t); SELECT 1 AS n").await;
+    assert_eq!(values(&text), ["1"]);
+    // IS [NOT] DISTINCT FROM is not mistaken for a FROM clause.
+    let distinct = table("SELECT 1 IS DISTINCT FROM 2 AS d, 1 IS NOT DISTINCT FROM 1 AS nd").await;
+    assert_eq!(distinct.matches("true").count(), 2, "{distinct}");
+    // Guarded MATCH expressions and braced struct literals are not mistaken for SQL clauses.
+    assert_eq!(
+        values(&table("SELECT MATCH 1 WHEN _ AS x WHERE x > 0 THEN x ELSE 0 END AS m").await),
+        ["1"]
+    );
+    let braced = table("SELECT STRUCT<a INT64, b INT64> { a: 1, b: 2 }.b AS b").await;
+    assert_eq!(values(&braced), ["2"]);
+    // Bare SELECT works in DDL, DML, set operations, and subqueries.
+    assert_eq!(
+        values(&table("CREATE VIEW v AS (SELECT 7 AS x); FROM v |> SELECT x").await),
+        ["7"]
+    );
+    assert_eq!(
+        values(&table("CREATE TABLE made AS (SELECT 9 AS x); FROM made |> SELECT x").await),
+        ["9"]
+    );
+    assert!(
+        pass::errors("CREATE STREAM dst (x INT64); INSERT INTO dst SELECT 4 AS x;").is_empty(),
+        "{:?}",
+        pass::errors("CREATE STREAM dst (x INT64); INSERT INTO dst SELECT 4 AS x;")
+    );
+    let union = table("SELECT 1 AS a |> UNION ALL (SELECT 2 AS a) |> ORDER BY a").await;
+    assert_eq!(values(&union), ["1", "2"]);
+    let subq = table(
+        "SELECT ARRAY_LENGTH(ARRAY(SELECT 1)) AS len, EXISTS(SELECT 1) AS ex, 1 IN (SELECT 1) AS mem, (SELECT 5) AS sc",
+    )
+    .await;
+    assert!(subq.contains("1") && subq.contains("true") && subq.contains("5"), "{subq}");
+    // Bare SELECT allows row-free built-in marks while rejecting row-using marks, aggregates, and SELECT *.
+    let mark_batches = pass::run("SELECT mark_rule(x => value(0)) AS chart")
+        .await
+        .unwrap_or_else(|errors| panic!("{errors:?}"));
+    assert_eq!(mark_batches.iter().map(|b| b.num_rows()).sum::<usize>(), 1);
+    let count_err = error("SELECT COUNT(*)");
+    assert!(
+        count_err.to_ascii_lowercase().contains("aggregate"),
+        "{count_err}"
+    );
+    let mark_err = error("FROM t |> SELECT mark_rule(x => x)");
+    assert!(
+        mark_err.to_ascii_lowercase().contains("aggregate"),
+        "{mark_err}"
+    );
+    assert!(!pass::errors("SELECT *").is_empty());
+}

@@ -226,7 +226,7 @@ fn standard_queries_with_aggregates_or_grouping_have_no_rewrite() {
         "SELECT COUNT(*) FROM t",
         "SELECT a FROM t GROUP BY a",
         "SELECT a FROM t UNION ALL SELECT b FROM u",
-        "SELECT 1",
+        "SELECT a FROM t |> WHERE a > 1",
     ] {
         let parse = parse(text);
         let diagnostic = &parse.diagnostics()[0];
@@ -378,4 +378,37 @@ fn invalid_chains_retain_the_source_and_report_an_error() {
     let parsed = parse(&sql);
     assert!(!parsed.ok());
     assert_eq!(parsed.syntax().to_string(), sql);
+}
+
+#[test]
+fn bare_select_parses_pipe_select_forms_and_keeps_tool_calls() {
+    for sql in [
+        "SELECT 1",
+        "SELECT 1 AS a, 2 AS b",
+        "SELECT DISTINCT 1 AS a",
+        "SELECT AS STRUCT 1 AS a",
+        "SELECT AS VALUE 1",
+        "SELECT 1 AS a |> EXTEND a + 1 AS b |> WHERE b > 1",
+        "SELECT (1 + 2) AS three",
+        "SELECT 1 IS DISTINCT FROM 2, 1 IS NOT DISTINCT FROM 1",
+        "SELECT 1 AS a |> UNION ALL (SELECT 2 AS a)",
+        "FROM (SELECT 1 AS a) |> SELECT a",
+        "SELECT ARRAY(SELECT 1), EXISTS(SELECT 1), 1 IN (SELECT 1), (SELECT 1)",
+        "INSERT INTO t SELECT 1 AS a, 2 AS b",
+        "CREATE VIEW v AS (SELECT 1 AS a)",
+        "SELECT MATCH 1 WHEN _ AS x WHERE x > 0 THEN x ELSE 0 END",
+        "SELECT STRUCT<a INT64, b INT64> { a: 1, b: 2 }",
+        "FROM t |> AGGREGATE mark_symbol(x => a, tools => [(select(&brush))])",
+    ] {
+        let parsed = parse(sql);
+        assert!(parsed.ok(), "{sql}: {:?}", parsed.diagnostics());
+    }
+    let parsed = parse("SELECT match FROM t");
+    assert_eq!(parsed.diagnostics()[0].code, DiagnosticCode::NotPipeSyntax);
+    let fix = &parsed.diagnostics()[0].fixes[0];
+    let mut repaired = "SELECT match FROM t".to_string();
+    for edit in fix.edits.iter().rev() {
+        repaired.replace_range(std::ops::Range::<usize>::from(edit.range), &edit.replacement);
+    }
+    assert_eq!(repaired, "FROM t |> SELECT match");
 }

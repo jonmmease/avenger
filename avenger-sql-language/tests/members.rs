@@ -1180,6 +1180,19 @@ fn dual_mode_controls_complete_in_select_without_row_parameters() {
             items.iter().map(|i| &i.label).collect::<Vec<_>>()
         );
     }
+
+    // Bare SELECT (without FROM one_row |>) also completes dual-mode controls and layout.
+    let bare = "IMPORT MODULE avenger.controls.*;\nDECLARE n INT64 DEFAULT 5 WITH STREAM;\nSELECT ";
+    project.add(TYPING, FileRole::Chart, bare);
+    let cursor = at(&project, TYPING, "SELECT ", 0, "SELECT ".len());
+    let items = project.completions(TYPING, cursor).items;
+    for expected in ["slider", "range_slider", "checkbox", "layout"] {
+        assert!(
+            items.iter().any(|i| i.label == expected),
+            "bare SELECT lacks {expected}: {:?}",
+            items.iter().map(|i| &i.label).collect::<Vec<_>>()
+        );
+    }
 }
 
 #[test]
