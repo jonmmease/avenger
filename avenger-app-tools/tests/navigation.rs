@@ -762,3 +762,60 @@ async fn a_navigation_moves_the_views_of_a_view_model() {
     send(&mut app, double_click()).await;
     assert_eq!(app.state().rotation, 0.0);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn wheel_settle_defers_while_drag_or_press_is_active() {
+    let tool = pan_zoom().on_settle(|state: &mut Views| {
+        state.settled.push(1);
+        Rebuild::none()
+    });
+    let mut app = app(|builder| builder.tool(tool)).await;
+    app.state_mut().builds.clear();
+
+    // 1. Wheel zoom, then immediately press and drag past the 100 ms wheel settle delay
+    // (moving every 20 ms so drag Pause does not fire) — WheelStop waits for release.
+    let start = [100.0, 90.0];
+    send(
+        &mut app,
+        [
+            moved(start),
+            wheel(1.0),
+            mouse(ElementState::Pressed),
+            moved([120.0, 90.0]),
+        ],
+    )
+    .await;
+    for step in 1..=8 {
+        std::thread::sleep(Duration::from_millis(20));
+        app.update(&moved([120.0 + step as f32 * 2.0, 90.0]), Instant::now())
+            .await;
+    }
+    assert!(
+        !app.state().builds.iter().any(|&tree| tree),
+        "unexpected mid-drag tree rebuild: {:?}",
+        app.state().builds
+    );
+    assert!(app.state().settled.is_empty());
+    send(&mut app, [mouse(ElementState::Released)]).await;
+    assert_eq!(app.state().settled, [1]);
+    assert_eq!(app.state().builds.last().copied(), Some(true));
+
+    // 2. Wheel zoom, press without moving (no drag far enough to pan), hold past settle delay.
+    app.state_mut().builds.clear();
+    app.state_mut().settled.clear();
+    send(
+        &mut app,
+        [moved(start), wheel(1.0), mouse(ElementState::Pressed)],
+    )
+    .await;
+    settle(&mut app).await;
+    assert!(
+        !app.state().builds.iter().any(|&tree| tree),
+        "unexpected tree rebuild during press: {:?}",
+        app.state().builds
+    );
+    assert!(app.state().settled.is_empty());
+    send(&mut app, [mouse(ElementState::Released)]).await;
+    assert_eq!(app.state().settled, [1]);
+    assert_eq!(app.state().builds.last().copied(), Some(true));
+}
