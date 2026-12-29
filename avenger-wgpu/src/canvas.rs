@@ -220,6 +220,7 @@ pub trait Canvas {
                 InstancedMarkParams {
                     x_adjustment: mark.x_adjustment,
                     y_adjustment: mark.y_adjustment,
+                    x_wrap: mark.x_wrap,
                     origin,
                     clip: effective_clip,
                 },

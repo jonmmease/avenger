@@ -7,9 +7,10 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use arrow::{
-    array::{ArrayRef, AsArray},
+    array::{Array, ArrayRef, AsArray},
     compute::cast,
-    datatypes::{DataType, Float64Type},
+    datatypes::{DataType, Float32Type, Float64Type},
+    record_batch::RecordBatch,
 };
 use avenger_chart::{
     layer::{LayerRef, MarkType},
@@ -30,7 +31,7 @@ use avenger_guides_geo::{
     GraticuleStyle, SphereStyle, TileLayer, TileSource,
 };
 use avenger_image::ImageResolver;
-use avenger_scenegraph::marks::{group::SceneGroup, mark::SceneMark};
+use avenger_scenegraph::marks::{group::SceneGroup, mark::SceneMark, symbol::SceneSymbolMark};
 use avenger_style::{ComputedStyle, Property};
 use geo_traits::to_geo::ToGeoGeometry;
 use geo_types::{Geometry, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon};
@@ -565,11 +566,35 @@ impl GeoGroup {
     }
 }
 
+/// Cached base symbol mark for an orthogonal geo layer (unrotated cylindrical or planar).
+///
+/// Reuses the projected vertex buffer across `PanMode::Translate` affine deltas and
+/// `PanMode::Longitude` periodic antimeridian wraps.
+#[derive(Clone, Debug)]
+pub(crate) struct CachedGeoSymbolLayer {
+    mark: SceneSymbolMark,
+    x_scale: avenger_scales::scales::ConfiguredScale,
+    y_scale: avenger_scales::scales::ConfiguredScale,
+    rows: RecordBatch,
+    selection_revision: u64,
+}
+
 impl GeoFit {
     /// Whether the plot clips its marks to its rectangle, because it fits a box or its data, or
     /// its graticule labels the rectangle.
     pub(crate) fn clip(&self) -> bool {
         self.clip
+    }
+
+    /// Whether this plot uses separable orthogonal scales that support cached GPU adjustments.
+    pub(crate) fn is_orthogonal(&self) -> bool {
+        self.projection.projector().orthogonal().is_some()
+    }
+
+    /// The separable pixel-output `[x_scale, y_scale]` for an orthogonal geo plot.
+    pub(crate) fn orthogonal_scales(&self) -> Option<[avenger_scales::scales::ConfiguredScale; 2]> {
+        let ortho = self.projection.projector().orthogonal()?;
+        Some(avenger_coords::orthogonal_geo_scales(&ortho, self.size))
     }
 
     /// The fitted projector of the plot.
@@ -610,6 +635,224 @@ impl GeoFit {
         }
         Ok(Some((kept, [x, y])))
     }
+}
+
+fn adjustment_in_bounds(adj: avenger_common::types::LinearScaleAdjustment) -> bool {
+    let s = adj.scale.abs();
+    adj.scale.is_finite()
+        && adj.offset.is_finite()
+        && (1e-4..=1e4).contains(&s)
+        && adj.offset.abs() <= 1e6
+}
+
+fn slice_masks(
+    masks: &BTreeMap<Channel, Vec<Vec<bool>>>,
+    kept: &[u32],
+) -> BTreeMap<Channel, Vec<Vec<bool>>> {
+    masks
+        .iter()
+        .map(|(ch, ch_masks)| {
+            let sliced = ch_masks
+                .iter()
+                .map(|mask| kept.iter().map(|&idx| mask[idx as usize]).collect())
+                .collect();
+            (*ch, sliced)
+        })
+        .collect()
+}
+
+/// Evaluate or reuse a cached `SceneSymbolMark` on an orthogonal geo plot.
+pub(crate) fn symbols_cached(
+    rows: &LayerRows,
+    fit: &GeoFit,
+    cache: &mut Option<CachedGeoSymbolLayer>,
+    selection_revision: u64,
+) -> Result<Vec<Drawn>> {
+    use avenger_common::value::ScalarOrArray;
+    use avenger_scales::scales::geo::{LongitudeScale, MERCATOR_MAX_LAT};
+
+    let Some([cur_x, cur_y]) = fit.orthogonal_scales() else {
+        *cache = None;
+        let located = fit.locate(rows)?;
+        let (table, points, masks) = match located {
+            Some((kept, pts)) => {
+                if kept.len() != rows.len() {
+                    (rows.rows(&kept)?, pts, slice_masks(&rows.masks, &kept))
+                } else {
+                    (rows.table.clone(), pts, rows.masks.clone())
+                }
+            }
+            None => (
+                rows.table.clone(),
+                [Vec::new(), Vec::new()],
+                rows.masks.clone(),
+            ),
+        };
+        let owned_rows = LayerRows {
+            table,
+            canvas: rows.canvas,
+            chart: rows.chart,
+            layer: rows.layer,
+            mark: rows.mark,
+            style: rows.style,
+            styles: rows.styles,
+            node: rows.node,
+            variants: rows.variants,
+            partition: rows.partition,
+            scales: rows.scales.clone(),
+            masks,
+            kinds: rows.kinds.clone(),
+            engine: rows.engine,
+            size: rows.size,
+            name: rows.name.clone(),
+        };
+        return marks(
+            &owned_rows,
+            &geo_layer::Mark::Symbol(proto::GeoSymbolMark::default()),
+            fit,
+            Some(points),
+        );
+    };
+
+    if let Some(cached) = cache.as_ref() {
+        if cached.selection_revision == selection_revision {
+            let x_res = if cached.x_scale.scale_impl.scale_type() == "longitude"
+                && cur_x.scale_impl.scale_type() == "longitude"
+            {
+                LongitudeScale::adjust_wrapped(&cached.x_scale, &cur_x).ok()
+            } else {
+                cached.x_scale.adjust(&cur_x).ok().map(|adj| (adj, None))
+            };
+            let y_res = cached.y_scale.adjust(&cur_y).ok();
+            if let (Some((x_adj, x_wrap)), Some(y_adj)) = (x_res, y_res) {
+                if adjustment_in_bounds(x_adj) && adjustment_in_bounds(y_adj) {
+                    let mut mark = cached.mark.clone();
+                    mark.clip = fit.clip();
+                    mark.x_adjustment = if x_adj.scale == 1.0 && x_adj.offset == 0.0 {
+                        None
+                    } else {
+                        Some(x_adj)
+                    };
+                    mark.y_adjustment = if y_adj.scale == 1.0 && y_adj.offset == 0.0 {
+                        None
+                    } else {
+                        Some(y_adj)
+                    };
+                    mark.x_wrap = x_wrap;
+                    return Ok(vec![Drawn {
+                        paint_rows: crate::marks::PaintRows::All,
+                        mark: mark.into(),
+                        rows: cached.rows.clone(),
+                    }]);
+                }
+            }
+        }
+    }
+
+    let Some((lon_arr, lat_arr)) = places_arrays(rows)? else {
+        *cache = None;
+        return Ok(vec![Drawn {
+            paint_rows: crate::marks::PaintRows::All,
+            mark: symbol_mark(
+                rows,
+                ScalarOrArray::new_array(Vec::new()),
+                ScalarOrArray::new_array(Vec::new()),
+            )?
+            .into(),
+            rows: rows.table.clone(),
+        }]);
+    };
+
+    let xs = cur_x.scale(&lon_arr)?;
+    let ys = cur_y.scale(&lat_arr)?;
+    let xs_f32 = xs.as_primitive::<Float32Type>();
+    let ys_f32 = ys.as_primitive::<Float32Type>();
+    let is_mercator = cur_y.scale_impl.scale_type() == "mercator_lat";
+    let lat_f64 = is_mercator
+        .then(|| cast(&lat_arr, &DataType::Float64))
+        .transpose()?;
+    let lat_vals = lat_f64
+        .as_ref()
+        .map(|arr| arr.as_primitive::<Float64Type>());
+
+    let len = rows.len();
+    let row_ok = |i: usize| {
+        if !xs_f32.is_valid(i) || !ys_f32.is_valid(i) {
+            return false;
+        }
+        let (x, y) = (xs_f32.value(i), ys_f32.value(i));
+        if !x.is_finite() || !y.is_finite() {
+            return false;
+        }
+        if let Some(lv) = lat_vals {
+            if lv.value(i).abs() > MERCATOR_MAX_LAT {
+                return false;
+            }
+        }
+        true
+    };
+
+    let all_ok = (0..len).all(row_ok);
+    let (filtered_table, x_vec, y_vec, kept_indices) = if all_ok {
+        (
+            rows.table.clone(),
+            xs_f32.values().to_vec(),
+            ys_f32.values().to_vec(),
+            None,
+        )
+    } else {
+        let mut kept = Vec::with_capacity(len);
+        let mut x_vec = Vec::with_capacity(len);
+        let mut y_vec = Vec::with_capacity(len);
+        for i in 0..len {
+            if row_ok(i) {
+                kept.push(i as u32);
+                x_vec.push(xs_f32.value(i));
+                y_vec.push(ys_f32.value(i));
+            }
+        }
+        let table = rows.rows(&kept)?;
+        (table, x_vec, y_vec, Some(kept))
+    };
+
+    let filtered_rows = kept_indices.as_deref().map(|kept| LayerRows {
+        table: filtered_table.clone(),
+        canvas: rows.canvas,
+        chart: rows.chart,
+        layer: rows.layer,
+        mark: rows.mark,
+        style: rows.style,
+        styles: rows.styles,
+        node: rows.node,
+        variants: rows.variants,
+        partition: rows.partition,
+        scales: rows.scales.clone(),
+        masks: slice_masks(&rows.masks, kept),
+        kinds: rows.kinds.clone(),
+        engine: rows.engine,
+        size: rows.size,
+        name: rows.name.clone(),
+    });
+    let build_rows = filtered_rows.as_ref().unwrap_or(rows);
+    let mut mark = symbol_mark(
+        build_rows,
+        ScalarOrArray::new_array(x_vec),
+        ScalarOrArray::new_array(y_vec),
+    )?;
+    mark.clip = fit.clip();
+
+    *cache = Some(CachedGeoSymbolLayer {
+        mark: mark.clone(),
+        x_scale: cur_x,
+        y_scale: cur_y,
+        rows: filtered_table.clone(),
+        selection_revision,
+    });
+    Ok(vec![Drawn {
+        paint_rows: crate::marks::PaintRows::All,
+        mark: mark.into(),
+        rows: filtered_table,
+    }])
 }
 
 /// The scene marks of a layer of a geo plot, whose mark is `mark`, in the plot fitted at its size,
@@ -1003,6 +1246,37 @@ fn degrees(rows: &LayerRows, channel: Channel) -> Result<Option<Vec<f64>>> {
         true => vec![values.value(0); len],
         false => values.values().to_vec(),
     }))
+}
+
+/// The values of the encoding of `channel` as a Float64 Arrow array matching `rows.len()`.
+fn degrees_array(rows: &LayerRows, channel: Channel) -> Result<Option<ArrayRef>> {
+    let Some(value) = (rows.encoding(channel)).and_then(|encoding| encoding.kind.as_ref()) else {
+        return Ok(None);
+    };
+    let values: ArrayRef = match value {
+        encoding::Kind::DirectField(name) | encoding::Kind::ScaledField(name) => rows
+            .column(name)
+            .expect("a valid layer's table or partition has its columns"),
+        encoding::Kind::DirectValue(value) | encoding::Kind::ScaledValue(value) => {
+            rows.chart.value(value).clone()
+        }
+    };
+    let values = cast(&values, &DataType::Float64)?;
+    let len = rows.len();
+    if values.len() == 1 && len != 1 {
+        let v = values.as_primitive::<Float64Type>().value(0);
+        return Ok(Some(Arc::new(arrow::array::Float64Array::from(vec![
+            v;
+            len
+        ]))));
+    }
+    Ok(Some(values))
+}
+
+fn places_arrays(rows: &LayerRows) -> Result<Option<(ArrayRef, ArrayRef)>> {
+    let lon = degrees_array(rows, Channel::Longitude)?;
+    let lat = degrees_array(rows, Channel::Latitude)?;
+    Ok(lon.zip(lat))
 }
 
 /// The longitude and the latitude of each row of the layer, or `None` for a layer without them.

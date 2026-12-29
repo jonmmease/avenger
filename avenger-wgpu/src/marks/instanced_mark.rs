@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use avenger_common::types::LinearScaleAdjustment;
+use avenger_common::types::{LinearScaleAdjustment, WrapAdjustment};
 use avenger_scenegraph::marks::group::Clip;
 
 use crate::target::PassTarget;
@@ -40,6 +40,7 @@ pub trait InstancedMarkShader {
 pub struct InstancedMarkParams {
     pub x_adjustment: Option<LinearScaleAdjustment>,
     pub y_adjustment: Option<LinearScaleAdjustment>,
+    pub x_wrap: Option<WrapAdjustment>,
     pub origin: [f32; 2],
     pub clip: Clip,
 }
@@ -50,7 +51,8 @@ pub struct MarkUniform {
     pub adjustment_scale: [f32; 2],
     pub adjustment_offset: [f32; 2],
     pub origin: [f32; 2],
-    pub _pad: [f32; 2],
+    pub x_wrap_center: f32,
+    pub x_wrap_period: f32,
 }
 
 pub struct InstancedMarkRenderer {
@@ -97,7 +99,8 @@ impl InstancedMarkRenderer {
             adjustment_scale: [1.0, 1.0],
             adjustment_offset: [0.0, 0.0],
             origin: [0.0, 0.0],
-            _pad: [0.0, 0.0],
+            x_wrap_center: 0.0,
+            x_wrap_period: 0.0,
         };
 
         let mark_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -209,11 +212,16 @@ impl InstancedMarkRenderer {
             params.x_adjustment.map(|a| a.offset).unwrap_or(0.0),
             params.y_adjustment.map(|a| a.offset).unwrap_or(0.0),
         ];
+        let (x_wrap_center, x_wrap_period) = params
+            .x_wrap
+            .filter(|w| w.period > 0.0 && w.period.is_finite())
+            .map_or((0.0, 0.0), |w| (w.center, w.period));
         let mark_uniform = MarkUniform {
             adjustment_scale,
             adjustment_offset,
             origin: params.origin,
-            _pad: [0.0, 0.0],
+            x_wrap_center,
+            x_wrap_period,
         };
 
         let temp_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {

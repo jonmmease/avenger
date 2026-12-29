@@ -3,7 +3,7 @@ use std::sync::Arc;
 use avenger_color::{ColorOrGradient, Gradient};
 use avenger_common::pattern::{PatternFill, PatternFills};
 use avenger_common::{
-    types::{LinearScaleAdjustment, PathTransform, SymbolShape},
+    types::{LinearScaleAdjustment, PathTransform, SymbolShape, WrapAdjustment},
     value::{ScalarOrArray, ScalarOrArrayValue},
 };
 use educe::Educe;
@@ -41,21 +41,39 @@ pub struct SceneSymbolMark {
     pub zindex: Option<i32>,
     pub x_adjustment: Option<LinearScaleAdjustment>,
     pub y_adjustment: Option<LinearScaleAdjustment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_wrap: Option<WrapAdjustment>,
 }
 
 impl SceneSymbolMark {
     pub fn x_iter(&self) -> Box<dyn Iterator<Item = f32> + '_> {
-        if let Some(adjustment) = self.x_adjustment {
-            let scale = adjustment.scale;
-            let offset = adjustment.offset;
-            Box::new(
+        match (self.x_adjustment, self.x_wrap) {
+            (Some(adjustment), Some(wrap)) => {
+                let scale = adjustment.scale;
+                let offset = adjustment.offset;
+                Box::new(
+                    self.x
+                        .as_iter(self.len as usize, self.indices.as_ref())
+                        .map(move |x| wrap.apply(scale * x + offset)),
+                )
+            }
+            (Some(adjustment), None) => {
+                let scale = adjustment.scale;
+                let offset = adjustment.offset;
+                Box::new(
+                    self.x
+                        .as_iter(self.len as usize, self.indices.as_ref())
+                        .map(move |x| scale * x + offset),
+                )
+            }
+            (None, Some(wrap)) => Box::new(
                 self.x
-                    .as_iter(self.len as usize, self.indices.as_ref())
-                    .map(move |x| scale * x + offset),
-            )
-        } else {
-            self.x
-                .as_iter_owned(self.len as usize, self.indices.as_ref())
+                    .as_iter_owned(self.len as usize, self.indices.as_ref())
+                    .map(move |x| wrap.apply(x)),
+            ),
+            (None, None) => self
+                .x
+                .as_iter_owned(self.len as usize, self.indices.as_ref()),
         }
     }
 
@@ -216,6 +234,7 @@ impl Default for SceneSymbolMark {
             zindex: None,
             x_adjustment: None,
             y_adjustment: None,
+            x_wrap: None,
         }
     }
 }

@@ -112,8 +112,15 @@ impl GeoPlots {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct CachedGeoSymbolLayer;
+
 impl GeoFit {
     pub(crate) fn clip(&self) -> bool {
+        match *self {}
+    }
+
+    pub(crate) fn is_orthogonal(&self) -> bool {
         match *self {}
     }
 
@@ -124,6 +131,15 @@ impl GeoFit {
     pub(crate) fn locate(&self, _rows: &LayerRows) -> Result<Option<Located>> {
         match *self {}
     }
+}
+
+pub(crate) fn symbols_cached(
+    _rows: &LayerRows,
+    fit: &GeoFit,
+    _cache: &mut Option<CachedGeoSymbolLayer>,
+    _selection_revision: u64,
+) -> Result<Vec<Drawn>> {
+    match *fit {}
 }
 
 pub(crate) fn marks(
