@@ -321,15 +321,16 @@ async fn type_tests_are_boolean_values_for_each_call() {
 }
 
 #[test]
-fn only_a_type_parameter_can_be_tested() {
-    for lhs in ["v", "Unknown", "v + 1", "v.x"] {
+fn runtime_type_tests_and_invalid_type_test_operands() {
+    // Unknown identifier fails, non-generic zero-overlap fails, and invalid field access fails.
+    for lhs in ["Unknown", "v + 1", "v.x"] {
         let sql = format!("CREATE FUNCTION f<T>(v T) AS ({lhs} IS DATE); FROM t |> SELECT f(x)");
         let errors = pass::errors(&sql);
-        assert!(
-            errors.iter().any(|e| e.0.contains("type parameter")),
-            "{sql}: {errors:?}"
-        );
+        assert!(!errors.is_empty(), "{sql}: expected an error");
     }
+    // Testing a generic value parameter `v: T` against a non-overlapping type is valid at runtime.
+    let sql = "CREATE FUNCTION f<T>(v T) AS (v IS DATE); FROM t |> SELECT f(x)";
+    assert!(pass::errors(sql).is_empty(), "{:?}", pass::errors(sql));
 }
 
 #[test]
