@@ -408,6 +408,10 @@ async fn plans_decode_their_scales_without_registration() {
     };
     let original = [
         at(&LinearScale),
+        at(&avenger_scales::scales::geo::MercatorLatScale),
+        at(&avenger_scales::scales::geo::MillerLatScale),
+        at(&avenger_scales::scales::geo::SinLatScale),
+        at(&avenger_scales::scales::geo::LongitudeScale::default()),
         at(&OffsetScale { offset: 10.0 }),
         at(&OffsetScale { offset: 20.0 }),
     ];
@@ -417,19 +421,18 @@ async fn plans_decode_their_scales_without_registration() {
         .collect();
     assert_eq!(original.as_slice(), restored.as_slice());
     // The configuration of a scale is part of its function's identity.
-    assert_ne!(restored[1], restored[2]);
+    assert_ne!(restored[5], restored[6]);
     let mut values = Vec::new();
     for expr in restored {
         values.push(evaluate_scalar(expr).await.unwrap());
     }
-    assert_eq!(
-        values,
-        [
-            ScalarValue::Float32(Some(25.0)),
-            ScalarValue::Float64(Some(10.25)),
-            ScalarValue::Float64(Some(20.25))
-        ]
-    );
+    assert_eq!(values[0], ScalarValue::Float32(Some(25.0)));
+    assert_eq!(values[4], ScalarValue::Float32(Some(25.0)));
+    assert_eq!(values[5], ScalarValue::Float64(Some(10.25)));
+    assert_eq!(values[6], ScalarValue::Float64(Some(20.25)));
+    for value in &values[1..4] {
+        assert!(matches!(value, ScalarValue::Float32(Some(v)) if v.is_finite()));
+    }
 }
 
 #[test]

@@ -2,6 +2,7 @@ pub mod band;
 pub mod coerce;
 pub mod domain_summary;
 pub mod fitting;
+pub mod geo;
 pub mod linear;
 pub mod log;
 pub mod nested_band;
