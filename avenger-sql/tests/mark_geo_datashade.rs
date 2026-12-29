@@ -607,3 +607,55 @@ FROM pts |> AGGREGATE mark_geo_datashade(lon, lat, scatter_threshold => 0) AS ch
     let chart = first_chart(&batches[0], "chart");
     let _ = eval_chart(chart);
 }
+
+#[tokio::test]
+async fn regional_viewport_settle_does_not_expand_domain() {
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("lon", DataType::Float64, true),
+            Field::new("lat", DataType::Float64, true),
+        ])),
+        vec![
+            Arc::new(Float64Array::from(vec![-74.26, -74.0, -73.76])),
+            Arc::new(Float64Array::from(vec![40.5, 40.7, 40.9])),
+        ],
+    )
+    .unwrap();
+    let catalog = catalog_with("nyc", batch);
+    let sql = "
+IMPORT MODULE avenger.raster.mark_geo_datashade;
+FROM nyc |> AGGREGATE mark_geo_datashade(lon, lat, scatter_threshold => 0) AS chart
+";
+
+    // Unzoomed mount viewport and wider viewport both stay pinned to exact data extent.
+    for (lon_vp, lat_vp) in [
+        (("-74.26", "-73.76"), ("40.9", "40.5")),
+        (("-74.4", "-73.6"), ("41.0", "40.4")),
+    ] {
+        let chart = run_with_geo_viewport(&catalog, sql, (600.0, 320.0), lon_vp, lat_vp).await;
+        let meta = geo_raster_meta(&chart);
+        assert_eq!(meta.lon_domain, vec![-74.26, -73.76], "{lon_vp:?} {lat_vp:?}");
+        assert_eq!(meta.lat_domain, vec![40.5, 40.9], "{lon_vp:?} {lat_vp:?}");
+    }
+
+    // Zoomed-in viewport near the edge never expands past the dataset's regional extent.
+    let zoomed = run_with_geo_viewport(
+        &catalog,
+        sql,
+        (600.0, 320.0),
+        ("-73.9", "-73.7"),
+        ("40.8", "40.6"),
+    )
+    .await;
+    let zmeta = geo_raster_meta(&zoomed);
+    assert!(
+        zmeta.lon_domain[0] >= -74.26 - 1e-9 && zmeta.lon_domain[1] <= -73.76 + 1e-9,
+        "regional lon domain expanded past data extent: {:?}",
+        zmeta.lon_domain
+    );
+    assert!(
+        zmeta.lat_domain[0] >= 40.5 - 1e-9 && zmeta.lat_domain[1] <= 40.9 + 1e-9,
+        "regional lat domain expanded past data extent: {:?}",
+        zmeta.lat_domain
+    );
+}

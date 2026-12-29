@@ -256,17 +256,24 @@ CREATE PRIVATE FUNCTION _snap_geo_lon(
         |> EXTEND
              vp[OFFSET(0)] AS v0,
              vp[OFFSET(1)] AS v1,
+             IF(full_dom IS NULL, CAST(NULL AS FLOAT64), full_dom[OFFSET(0)]) AS f0,
+             IF(full_dom IS NULL, CAST(NULL AS FLOAT64), full_dom[OFFSET(1)]) AS f1,
              IF(prev_dom IS NULL, CAST(NULL AS FLOAT64), prev_dom[OFFSET(0)]) AS p0,
              IF(prev_dom IS NULL, CAST(NULL AS FLOAT64), prev_dom[OFFSET(1)]) AS p1,
              _geo_lon_to_x(360.0, proj) AS period_ux
         |> EXTEND
              v1 - v0 AS v_span,
+             f1 - f0 AS f_span,
+             COALESCE(full_dom IS NOT NULL AND f1 - f0 > 0.0 AND f1 - f0 < 270.0, FALSE) AS is_regional,
              IF(step > 0.0, GREATEST(1, LEAST(max_bins, CAST(ROUND(period_ux / step) AS INT64))), init_bins) AS full_n
         |> EXTEND
+             IF(is_regional, ROUND((0.5 * (v0 + v1) - 0.5 * (f0 + f1)) / 360.0) * 360.0, 0.0) AS f_shift,
              IF(p0 IS NOT NULL AND p1 IS NOT NULL, ROUND((0.5 * (p0 + p1) - 0.5 * (v0 + v1)) / 360.0) * 360.0, 0.0) AS shift,
              _geo_lon_to_x(v_span, proj) AS v_span_ux,
              IF(step > 0.0, _geo_x_to_lon(step, proj), 0.0) AS step_deg
         |> EXTEND
+             f0 + f_shift AS fb0,
+             f1 + f_shift AS fb1,
              v0 + shift AS v0_s,
              v1 + shift AS v1_s,
              GREATEST(0.0, LEAST(0.15 * v_span, 0.5 * (360.0 - v_span))) AS pad,
@@ -274,45 +281,68 @@ CREATE PRIVATE FUNCTION _snap_geo_lon(
                v_span < 360.0 AND step > 0.0 AND v_span_ux * 1.35 / step <= CAST(max_bins - 2 AS FLOAT64),
                0.05 * v_span,
                0.0
-             ) AS refill_margin
+             ) AS refill_margin,
+             IF(
+               full_dom IS NOT NULL AND f_span > 0.0 AND step > 0.0,
+               GREATEST(1, LEAST(max_bins, CAST(ROUND(_geo_lon_to_x(f_span, proj) / step) AS INT64))),
+               init_bins
+             ) AS data_n
         |> EXTEND
+             (is_regional AND v0 <= fb0 + 1e-6 AND v1 >= fb1 - 1e-6)
+               OR COALESCE(full_dom IS NOT NULL AND f_span > 0.0 AND v_span < 360.0 AND v0 <= f0 + 1e-6 AND v1 >= f1 - 1e-6, FALSE) AS covers_full,
+             IF(is_regional, GREATEST(v0 - pad, fb0), v0 - pad) AS lo_pad,
+             IF(is_regional, LEAST(v1 + pad, fb1), v1 + pad) AS hi_pad,
+             IF(is_regional, GREATEST(v0, fb0), v0) AS lo_tight,
+             IF(is_regional, LEAST(v1, fb1), v1) AS hi_tight,
              ((step > 0.0 AND prev_step > 0.0 AND step = prev_step) OR COALESCE(prev_in_scatter, FALSE))
                AND prev_bins IS NOT NULL AND prev_bins >= 1 AND prev_bins <= max_bins
                AND p0 IS NOT NULL AND p1 IS NOT NULL AND v_span > 0.0 AND v_span < 360.0
-               AND p0 <= v0_s - refill_margin + step_deg * 1e-6
-               AND p1 >= v1_s + refill_margin - step_deg * 1e-6
+               AND p0 <= IF(is_regional, GREATEST(v0_s - refill_margin, fb0), v0_s - refill_margin) + step_deg * 1e-6
+               AND p1 >= IF(is_regional, LEAST(v1_s + refill_margin, fb1), v1_s + refill_margin) - step_deg * 1e-6
+               AND (NOT is_regional OR (p0 >= fb0 - 1e-6 AND p1 <= fb1 + 1e-6))
                AND (p1 - p0) <= 360.0 + step_deg * 1e-6 AS can_reuse,
              ((step > 0.0 AND prev_step > 0.0 AND step = prev_step) OR COALESCE(prev_in_scatter, FALSE))
                AND prev_dom IS NOT NULL AND prev_dom[OFFSET(0)] = -180.0 AND prev_dom[OFFSET(1)] = 180.0
-               AND prev_bins = full_n AS can_reuse_full
+               AND prev_bins = full_n AS can_reuse_full,
+             ((step > 0.0 AND prev_step > 0.0 AND step = prev_step) OR COALESCE(prev_in_scatter, FALSE))
+               AND is_regional AND prev_dom IS NOT NULL
+               AND ABS(prev_dom[OFFSET(0)] - fb0) <= 1e-9
+               AND ABS(prev_dom[OFFSET(1)] - fb1) <= 1e-9
+               AND prev_bins = data_n AS can_reuse_data
         |> EXTEND
-             IF(step > 0.0, FLOOR(_geo_lon_to_x(v0 - pad, proj) / step) * step, CAST(NULL AS FLOAT64)) AS u0_pad,
-             IF(step > 0.0, CEIL(_geo_lon_to_x(v1 + pad, proj) / step) * step, CAST(NULL AS FLOAT64)) AS u1_pad_raw,
-             IF(step > 0.0, FLOOR(_geo_lon_to_x(v0, proj) / step) * step, CAST(NULL AS FLOAT64)) AS u0_tight,
-             IF(step > 0.0, CEIL(_geo_lon_to_x(v1, proj) / step) * step, CAST(NULL AS FLOAT64)) AS u1_tight_raw
+             IF(step > 0.0, FLOOR(_geo_lon_to_x(lo_pad, proj) / step) * step, CAST(NULL AS FLOAT64)) AS u0_pad,
+             IF(step > 0.0, CEIL(_geo_lon_to_x(hi_pad, proj) / step) * step, CAST(NULL AS FLOAT64)) AS u1_pad_raw,
+             IF(step > 0.0, FLOOR(_geo_lon_to_x(lo_tight, proj) / step) * step, CAST(NULL AS FLOAT64)) AS u0_tight,
+             IF(step > 0.0, CEIL(_geo_lon_to_x(hi_tight, proj) / step) * step, CAST(NULL AS FLOAT64)) AS u1_tight_raw
         |> EXTEND
              IF(u1_pad_raw <= u0_pad, u0_pad + step, u1_pad_raw) AS u1_pad,
              IF(u1_tight_raw <= u0_tight, u0_tight + step, u1_tight_raw) AS u1_tight
         |> EXTEND
-             IF(step > 0.0, CAST(ROUND((u1_pad - u0_pad) / step) AS INT64), CAST(NULL AS INT64)) AS n_pad,
-             IF(step > 0.0, CAST(ROUND((u1_tight - u0_tight) / step) AS INT64), CAST(NULL AS INT64)) AS n_tight,
-             _geo_x_to_lon(u0_pad, proj) AS s0_pad,
-             _geo_x_to_lon(u1_pad, proj) AS s1_pad,
-             _geo_x_to_lon(u0_tight, proj) AS s0_tight,
-             _geo_x_to_lon(u1_tight, proj) AS s1_tight
-        |> EXTEND n_pad IS NOT NULL AND n_pad >= 1 AND n_pad <= max_bins AND (s1_pad - s0_pad) < 360.0 AS use_pad
+             IF(step > 0.0, GREATEST(1, LEAST(max_bins, CAST(ROUND((u1_pad - u0_pad) / step) AS INT64))), CAST(NULL AS INT64)) AS n_pad,
+             IF(step > 0.0, GREATEST(1, LEAST(max_bins, CAST(ROUND((u1_tight - u0_tight) / step) AS INT64))), CAST(NULL AS INT64)) AS n_tight,
+             IF(step > 0.0, (u1_pad - u0_pad) / step <= CAST(max_bins AS FLOAT64) + 0.5, FALSE) AS pad_fits,
+             IF(is_regional, GREATEST(fb0, _geo_x_to_lon(u0_pad, proj)), _geo_x_to_lon(u0_pad, proj)) AS s0_pad,
+             IF(is_regional, LEAST(fb1, _geo_x_to_lon(u1_pad, proj)), _geo_x_to_lon(u1_pad, proj)) AS s1_pad,
+             IF(is_regional, GREATEST(fb0, _geo_x_to_lon(u0_tight, proj)), _geo_x_to_lon(u0_tight, proj)) AS s0_tight,
+             IF(is_regional, LEAST(fb1, _geo_x_to_lon(u1_tight, proj)), _geo_x_to_lon(u1_tight, proj)) AS s1_tight
+        |> EXTEND pad_fits AND n_pad IS NOT NULL AND n_pad >= 1 AND n_pad <= max_bins AND (s1_pad - s0_pad) < 360.0 AS use_pad
         |> EXTEND
              IF(use_pad, s0_pad, s0_tight) AS s0,
              IF(use_pad, s1_pad, s1_tight) AS s1,
              IF(use_pad, n_pad, n_tight) AS n
         |> SELECT CASE
+             WHEN covers_full THEN IF(
+               can_reuse_data,
+               STRUCT(prev_dom AS dom, prev_bins AS bins),
+               STRUCT([fb0, fb1] AS dom, data_n AS bins)
+             )
              WHEN v_span >= 360.0 THEN IF(
                can_reuse_full,
                STRUCT(prev_dom AS dom, prev_bins AS bins),
                STRUCT([-180.0, 180.0] AS dom, full_n AS bins)
              )
              WHEN can_reuse THEN STRUCT(prev_dom AS dom, prev_bins AS bins)
-             WHEN step > 0.0 AND v_span > 0.0 AND n IS NOT NULL AND n >= 1 AND n <= max_bins AND (s1 - s0) < 360.0 THEN
+             WHEN step > 0.0 AND v_span > 0.0 AND s0 < s1 AND n IS NOT NULL AND n >= 1 AND n <= max_bins AND (s1 - s0) < 360.0 THEN
                STRUCT([s0, s1] AS dom, n AS bins)
              ELSE STRUCT([-180.0, 180.0] AS dom, full_n AS bins)
            END
@@ -351,6 +381,12 @@ CREATE PRIVATE FUNCTION _snap_geo_lat(
            GREATEST(v0, COALESCE(f0, -max_uy)) AS vis_lo,
            LEAST(v1, COALESCE(f1, max_uy)) AS vis_hi,
            COALESCE(v0 > f0 OR v1 < f1, FALSE) AS is_zoomed,
+           COALESCE(full_dom IS NOT NULL AND f0 IS NOT NULL AND f1 IS NOT NULL AND f1 > f0 AND v0 <= f0 + 1e-6 AND v1 >= f1 - 1e-6, FALSE) AS covers_full,
+           IF(
+             full_dom IS NOT NULL AND f0 IS NOT NULL AND f1 IS NOT NULL AND f1 > f0 AND step > 0.0,
+             GREATEST(1, LEAST(max_bins, CAST(ROUND((f1 - f0) / step) AS INT64))),
+             init_bins
+           ) AS data_n,
            COALESCE(f0, -max_uy) AS bound_lo,
            COALESCE(f1, max_uy) AS bound_hi
       |> EXTEND
@@ -366,15 +402,20 @@ CREATE PRIVATE FUNCTION _snap_geo_lat(
              AND prev_bins IS NOT NULL AND prev_bins >= 1 AND prev_bins <= max_bins
              AND p0 IS NOT NULL AND p1 IS NOT NULL AND vis_lo < vis_hi
              AND p0 <= need_lo + COALESCE(step, 0.0) * 1e-6 AND p1 >= need_hi - COALESCE(step, 0.0) * 1e-6
-             AND (is_zoomed OR (p0 >= v0 - COALESCE(step, 0.0) * 1e-6 AND p1 <= v1 + COALESCE(step, 0.0) * 1e-6)) AS can_reuse
+             AND (is_zoomed OR (p0 >= v0 - COALESCE(step, 0.0) * 1e-6 AND p1 <= v1 + COALESCE(step, 0.0) * 1e-6)) AS can_reuse,
+           ((step > 0.0 AND prev_step > 0.0 AND step = prev_step) OR COALESCE(prev_in_scatter, FALSE))
+             AND full_dom IS NOT NULL AND prev_dom IS NOT NULL
+             AND ABS(prev_dom[OFFSET(0)] - full_dom[OFFSET(0)]) <= 1e-9
+             AND ABS(prev_dom[OFFSET(1)] - full_dom[OFFSET(1)]) <= 1e-9
+             AND prev_bins = data_n AS can_reuse_data
       |> EXTEND
-           IF(step > 0.0, GREATEST(COALESCE(-max_uy, -1e308), FLOOR(GREATEST(v0 - pad, bound_lo) / step) * step), CAST(NULL AS FLOAT64)) AS s0_pad,
-           IF(step > 0.0, LEAST(COALESCE(max_uy, 1e308), CEIL(LEAST(v1 + pad, bound_hi) / step) * step), CAST(NULL AS FLOAT64)) AS s1_pad_raw,
-           IF(step > 0.0, GREATEST(COALESCE(-max_uy, -1e308), FLOOR(vis_lo / step) * step), CAST(NULL AS FLOAT64)) AS s0_tight,
-           IF(step > 0.0, LEAST(COALESCE(max_uy, 1e308), CEIL(vis_hi / step) * step), CAST(NULL AS FLOAT64)) AS s1_tight_raw
+           IF(step > 0.0, GREATEST(COALESCE(bound_lo, -max_uy, -1e308), FLOOR(GREATEST(v0 - pad, bound_lo) / step) * step), CAST(NULL AS FLOAT64)) AS s0_pad,
+           IF(step > 0.0, LEAST(COALESCE(bound_hi, max_uy, 1e308), CEIL(LEAST(v1 + pad, bound_hi) / step) * step), CAST(NULL AS FLOAT64)) AS s1_pad_raw,
+           IF(step > 0.0, GREATEST(COALESCE(bound_lo, -max_uy, -1e308), FLOOR(vis_lo / step) * step), CAST(NULL AS FLOAT64)) AS s0_tight,
+           IF(step > 0.0, LEAST(COALESCE(bound_hi, max_uy, 1e308), CEIL(vis_hi / step) * step), CAST(NULL AS FLOAT64)) AS s1_tight_raw
       |> EXTEND
-           IF(s1_pad_raw <= s0_pad, LEAST(COALESCE(max_uy, 1e308), s0_pad + step), s1_pad_raw) AS s1_pad,
-           IF(s1_tight_raw <= s0_tight, LEAST(COALESCE(max_uy, 1e308), s0_tight + step), s1_tight_raw) AS s1_tight
+           IF(s1_pad_raw <= s0_pad, LEAST(COALESCE(bound_hi, max_uy, 1e308), s0_pad + step), s1_pad_raw) AS s1_pad,
+           IF(s1_tight_raw <= s0_tight, LEAST(COALESCE(bound_hi, max_uy, 1e308), s0_tight + step), s1_tight_raw) AS s1_tight
       |> EXTEND
            IF(step > 0.0, GREATEST(1, LEAST(max_bins, CAST(ROUND((s1_pad - s0_pad) / step) AS INT64))), CAST(NULL AS INT64)) AS n_pad,
            IF(step > 0.0, GREATEST(1, LEAST(max_bins, CAST(ROUND((s1_tight - s0_tight) / step) AS INT64))), CAST(NULL AS INT64)) AS n_tight,
@@ -383,15 +424,17 @@ CREATE PRIVATE FUNCTION _snap_geo_lat(
            IF(pad_fits, s0_pad, s0_tight) AS s0,
            IF(pad_fits, s1_pad, s1_tight) AS s1,
            IF(pad_fits, n_pad, n_tight) AS n
-      |> SELECT IF(
-           can_reuse,
-           STRUCT(prev_dom AS dom, prev_bins AS bins),
-           IF(
-             step > 0.0 AND vis_lo < vis_hi AND s0 < s1 AND n IS NOT NULL AND n >= 1 AND n <= max_bins,
-             STRUCT([_geo_y_to_lat(s0, proj), _geo_y_to_lat(s1, proj)] AS dom, n AS bins),
-             STRUCT(COALESCE(vp, full_dom) AS dom, init_bins AS bins)
+      |> SELECT CASE
+           WHEN covers_full THEN IF(
+             can_reuse_data,
+             STRUCT(prev_dom AS dom, prev_bins AS bins),
+             STRUCT(full_dom AS dom, data_n AS bins)
            )
-         )
+           WHEN can_reuse THEN STRUCT(prev_dom AS dom, prev_bins AS bins)
+           WHEN step > 0.0 AND vis_lo < vis_hi AND s0 < s1 AND n IS NOT NULL AND n >= 1 AND n <= max_bins THEN
+             STRUCT([_geo_y_to_lat(s0, proj), _geo_y_to_lat(s1, proj)] AS dom, n AS bins)
+           ELSE STRUCT(COALESCE(vp, full_dom) AS dom, init_bins AS bins)
+         END
     )
   )
 );
