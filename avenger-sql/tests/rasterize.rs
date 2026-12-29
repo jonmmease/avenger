@@ -1279,3 +1279,147 @@ async fn auto_fitted_rasterize_empty_input() {
     let total_rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
     assert_eq!(total_rows, 0);
 }
+
+#[tokio::test]
+async fn geo_rasterize_wraps_antimeridian_filters_poles_and_sets_coord() {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("grp", DataType::Utf8, false),
+        Field::new("lon", DataType::Float64, false),
+        Field::new("lat", DataType::Float64, false),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(StringArray::from(vec!["a", "a", "a", "b"])),
+            Arc::new(Float64Array::from(vec![175.0, -175.0, 145.0, 0.0])),
+            Arc::new(Float64Array::from(vec![10.0, 10.0, -20.0, 89.0])),
+        ],
+    )
+    .unwrap();
+    let catalog = catalog_with("geo_pts", batch);
+
+    // 1. Default projection is 'mercator' (EPSG:3857); unwrapped [140, 220] wraps -175 -> 185;
+    //    explicit [-90, 90] latitude_domain clamps safely to ±MERCATOR_MAX_LAT and excludes lat=89.
+    let sql = "FROM geo_pts
+|> AGGREGATE geo_rasterize(
+     COUNT(*),
+     longitude => lon,
+     latitude => lat,
+     width => 4,
+     height => 2,
+     longitude_domain => [140.0, 220.0],
+     latitude_domain => [-90.0, 90.0]
+   ) AS r
+|> SELECT r.coord.kind, r.coord.projection, r.coord.crs, r.latitude_domain, r.values";
+    let b = &run_in(&session(), &catalog, sql).await.unwrap()[0];
+    assert_eq!(
+        ScalarValue::try_from_array(b.column(0), 0)
+            .unwrap()
+            .try_as_str()
+            .flatten(),
+        Some("orthogonal")
+    );
+    assert_eq!(
+        ScalarValue::try_from_array(b.column(1), 0)
+            .unwrap()
+            .try_as_str()
+            .flatten(),
+        Some("mercator")
+    );
+    assert_eq!(
+        ScalarValue::try_from_array(b.column(2), 0)
+            .unwrap()
+            .try_as_str()
+            .flatten(),
+        Some("EPSG:3857")
+    );
+    let lat_dom = col_f64_list(b, 3, 0).unwrap();
+    assert!((lat_dom[0].unwrap() + 85.051_128_779_806_6).abs() < 1e-6);
+    assert!((lat_dom[1].unwrap() - 85.051_128_779_806_6).abs() < 1e-6);
+    assert_eq!(
+        col_i64_list(b, 4, 0),
+        Some(vec![
+            Some(0),
+            Some(1),
+            Some(1),
+            Some(0),
+            Some(1),
+            Some(0),
+            Some(0),
+            Some(0),
+        ])
+    );
+
+    // 2. All 5 orthogonal projection names compile and populate coord correctly.
+    for (proj, expected_crs, expected_total) in [
+        ("mercator", Some("EPSG:3857"), 3_i64),
+        ("equirectangular", Some("OGC:CRS84"), 4),
+        ("miller", None, 4),
+        ("cylindrical_equal_area", None, 4),
+        ("identity", None, 4),
+    ] {
+        let q = format!(
+            "FROM geo_pts
+|> AGGREGATE geo_rasterize(
+     COUNT(*),
+     longitude => lon,
+     latitude => lat,
+     width => 4,
+     height => 2,
+     projection => '{proj}'
+   ) AS r
+|> SELECT r.coord.projection, r.coord.crs, r.values"
+        );
+        let b = &run_in(&session(), &catalog, &q).await.unwrap()[0];
+        assert_eq!(
+            ScalarValue::try_from_array(b.column(0), 0)
+                .unwrap()
+                .try_as_str()
+                .flatten(),
+            Some(proj)
+        );
+        let crs_scalar = ScalarValue::try_from_array(b.column(1), 0).unwrap();
+        assert_eq!(crs_scalar.try_as_str().flatten(), expected_crs, "{proj}");
+        let total: i64 = col_i64_list(b, 2, 0)
+            .unwrap()
+            .into_iter()
+            .flatten()
+            .sum();
+        assert_eq!(total, expected_total, "{proj}");
+    }
+
+    // 3. Unknown projection name is rejected at compile time.
+    let bad = "FROM UNNEST([STRUCT(0.0 AS lon, 0.0 AS lat)])
+|> AGGREGATE geo_rasterize(
+     COUNT(*),
+     longitude => lon,
+     latitude => lat,
+     width => 4,
+     height => 2,
+     projection => 'equal_earth'
+   ) AS r";
+    let errs = errors(bad);
+    assert!(
+        errs.iter().any(|(_, msg)| msg.contains("equal_earth")),
+        "expected projection error, got {errs:?}"
+    );
+
+    // 4. GROUP BY composition + structural compatibility with avenger.raster.GeoRaster<INT64>.
+    let grouped = "IMPORT MODULE avenger.raster.GeoRaster;
+FROM geo_pts
+|> AGGREGATE CAST(
+     geo_rasterize(
+       COUNT(*),
+       longitude => lon,
+       latitude => lat,
+       width => 2,
+       height => 2,
+       projection => 'equirectangular'
+     ) AS GeoRaster<INT64>
+   ) AS r
+   GROUP BY grp
+|> SELECT grp, r.coord.projection, r.values
+|> ORDER BY grp";
+    let b = &run_in(&session(), &catalog, grouped).await.unwrap()[0];
+    assert_eq!(b.num_rows(), 2);
+}

@@ -133,10 +133,19 @@ fn summarize_lat<T: LatTransform>(
     extents: Extents,
 ) -> Result<DomainSummary, AvengerScaleError> {
     let values = cast(values, &DataType::Float64)?;
-    let transformed = values
+    let max_lat = T::max_lat();
+    // Summarize raw degrees (filtering beyond `max_lat`) so strictly monotone cylindrical
+    // projections preserve exact domain endpoints without `forward`/`inverse` round-trip drift.
+    let filtered = values
         .as_primitive::<Float64Type>()
-        .unary::<_, Float64Type>(T::forward);
-    fit::interval_summary(&transformed, extents)
+        .unary::<_, Float64Type>(|lat| {
+            if !lat.is_finite() || lat.abs() > max_lat {
+                f64::NAN
+            } else {
+                lat
+            }
+        });
+    fit::interval_summary(&filtered, extents)
 }
 
 fn fit_domain_lat<T: LatTransform>(
@@ -158,7 +167,7 @@ fn fit_domain_lat<T: LatTransform>(
             })?,
             single_value_span: fit::linear_single_value_span,
         },
-        T::inverse,
+        |lat| lat,
         T::default_domain(),
     )
 }
@@ -557,6 +566,16 @@ impl LatTransform for SinLatScale {
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct LongitudeScale;
 
+fn effective_wrap_center(config: &ScaleConfig, domain_start: f64, domain_end: f64) -> f64 {
+    if config.options.contains_key("wrap_center") {
+        let center = config.option_f64("wrap_center", 0.0);
+        if center.is_finite() {
+            return center;
+        }
+    }
+    0.5 * (domain_start + domain_end)
+}
+
 impl LongitudeScale {
     /// An unfitted longitude scale onto `range`.
     pub fn unfitted(range: (f64, f64)) -> ConfiguredScale {
@@ -608,8 +627,8 @@ impl LongitudeScale {
         let (to_start, to_end) = to.config.numeric_interval_domain()?;
         let adj = affine_adjust(from_start, from_end, &from.config, to_start, to_end, &to.config)?;
 
-        let from_center = from.config.option_f64("wrap_center", 0.0);
-        let to_center = to.config.option_f64("wrap_center", 0.0);
+        let from_center = effective_wrap_center(&from.config, from_start, from_end);
+        let to_center = effective_wrap_center(&to.config, to_start, to_end);
         if from_center == to_center {
             return Ok((adj, None));
         }
@@ -718,7 +737,7 @@ impl ScaleImpl for LongitudeScale {
             ])));
         }
 
-        let wrap_center = config.option_f64("wrap_center", 0.0);
+        let wrap_center = effective_wrap_center(config, domain_start, domain_end);
         let range_offset = config.option_f64("range_offset", 0.0);
         let clamp = config.option_boolean("clamp", false);
         let round = config.option_boolean("round", false);
@@ -854,15 +873,15 @@ impl ScaleImpl for LongitudeScale {
         to_config: &ScaleConfig,
     ) -> Result<LinearScaleAdjustment, AvengerScaleError> {
         check_affine_options(from_config, to_config)?;
-        let from_center = from_config.option_f64("wrap_center", 0.0);
-        let to_center = to_config.option_f64("wrap_center", 0.0);
+        let (from_start, from_end) = from_config.numeric_interval_domain()?;
+        let (to_start, to_end) = to_config.numeric_interval_domain()?;
+        let from_center = effective_wrap_center(from_config, from_start, from_end);
+        let to_center = effective_wrap_center(to_config, to_start, to_end);
         if from_center != to_center {
             return Err(AvengerScaleError::ScaleOperationNotSupported(
                 "adjust across different wrap_center".to_string(),
             ));
         }
-        let (from_start, from_end) = from_config.numeric_interval_domain()?;
-        let (to_start, to_end) = to_config.numeric_interval_domain()?;
         affine_adjust(from_start, from_end, from_config, to_start, to_end, to_config)
     }
 }
@@ -1028,5 +1047,50 @@ mod tests {
         let lon = LongitudeScale::configured_wrapped((-100.0, 100.0), (0.0, 400.0), -100.0);
         let lon_pan = lon.pan(0.25).unwrap();
         assert_eq!(lon_pan.config.option_f64("wrap_center", 0.0), -100.0);
+    }
+
+    #[test]
+    fn longitude_scale_without_explicit_wrap_center_centers_on_domain_midpoint() {
+        let scale = ConfiguredScale {
+            scale_impl: Arc::new(LongitudeScale),
+            config: ScaleConfig {
+                domain: Arc::new(Float64Array::from(vec![140.0, 220.0])),
+                range: Arc::new(Float64Array::from(vec![0.0, 80.0])),
+                options: std::collections::HashMap::new(),
+                context: ScaleContext::default(),
+            },
+        };
+        let lons: ArrayRef = Arc::new(Float64Array::from(vec![175.0, -175.0]));
+        let scaled = scale.scale(&lons).unwrap();
+        let vals = scaled.as_primitive::<Float32Type>().values();
+        // Domain midpoint is 180.0 -> range midpoint is 40.0; 175 -> 35, -175 (wraps to 185) -> 45.
+        assert_close(f64::from(vals[0]), 35.0, 1e-4);
+        assert_close(f64::from(vals[1]), 45.0, 1e-4);
+    }
+
+    #[test]
+    fn mercator_summarize_ignores_polar_latitudes_beyond_max_lat() {
+        let merc = MercatorLatScale::unfitted((0.0, 400.0));
+        let lats: ArrayRef = Arc::new(Float64Array::from(vec![-89.0, -40.0, 40.0, 89.0]));
+        let summary = merc
+            .scale_impl
+            .summarize(&merc.config, &lats, Extents::None)
+            .unwrap();
+        let fitted = merc
+            .scale_impl
+            .fit_domain(
+                &merc.config,
+                &DomainOptions::Interval(super::super::domain_summary::IntervalOptions {
+                    zero: false,
+                    nice: None,
+                    ..Default::default()
+                }),
+                &summary,
+            )
+            .unwrap();
+        let (d0, d1) = fitted.numeric_interval_domain().unwrap();
+        assert_close(d0, -40.0, 1e-4);
+        assert_close(d1, 40.0, 1e-4);
+        assert!(d0.abs() <= MERCATOR_MAX_LAT && d1.abs() <= MERCATOR_MAX_LAT);
     }
 }

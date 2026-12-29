@@ -356,7 +356,7 @@ fn own_scope(call: &ast::CallExpr, function: &crate::library::Function) -> Vec<T
             })
             .map(|argument| argument.syntax().text_range())
             .collect(),
-        "rasterize" => (list.iter().flat_map(|list| list.arguments()))
+        "rasterize" | "geo_rasterize" => (list.iter().flat_map(|list| list.arguments()))
             .find_map(|argument| match argument {
                 ast::Argument::Arg(_) => Some(argument.syntax().text_range()),
                 _ => None,

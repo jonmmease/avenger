@@ -609,11 +609,18 @@ impl Pass<'_> {
             return None;
         };
         let names = call.path()?.names()?;
-        if !matches!(names.as_slice(), [name] if name.eq_ignore_ascii_case("rasterize"))
+        let is_geo = matches!(names.as_slice(), [name] if name.eq_ignore_ascii_case("geo_rasterize"));
+        if (!is_geo
+            && !matches!(names.as_slice(), [name] if name.eq_ignore_ascii_case("rasterize")))
             || self.temp_function(&names).is_some()
         {
             return None;
         }
+        let (x_key, y_key) = if is_geo {
+            ("longitude", "latitude")
+        } else {
+            ("x", "y")
+        };
         let mut x_rec = None;
         let mut y_rec = None;
         for arg in call.arg_list()?.arguments() {
@@ -624,9 +631,9 @@ impl Pass<'_> {
                 let Some(expr) = named.expr() else {
                     continue;
                 };
-                if arg_name.eq_ignore_ascii_case("x") {
+                if arg_name.eq_ignore_ascii_case(x_key) {
                     x_rec = self.record_of(&expr, scope);
-                } else if arg_name.eq_ignore_ascii_case("y") {
+                } else if arg_name.eq_ignore_ascii_case(y_key) {
                     y_rec = self.record_of(&expr, scope);
                 }
             }
@@ -635,8 +642,10 @@ impl Pass<'_> {
     }
 
     fn raster_axis_record(&self, col_name: &str, field_name: &str, scope: Scope) -> Option<usize> {
-        let is_x = field_name.eq_ignore_ascii_case("x_domain");
-        let is_y = field_name.eq_ignore_ascii_case("y_domain");
+        let is_x = field_name.eq_ignore_ascii_case("x_domain")
+            || field_name.eq_ignore_ascii_case("longitude_domain");
+        let is_y = field_name.eq_ignore_ascii_case("y_domain")
+            || field_name.eq_ignore_ascii_case("latitude_domain");
         if !is_x && !is_y {
             return None;
         }
