@@ -57,6 +57,9 @@ pub(crate) fn udf(paths: Vec<Path>) -> ScalarUDF {
 /// A replacement may contain nulls even if the original Arrow struct
 /// came from a provider that guaranteed non-null children.
 pub(crate) fn replacement_type(ty: &DataType) -> DataType {
+    if crate::types::is_union_data_type(ty) {
+        return ty.clone();
+    }
     let DataType::Struct(fields) = ty else {
         return ty.clone();
     };

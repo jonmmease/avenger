@@ -333,7 +333,18 @@ fn divide() -> Function {
 fn comparison(name: &str, op: Operator) -> Function {
     Function::scalar(name, "x op y").form("(x: T, y: T) -> BOOL where T: ANY", move |call| {
         call.key("T")?;
-        if matches!(call.var("T"), Ty::Struct(_) | Ty::Array(_)) {
+        let ty = call.var("T");
+        if ty.is_tagged_union()
+            && matches!(
+                op,
+                Operator::Lt | Operator::LtEq | Operator::Gt | Operator::GtEq
+            )
+        {
+            return Err(CallError::call(format!(
+                "Ordering comparison is not supported for union type {ty}"
+            )));
+        }
+        if matches!(ty, Ty::Struct(_) | Ty::Array(_)) || ty.is_tagged_union() {
             let equal = match op {
                 Operator::Eq | Operator::NotEq => {
                     super::subquery::struct_equal(call.arg(0), call.arg(1))
