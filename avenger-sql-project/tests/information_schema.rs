@@ -45,7 +45,7 @@ CREATE PUBLIC FUNCTION twice(x INT64) AS (x * 2) OPTIONS (description = 'Doubles
 CREATE PUBLIC FUNCTION add_any(x ANY TYPE, y ANY TYPE) AS (x + y);
 CREATE PUBLIC TYPE Amount<T = FLOAT64> AS T;
 CREATE PUBLIC AGGREGATE FUNCTION total(x Amount<Amount>) RETURNS Amount<FLOAT64> AS (SUM(x));
-CREATE PUBLIC FUNCTION change(v FLOAT64, n INT64 NOT AGGREGATE OPTIONS (values = [1, 2])) OVER w AS (v - LAG(v, n) OVER w) OPTIONS (mark_window = 'series');
+CREATE PUBLIC FUNCTION change(v FLOAT64, n INT64 NOT AGGREGATE OPTIONS (description = 'Steps')) OVER w AS (v - LAG(v, n) OVER w) OPTIONS (mark_window = 'series');
 CREATE PUBLIC TABLE FUNCTION above(t ANY TABLE, amount COLUMN OF t, n INT64) AS (FROM t |> WHERE amount > n);
 CREATE PRIVATE FUNCTION secret() AS (1);
 CREATE PUBLIC CONSTANT ten = 10 OPTIONS (description = 'Ten');

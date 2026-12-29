@@ -537,7 +537,7 @@ fn hover_of_a_temporary_function_documents_its_parameters_options() {
     let document = document(
         "CREATE FUNCTION shift(
     x INT64,
-    step STRING DEFAULT 'none' OPTIONS (values = ['none', 'up'], description = 'How x moves'),
+    step 'none' | 'up' DEFAULT 'none' OPTIONS (description = 'How x moves'),
 ) OPTIONS (description = 'Moves x') AS (x);
 FROM penguins |> SELECT shift(1, 'up') AS y",
     );
@@ -549,7 +549,7 @@ FROM penguins |> SELECT shift(1, 'up') AS y",
     let (_, markdown) = hover(&document, "shift", 1).unwrap();
     assert_eq!(
         markdown,
-        "```googlesql\nshift(x: INT64[, step: STRING DEFAULT 'none']) -> INT64\n```\n\nMoves x\n\n+ `step`: How x moves\n\nValues: 'none', 'up'"
+        "```googlesql\nshift(x: INT64[, step: 'none' | 'up' DEFAULT 'none']) -> INT64\n```\n\nMoves x\n\n+ `step`: How x moves"
     );
 }
 

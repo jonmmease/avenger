@@ -315,7 +315,7 @@ fn the_errors_of_the_options_of_window_transforms_are_at_their_text() {
         ),
         (
             "stack(body_mass_g, offset => 'up') OVER (ORDER BY species)",
-            "`offset` takes one of 'zero', 'normalize', 'center'",
+            "No matching signature for function stack: unable to coerce type STRING to expected type 'center' | 'normalize' | 'zero'",
             "offset => 'up'",
         ),
     ];
@@ -493,7 +493,7 @@ async fn a_script_variable_stands_in_the_options_of_the_transforms() {
             "FROM UNNEST([DATE '2024-03-13']) AS d |> EXTEND timeunit(d, unit => 'week(2)') OVER () AS t |> SELECT t.start, t.unit",
         ),
         (
-            "DECLARE offset STRING DEFAULT 'normalize';",
+            "DECLARE offset 'zero' | 'normalize' | 'center' DEFAULT 'normalize';",
             "FROM penguins |> EXTEND stack(body_mass_g, offset => offset) OVER (PARTITION BY species ORDER BY island) AS s |> SELECT s.start, s.end",
             "FROM penguins |> EXTEND stack(body_mass_g, offset => 'normalize') OVER (PARTITION BY species ORDER BY island) AS s |> SELECT s.start, s.end",
         ),

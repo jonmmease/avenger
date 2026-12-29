@@ -73,7 +73,6 @@ impl Prepared<'_> {
                 if a.len() != 1 {
                     return Err(invalid());
                 }
-                check_allowed(p, &ScalarValue::try_from_array(a, 0)?)?;
                 args.push(cell(a, 0, &p.ty, t, c)?);
                 continue;
             }
@@ -99,9 +98,6 @@ impl Prepared<'_> {
                 };
                 if k >= a.len() {
                     return Err(invalid());
-                }
-                if p.allowed.is_some() {
-                    check_allowed(p, &ScalarValue::try_from_array(a, k)?)?;
                 }
                 Ok(k)
             };

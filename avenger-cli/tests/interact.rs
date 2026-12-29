@@ -3001,7 +3001,7 @@ fn listbox_cancels_a_press_when_rows_reorder_before_release() {
     let trace=replay_at(
         "IMPORT MODULE avenger.controls.listbox;
 DECLARE reverse_order BOOL DEFAULT FALSE;
-DECLARE order_dir STRING DEFAULT 'ascending';
+DECLARE order_dir 'ascending' | 'descending' DEFAULT 'ascending';
 DECLARE picked STRING DEFAULT 'none' WITH STREAM;
 SET reverse_order = IF((FROM STREAM_NEW(avenger.events) |> WHERE type = 'mouse_down' |> AGGREGATE COUNT(*)) > 0, NOT avenger.previous.reverse_order, avenger.previous.reverse_order);
 SET order_dir = IF(reverse_order, 'descending', 'ascending');

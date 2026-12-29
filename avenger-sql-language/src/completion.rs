@@ -9,8 +9,7 @@ use avenger_sql::{
         match_recognize_part, Column, Definition, OperatorScope, Place, PlaceKind, RangeVariable,
     },
     data::{
-        options_description, options_values, Compression, DefinitionKind, FileOption, Format,
-        OptionType,
+        options_description, Compression, DefinitionKind, FileOption, Format, OptionType,
     },
     library::{entry, Accept, Arity, Family, FormArg, Function, FunctionKind, Need, Over},
     types::{field_name, googlesql_name},
@@ -2016,7 +2015,7 @@ impl Document {
             return;
         }
         if let Some(parameter) = self.temporary_parameter(before) {
-            push_parameter_values(&parameter, items);
+            self.push_parameter_values(&parameter, items);
             return;
         }
         let Some((list, function)) = self.argument_list(before) else {
@@ -2286,8 +2285,8 @@ impl Document {
         }
     }
 
-    /// In the string literal `string`, an argument of a call of the library, the values of the
-    /// set that its parameter takes.
+    /// In the string literal `string`, an argument of a call of a temporary function or of the
+    /// library, the values of the set that its parameter takes.
     fn enum_values(&self, string: &SyntaxToken, items: &mut Items) {
         let Some(argument) = string
             .parent_ancestors()
@@ -2298,10 +2297,14 @@ impl Document {
         let Some(list) = argument.parent().and_then(ast::ArgList::cast) else {
             return;
         };
-        let Some(function) = (list.syntax().parent())
-            .and_then(|call| self.called(&call))
-            .map(|called| called.function)
-        else {
+        let Some(call) = list.syntax().parent() else {
+            return;
+        };
+        if let Some(parameter) = self.temporary_parameter_for_argument(&call, &list, &argument) {
+            self.push_parameter_values(&parameter, items);
+            return;
+        }
+        let Some(function) = self.called(&call).map(|called| called.function) else {
             return;
         };
         let param = match ast::NamedArg::cast(argument.clone()) {
@@ -2322,27 +2325,18 @@ impl Document {
         }
     }
 
-    /// The parameter of a temporary function whose argument starts after `before`: by its name
-    /// after `=>`, or by its place. A constructor of a chart's option comes before a temporary
-    /// function of its name, as in signature help.
-    fn temporary_parameter(&self, before: &SyntaxToken) -> Option<ast::Parameter> {
-        let list = (before.parent_ancestors())
-            .find(|node| {
-                matches!(
-                    node.kind(),
-                    SyntaxKind::ARG_LIST
-                        | SyntaxKind::QUERY
-                        | SyntaxKind::WINDOW_SPEC
-                        | SyntaxKind::ARRAY_EXPR
-                )
-            })
-            .and_then(ast::ArgList::cast)?;
-        let call = list.syntax().parent()?;
-        if (self.called(&call)).is_some_and(|called| called.fills.is_some()) {
+    /// The parameters of a temporary function called by `call` at `at`, skipping the table
+    /// parameter bound by a pipe `CALL`.
+    fn temporary_parameters(
+        &self,
+        call: &SyntaxNode,
+        at: Offset,
+    ) -> Option<Vec<ast::Parameter>> {
+        if (self.called(call)).is_some_and(|called| called.fills.is_some()) {
             return None;
         }
-        let name = callee(&call)?;
-        let header = temporary_header(&self.root(), &name, before.text_range().start())?;
+        let name = callee(call)?;
+        let header = temporary_header(&self.root(), &name, at)?;
         let mut parameters: Vec<ast::Parameter> = header.params?.parameters().collect();
         // A pipe `CALL`'s input binds the first table parameter, which no argument then does.
         let table = (parameters.iter()).position(|parameter| {
@@ -2351,7 +2345,46 @@ impl Document {
         if let Some(table) = table.filter(|_| call.kind() == SyntaxKind::PIPE_CALL) {
             parameters.remove(table);
         }
-        let mut parameters = parameters.into_iter();
+        Some(parameters)
+    }
+
+    /// The parameter of a temporary function whose argument is `argument` in `list` of `call`.
+    fn temporary_parameter_for_argument(
+        &self,
+        call: &SyntaxNode,
+        list: &ast::ArgList,
+        argument: &SyntaxNode,
+    ) -> Option<ast::Parameter> {
+        let mut parameters = self
+            .temporary_parameters(call, argument.text_range().start())?
+            .into_iter();
+        let find_named = |mut parameters: std::vec::IntoIter<ast::Parameter>, named: &str| {
+            parameters.find(|parameter| {
+                (parameter.name().and_then(|name| name.text()))
+                    .is_some_and(|name| name.eq_ignore_ascii_case(named))
+            })
+        };
+        match ast::NamedArg::cast(argument.clone()) {
+            Some(named) => find_named(parameters, &named.name_ref()?.text()?),
+            None => {
+                let position = (list.arguments())
+                    .filter(|argument| argument.positional_value())
+                    .take_while(|other| other.syntax() != argument)
+                    .count();
+                parameters.nth(position)
+            }
+        }
+    }
+
+    /// The parameter of a temporary function whose argument starts after `before`: by its name
+    /// after `=>`, or by its place. A constructor of a chart's option comes before a temporary
+    /// function of its name, as in signature help.
+    fn temporary_parameter(&self, before: &SyntaxToken) -> Option<ast::Parameter> {
+        let list = argument_list(before)?;
+        let call = list.syntax().parent()?;
+        let mut parameters = self
+            .temporary_parameters(&call, before.text_range().start())?
+            .into_iter();
         match before.kind() {
             SyntaxKind::FAT_ARROW => {
                 let named = (before.parent())
@@ -2370,6 +2403,30 @@ impl Document {
                     .count();
                 parameters.nth(position)
             }
+        }
+    }
+
+    /// The string-literal values of a temporary function's string-enum `parameter`.
+    fn push_parameter_values(&self, parameter: &ast::Parameter, items: &mut Items) {
+        let Some(ast::ParamType::Type(ty)) = parameter.param_type() else {
+            return;
+        };
+        let Some(values) = pattern(self, &ty).and_then(|ty| string_enum_values(&ty)) else {
+            return;
+        };
+        let name = (parameter.name().and_then(|name| name.text())).unwrap_or_default();
+        let documentation = parameter.options().as_ref().and_then(options_description);
+        for value in values {
+            let literal = format!("'{}'", escape_string(&value, '\''));
+            items.push(CompletionItem {
+                filter: None,
+                sort: sort(rank::ARGUMENT, &value),
+                insert: literal.clone(),
+                label: literal,
+                kind: CompletionKind::EnumValue,
+                detail: Some(format!("a value of `{name}`")),
+                documentation: documentation.clone(),
+            });
         }
     }
 
@@ -2770,23 +2827,23 @@ fn push_option_values(option: &FileOption, in_string: bool, items: &mut Items) {
     }
 }
 
-/// The `values` of a temporary function's `parameter`, as its `OPTIONS` write them.
-fn push_parameter_values(parameter: &ast::Parameter, items: &mut Items) {
-    let Some(options) = parameter.options() else {
-        return;
-    };
-    let name = (parameter.name().and_then(|name| name.text())).unwrap_or_default();
-    let documentation = options_description(&options);
-    for value in options_values(&options) {
-        items.push(CompletionItem {
-            filter: None,
-            sort: sort(rank::ARGUMENT, &value),
-            insert: value.clone(),
-            label: value,
-            kind: CompletionKind::EnumValue,
-            detail: Some(format!("a value of `{name}`")),
-            documentation: documentation.clone(),
-        });
+/// The string-literal values of a string-literal or string-enum union type, in declaration order.
+fn string_enum_values(ty: &Ty) -> Option<Vec<String>> {
+    match ty {
+        Ty::StringLiteral(s) => Some(vec![s.clone()]),
+        Ty::Union(variants) => {
+            let mut out = Vec::new();
+            for variant in variants {
+                let Ty::StringLiteral(s) = variant else {
+                    return None;
+                };
+                if !out.contains(s) {
+                    out.push(s.clone());
+                }
+            }
+            (!out.is_empty()).then_some(out)
+        }
+        _ => None,
     }
 }
 
@@ -3967,6 +4024,14 @@ fn constructor_shape(
 
 fn pattern(doc: &Document, ty: &ast::Type) -> Option<Ty> {
     match ty {
+        ast::Type::LiteralType(l) => return Some(Ty::StringLiteral(l.string_value()?)),
+        ast::Type::UnionType(u) => {
+            let members = u
+                .types()
+                .map(|member| pattern(doc, &member))
+                .collect::<Option<Vec<_>>>()?;
+            return Ty::union(members).ok();
+        }
         ast::Type::ArrayType(a) => return Some(Ty::Array(Box::new(pattern(doc, &a.ty()?)?))),
         ast::Type::StructType(s) => {
             let mut fields = Vec::new();
@@ -3997,13 +4062,6 @@ fn pattern(doc: &Document, ty: &ast::Type) -> Option<Ty> {
                 }
             }
             return Some(Ty::Struct(fields));
-        }
-        ast::Type::UnionType(u) => {
-            let members = u
-                .types()
-                .map(|member| pattern(doc, &member))
-                .collect::<Option<Vec<_>>>()?;
-            return Ty::union(members).ok();
         }
         ast::Type::NamedType(n) => {
             if let Some(usage) = doc.model().name_at(n.name_refs().last()?.range().start()) {

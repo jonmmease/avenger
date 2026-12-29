@@ -955,11 +955,11 @@ fn a_selection_completes_its_options_and_the_values_of_its_resolution() {
         ),
         (
             "CREATE FUNCTION f(x INT64 OPTIONS ($0)) AS (x);\nFROM penguins",
-            &["description", "values"],
+            &["description"],
         ),
         (
             "CREATE COMPONENT c(x INT64 OPTIONS ($0)) BEGIN FROM one_row |> SELECT layout() AS chart; END;",
-            &["description", "excludes", "values"],
+            &["description", "excludes"],
         ),
     ] {
         let (completions, _) = complete(text);
@@ -1164,13 +1164,15 @@ fn an_item_documents_the_description_of_its_table_or_its_column() {
 fn an_argument_of_a_temporary_function_completes_its_parameters_values() {
     let script = |call: &str| {
         format!(
-            "CREATE FUNCTION shift(x INT64, step STRING DEFAULT 'none' OPTIONS (values = ['none', 'up'], description = 'How x moves')) AS (x);
+            "CREATE FUNCTION shift(x INT64, step 'none' | 'up' DEFAULT 'none' OPTIONS (description = 'How x moves')) AS (x);
 FROM penguins |> SELECT {call}"
         )
     };
     for call in [
         "shift(1, $0)",
+        "shift(1, '$0')",
         "shift(1, step => $0)",
+        "shift(1, step => '$0')",
         "shift(x => 1, step => $0)",
     ] {
         let (completions, _) = complete(&script(call));
@@ -1183,13 +1185,32 @@ FROM penguins |> SELECT {call}"
         assert_eq!(up.detail.as_deref(), Some("a value of `step`"));
         assert_eq!(up.documentation.as_deref(), Some("How x moves"));
     }
+    // Backslashes inside enum literals are escaped in completion inserts.
+    let (completions, _) = complete(
+        "CREATE FUNCTION sep(c '\\\\' | '/') AS (c);
+FROM penguins |> SELECT sep($0)",
+    );
+    assert_eq!(
+        labels(&completions, CompletionKind::EnumValue),
+        ["'/'", r"'\\'"]
+    );
     // The first parameter takes no values.
     let (completions, _) = complete(&script("shift($0)"));
     assert!(labels(&completions, CompletionKind::EnumValue).is_empty());
     // A pipe `CALL`'s input binds the table parameter, so the first argument is the next one.
     let (completions, _) = complete(
-        "CREATE TABLE FUNCTION pick(t ANY TABLE, side STRING OPTIONS (values = ['left', 'right'])) AS (FROM t);
+        "CREATE TABLE FUNCTION pick(t ANY TABLE, side 'left' | 'right') AS (FROM t);
 FROM penguins |> CALL pick($0)",
+    );
+    assert_eq!(
+        labels(&completions, CompletionKind::EnumValue),
+        ["'left'", "'right'"]
+    );
+    // A type alias to a string-enum union completes its literals too.
+    let (completions, _) = complete(
+        "CREATE TYPE Side AS 'left' | 'right';
+CREATE TABLE FUNCTION pick(t ANY TABLE, side Side) AS (FROM t);
+FROM penguins |> CALL pick('$0')",
     );
     assert_eq!(
         labels(&completions, CompletionKind::EnumValue),

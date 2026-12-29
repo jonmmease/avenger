@@ -1859,10 +1859,10 @@ const PLACES: &[Place] = &[
     ),
     (
         "stack, offset",
-        "DECLARE offset STRING",
+        "DECLARE offset 'zero' | 'normalize' | 'center';\nDECLARE offset_text STRING",
         ["'zero'", "'normalize'"],
-        "text_input(offset, &offset, id => 'ctrl')",
-        "FROM trips |> AGGREGATE mark_bar(\
+        "text_input(offset_text, &offset_text, id => 'ctrl')",
+        "SET offset = CAST(offset_text AS 'zero' | 'normalize' | 'center');\nFROM trips |> AGGREGATE mark_bar(\
          x => kind, y => stack(COUNT(*), offset => offset), fill => zone ORDER BY MIN(name)) AS chart",
     ),
     (

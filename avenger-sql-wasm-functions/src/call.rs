@@ -2,7 +2,7 @@ use super::{
     transfer::{Output, Prepared, Request, Rows},
     BindingPlan, Budget, Definition, Kind, Lease, Op, Owner, Policy,
 };
-use avenger_sql_external_functions::{argument_bytes, check_allowed, codec, constant};
+use avenger_sql_external_functions::{argument_bytes, codec, constant};
 use datafusion::{
     arrow::array::{new_empty_array, ArrayRef},
     common::{tree_node::Transformed, ScalarValue},
@@ -496,7 +496,6 @@ impl Call {
             }
             let value = constant(arg)?;
             codec::check(&p.ty, &value.data_type())?;
-            check_allowed(p, &value)?;
             self.options.push(argument_bytes(&value)?)
         }
         Ok(())

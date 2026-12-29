@@ -124,9 +124,6 @@ impl Groups {
                             return Err(invalid());
                         }
                     } else {
-                        if p.allowed.is_some() {
-                            check_allowed(p, &ScalarValue::try_from_array(a, i)?)?
-                        }
                         null |= a.is_null(i)
                             || (matches!(a.data_type(), DataType::Dictionary(..))
                                 && ScalarValue::try_from_array(a, i)?.is_null());

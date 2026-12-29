@@ -498,14 +498,7 @@ fn reference(create: &ast::CreateFunctionStmt, family: Family, name: &str) -> Op
                 .to_string();
         }
         function = function.param(&param, &doc);
-        let values = (parameter_options.as_ref())
-            .map(crate::data::options_values)
-            .unwrap_or_default();
-        let ty = param_type_text(&parameter.param_type()?, &aliases, &generic_refs);
-        let accept = match values.is_empty() {
-            true => ty,
-            false => format!("ONEOF({})", values.join(", ")),
-        };
+        let accept = param_accept(&parameter.param_type()?, &aliases, &generic_refs);
         let arg = format!("{param}: {accept}");
         let comma = if args.is_empty() { "" } else { ", " };
         // An optional argument takes brackets of its own.
@@ -614,16 +607,9 @@ fn component_reference(create: &ast::CreateComponentStmt, name: &str) -> Option<
         } else {
             function = function.param(&param, &doc);
         }
-        let values = (parameter_options.as_ref())
-            .map(crate::data::options_values)
-            .unwrap_or_default();
         let param_type = parameter.param_type()?;
         let is_any = matches!(param_type, ast::ParamType::AnyType(_));
-        let ty = param_type_text(&param_type, &aliases, &generic_refs);
-        let accept = match values.is_empty() {
-            true => ty,
-            false => format!("ONEOF({})", values.join(", ")),
-        };
+        let accept = param_accept(&param_type, &aliases, &generic_refs);
         let mode = parameter.mode().map(|token| token.kind());
         let is_target = matches!(
             mode,
@@ -699,6 +685,40 @@ fn param_type_text(
             None => "COLUMNS".to_string(),
         },
         _ => "ANY".to_string(),
+    }
+}
+
+fn string_enum_literals(ty: &ast::Type) -> Option<Vec<String>> {
+    match ty {
+        ast::Type::LiteralType(lit) => Some(vec![lit.string_value()?]),
+        ast::Type::UnionType(union) => {
+            let mut out = Vec::new();
+            for member in union.types() {
+                out.extend(string_enum_literals(&member)?);
+            }
+            (!out.is_empty()).then_some(out)
+        }
+        _ => None,
+    }
+}
+
+fn param_accept(
+    param_type: &ast::ParamType,
+    aliases: &crate::aliases::Resolver<'_>,
+    generics: &[&String],
+) -> String {
+    match param_type {
+        ast::ParamType::Type(ty) => match string_enum_literals(ty) {
+            Some(values) => {
+                let quoted: Vec<String> = values
+                    .iter()
+                    .map(|v| format!("'{}'", v.replace('\'', "\\'")))
+                    .collect();
+                format!("ONEOF({})", quoted.join(", "))
+            }
+            None => param_type_text(param_type, aliases, generics),
+        },
+        _ => param_type_text(param_type, aliases, generics),
     }
 }
 

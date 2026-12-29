@@ -105,24 +105,21 @@ FROM penguins |> SELECT twice($0)";
     // A parameter's options document it, and its label leaves them out.
     let text = "CREATE FUNCTION shift(
     x INT64,
-    step STRING DEFAULT 'none' OPTIONS (values = ['none', 'up'], description = 'How x moves'),
+    step 'none' | 'up' DEFAULT 'none' OPTIONS (description = 'How x moves'),
 ) AS (x);
 FROM penguins |> SELECT shift(1, $0)";
     let shift = help(text).unwrap();
     assert_eq!(
         shift.signatures[0].label,
-        "shift(x: INT64[, step: STRING DEFAULT 'none']) -> INT64"
+        "shift(x: INT64[, step: 'none' | 'up' DEFAULT 'none']) -> INT64"
     );
     assert_eq!(
         active(&shift.signatures[0]),
-        Some("step: STRING DEFAULT 'none'")
+        Some("step: 'none' | 'up' DEFAULT 'none'")
     );
     let documentation = |index: usize| shift.signatures[0].parameters[index].documentation.clone();
     assert_eq!(documentation(0), None);
-    assert_eq!(
-        documentation(1).as_deref(),
-        Some("How x moves\n\nValues: 'none', 'up'")
-    );
+    assert_eq!(documentation(1).as_deref(), Some("How x moves"));
     let impute = help("FROM penguins |> CALL impute($0)").unwrap();
     assert!(
         impute.signatures[0].label.starts_with("impute("),

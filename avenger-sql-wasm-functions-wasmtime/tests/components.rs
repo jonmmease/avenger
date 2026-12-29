@@ -26,7 +26,6 @@ fn square(instance: Instance) -> Arc<Definition> {
         params: vec![Parameter {
             name: "x".into(),
             ty: ValueType::Float64,
-            allowed: None,
             constant: false,
         }],
         output: ValueType::Float64,
@@ -260,7 +259,6 @@ async fn ordered_fixed_size_list_window() -> Result<()> {
         name: "bias".into(),
         ty: ValueType::Int64,
         constant: true,
-        allowed: None,
     });
     m.output = ValueType::Struct(vec![
         ("x".into(), ValueType::Float64),
@@ -355,7 +353,6 @@ fn reverses(entry: &str, ty: ValueType) -> Arc<Definition> {
         params: vec![Parameter {
             name: "x".into(),
             ty: ty.clone(),
-            allowed: None,
             constant: false,
         }],
         output: ty,

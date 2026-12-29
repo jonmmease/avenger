@@ -47,8 +47,8 @@ CREATE PUBLIC COMPONENT listbox<T>(
   domain ARRAY<T> DEFAULT NULL NOT AGGREGATE
     OPTIONS (excludes = ['label', 'group_label', 'option_disabled'],
              description = 'Explicit choices in display order, in place of the fitted choices.'),
-  sort STRING DEFAULT 'ascending' NOT AGGREGATE
-    OPTIONS (description = 'Order of fitted choices.', values = ['ascending', 'descending']),
+  sort 'ascending' | 'descending' DEFAULT 'ascending' NOT AGGREGATE
+    OPTIONS (description = 'Order of fitted choices.'),
   clear_label STRING DEFAULT NULL NOT AGGREGATE
     OPTIONS (description = 'Label of an optional first row that clears the selection to NULL.'),
   title STRING DEFAULT NULL NOT AGGREGATE
@@ -212,8 +212,8 @@ CREATE PUBLIC COMPONENT dropdown<T>(
   domain ARRAY<T> DEFAULT NULL NOT AGGREGATE
     OPTIONS (excludes = ['label', 'group_label', 'option_disabled'],
              description = 'Explicit choices in display order, overriding the fitted choices.'),
-  sort STRING DEFAULT 'ascending' NOT AGGREGATE
-    OPTIONS (description = 'Order of fitted choices.', values = ['ascending', 'descending']),
+  sort 'ascending' | 'descending' DEFAULT 'ascending' NOT AGGREGATE
+    OPTIONS (description = 'Order of fitted choices.'),
   clear_label STRING DEFAULT NULL NOT AGGREGATE
     OPTIONS (description = 'Label of the optional first item that clears the variable.'),
   title STRING DEFAULT NULL NOT AGGREGATE
@@ -310,8 +310,8 @@ CREATE PUBLIC COMPONENT radio<T>(
   col T DEFAULT NULL OPTIONS (description = 'Row expression. Distinct non-null values form the choices.'),
   domain ARRAY<T> DEFAULT NULL NOT AGGREGATE
     OPTIONS (description = 'Explicit choices in display order, overriding the fitted choices.'),
-  sort STRING DEFAULT 'ascending' NOT AGGREGATE
-    OPTIONS (description = 'Order of fitted choices.', values = ['ascending', 'descending']),
+  sort 'ascending' | 'descending' DEFAULT 'ascending' NOT AGGREGATE
+    OPTIONS (description = 'Order of fitted choices.'),
   clear_label STRING DEFAULT NULL NOT AGGREGATE
     OPTIONS (description = 'Label of the optional first item that clears the variable.'),
   title STRING DEFAULT NULL NOT AGGREGATE
@@ -395,8 +395,8 @@ CREATE PUBLIC COMPONENT checkboxes<T>(
   col T DEFAULT NULL OPTIONS (description = 'Row expression. Distinct non-null values form the choices.'),
   domain ARRAY<T> DEFAULT NULL NOT AGGREGATE
     OPTIONS (description = 'Explicit choices in display order, overriding the fitted choices.'),
-  sort STRING DEFAULT 'ascending' NOT AGGREGATE
-    OPTIONS (description = 'Order of fitted choices.', values = ['ascending', 'descending']),
+  sort 'ascending' | 'descending' DEFAULT 'ascending' NOT AGGREGATE
+    OPTIONS (description = 'Order of fitted choices.'),
   title STRING DEFAULT NULL NOT AGGREGATE
     OPTIONS (description = 'Plain text above the choices. Defaults to the value argument name. An empty string hides it.')
 )
@@ -1718,8 +1718,8 @@ CREATE PUBLIC COMPONENT text_input(
     OPTIONS (description = 'Plain caption above the field. Defaults to the value argument name. Use an empty string to hide it.'),
   placeholder STRING DEFAULT '' NOT AGGREGATE
     OPTIONS (description = 'Plain text shown when the field is empty.'),
-  update STRING DEFAULT 'input' NOT AGGREGATE
-    OPTIONS (description = 'When to emit edits from the field.', values = ['input', 'submit']),
+  update 'input' | 'submit' DEFAULT 'input' NOT AGGREGATE
+    OPTIONS (description = 'When to emit edits from the field.'),
   clear_on_submit BOOL DEFAULT FALSE NOT AGGREGATE
     OPTIONS (description = 'Clear the local draft after Enter in submit mode.'),
   initial_text STRING DEFAULT NULL NOT AGGREGATE
