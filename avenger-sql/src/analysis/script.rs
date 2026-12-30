@@ -4623,6 +4623,13 @@ impl Pass<'_> {
                     );
                     return failed;
                 }
+                if name.eq_ignore_ascii_case("stream_debounce") {
+                    self.error(
+                        range,
+                        "STREAM_DEBOUNCE produces a stream. Use FROM STREAM_NEW(STREAM_DEBOUNCE(...)) here, or FROM STREAM_DEBOUNCE(...) inside CREATE STREAM ... AS (...).",
+                    );
+                    return failed;
+                }
                 if name.eq_ignore_ascii_case("new_events") {
                     self.error(range, "NEW_EVENTS has been renamed to STREAM_NEW");
                     return failed;

@@ -1545,9 +1545,10 @@ impl Document {
     /// after a pipe `CALL`, only the temporary ones with a table parameter, which takes its input.
     /// Each table function of the library takes a table.
     fn table_functions(&self, root: &SyntaxNode, start: Offset, pipe: bool, items: &mut Items) {
-        for function in (self.library.functions())
-            .filter(|f| f.kind == FunctionKind::Table && f.name != "STREAM_CHANGES")
-        {
+        for function in (self.library.functions()).filter(|f| {
+            f.kind == FunctionKind::Table
+                && !matches!(f.name.as_str(), "STREAM_CHANGES" | "STREAM_DEBOUNCE")
+        }) {
             items.push(self.function_item(function));
         }
         for create in temporary_functions(&self.text, root, start) {
@@ -3612,6 +3613,12 @@ fn event_sources(root: &SyntaxNode, before: &SyntaxToken, _start: Offset, items:
         );
         items.simple(
             "STREAM_CHANGES".into(),
+            CompletionKind::Query,
+            None,
+            rank::COLUMN,
+        );
+        items.simple(
+            "STREAM_DEBOUNCE".into(),
             CompletionKind::Query,
             None,
             rank::COLUMN,

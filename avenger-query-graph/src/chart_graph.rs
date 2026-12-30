@@ -4812,9 +4812,22 @@ impl ChartGraph {
     /// Otherwise it wants one at the earliest time where a period ends, and at once while a
     /// period has no start, which the first tick with a time gives it. The answer changes
     /// with the ticks, so a host asks again after each tick.
+    /// Whether the graph contains any `STREAM_DEBOUNCE` streams.
+    pub fn has_debounced_streams(&self) -> bool {
+        self.streams.iter().any(|s| s.has_debounce())
+    }
+
     pub fn next_tick(&self) -> Option<NextTick> {
         let held = self.held();
         let mut next: Option<Duration> = None;
+        for stream in &self.streams {
+            if stream.blocked() {
+                continue;
+            }
+            if let Some(deadline) = stream.next_deadline() {
+                next = Some(next.map_or(deadline, |n| n.min(deadline)));
+            }
+        }
         for schedule in self.schedules() {
             if held.blocked.statements.contains(&schedule.statement) {
                 continue;
@@ -5029,13 +5042,13 @@ impl ChartGraph {
                 if !accepted && !input && at.is_none() {
                     return Err(err);
                 }
-                let delivery = Delivery::from_host_frames(&accepted_frames, tick_id)?;
+                let delivery = Delivery::from_host_frames_at(&accepted_frames, tick_id, at)?;
                 let _ = graph
                     .advance_locked(at, input || accepted, &clauses, delivery, tick_id)
                     .await?;
                 return Err(err);
             }
-            let delivery = Delivery::from_host_frames(&accepted_frames, tick_id)?;
+            let delivery = Delivery::from_host_frames_at(&accepted_frames, tick_id, at)?;
             graph
                 .advance_locked(at, input || accepted, &clauses, delivery, tick_id)
                 .await

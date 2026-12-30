@@ -973,8 +973,14 @@ fn follow(chart: String, sink: Sink) {
         // graph keeps the times of its periods, so a tick that runs late does not delay the
         // ticks after it, and a tick that the thread missed is not made up.
         let now = clock.elapsed();
+        let has_debounced = session
+            .graph()
+            .is_some_and(avenger_query_graph::chart_graph::ChartGraph::has_debounced_streams);
         let tick = (framed || next.is_some_and(|at| at <= now)).then_some(now);
-        if tick.is_none() && held.is_empty() && changes.is_empty() {
+        let pass_at = tick.or_else(|| {
+            (has_debounced && (!held.is_empty() || !changes.is_empty())).then_some(now)
+        });
+        if pass_at.is_none() && held.is_empty() && changes.is_empty() {
             continue;
         }
         ticked = tick.or(ticked);
@@ -982,7 +988,7 @@ fn follow(chart: String, sink: Sink) {
         // are due run, and the graph runs once after them.
         let frames = std::mem::take(&mut held);
         if let Some(outcome) =
-            runtime.block_on(session.pass_from(std::mem::take(&mut changes), frames, tick))
+            runtime.block_on(session.pass_from(std::mem::take(&mut changes), frames, pass_at))
         {
             if !send(Message::Outcome(outcome, Layout::Hold)) {
                 return;

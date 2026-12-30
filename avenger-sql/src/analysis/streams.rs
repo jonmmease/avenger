@@ -17,7 +17,7 @@ use avenger_sql_syntax::{
     ast::{self, AstNode, CreateStmt},
     SyntaxKind as K, TextRange,
 };
-use avenger_streaming::declaration::{MatchOutput, Recognition, Stream, StreamSource};
+use avenger_streaming::declaration::{Debounce, MatchOutput, Recognition, Stream, StreamSource};
 use datafusion::{
     arrow::datatypes::{DataType, Field, Schema},
     common::{
@@ -216,6 +216,10 @@ impl Pass<'_> {
                         let stream = self.lower_stream_merge_call(call)?;
                         return Some(ResolvedStream::Stream(stream));
                     }
+                    if func.eq_ignore_ascii_case("stream_debounce") {
+                        let stream = self.lower_stream_debounce_call(call)?;
+                        return Some(ResolvedStream::Stream(stream));
+                    }
                     if func.eq_ignore_ascii_case("stream_new") {
                         self.error(
                             at,
@@ -226,14 +230,14 @@ impl Pass<'_> {
                 }
                 self.error(
                     at,
-                    "Expected a stream name, STREAM_CHANGES(...), STREAM_MERGE(...), or a parenthesized stream query",
+                    "Expected a stream name, STREAM_CHANGES(...), STREAM_MERGE(...), STREAM_DEBOUNCE(...), or a parenthesized stream query",
                 );
                 None
             }
             _ => {
                 self.error(
                     at,
-                    "Expected a stream name, STREAM_CHANGES(...), STREAM_MERGE(...), or a parenthesized stream query",
+                    "Expected a stream name, STREAM_CHANGES(...), STREAM_MERGE(...), STREAM_DEBOUNCE(...), or a parenthesized stream query",
                 );
                 None
             }
@@ -394,8 +398,454 @@ impl Pass<'_> {
             inputs,
             align,
             recognition: None,
+            debounce: None,
             plan,
             schema,
+        });
+        self.streams.register(stream.clone());
+        Some(stream)
+    }
+
+    /// Lower an inline `STREAM_DEBOUNCE(source, wait, ...)` call into an anonymous derived `Stream`.
+    fn lower_stream_debounce_call(&mut self, call: &ast::CallExpr) -> Option<Arc<Stream>> {
+        let at = call.syntax().text_range();
+        let list = call.arg_list()?;
+        let args: Vec<_> = list.arguments().collect();
+        self.lower_stream_debounce_args(&args, at)
+    }
+
+    fn lower_stream_debounce_args(
+        &mut self,
+        args: &[ast::Argument],
+        at: TextRange,
+    ) -> Option<Arc<Stream>> {
+        let mut positional = Vec::new();
+        let mut partition_arg: Option<&ast::LambdaArg> = None;
+        let mut flush_arg: Option<&ast::LambdaArg> = None;
+
+        // Retain owned exprs extracted from AST arguments.
+        let mut wait_expr_owned: Option<(ast::Expr, TextRange)> = None;
+        let mut leading_expr_owned: Option<(ast::Expr, TextRange)> = None;
+        let mut trailing_expr_owned: Option<(ast::Expr, TextRange)> = None;
+        let mut max_wait_expr_owned: Option<(ast::Expr, TextRange)> = None;
+        let source_expr_owned: Option<(ast::Expr, TextRange)>;
+
+        for arg in args {
+            if let Some(label) = arg.label() {
+                let name = label.text()?;
+                let label_at = arg.syntax().text_range();
+                if name.eq_ignore_ascii_case("partition") {
+                    if partition_arg.is_some() {
+                        self.error(
+                            label_at,
+                            "The argument partition of STREAM_DEBOUNCE is given twice",
+                        );
+                        return None;
+                    }
+                    let ast::Argument::LambdaArg(l) = arg else {
+                        self.error(
+                            label_at,
+                            "STREAM_DEBOUNCE partition expects a lambda: partition => row -> key",
+                        );
+                        return None;
+                    };
+                    partition_arg = Some(l);
+                } else if name.eq_ignore_ascii_case("flush") {
+                    if flush_arg.is_some() {
+                        self.error(
+                            label_at,
+                            "The argument flush of STREAM_DEBOUNCE is given twice",
+                        );
+                        return None;
+                    }
+                    let ast::Argument::LambdaArg(l) = arg else {
+                        self.error(
+                            label_at,
+                            "STREAM_DEBOUNCE flush expects a lambda: flush => row -> BOOL",
+                        );
+                        return None;
+                    };
+                    flush_arg = Some(l);
+                } else if let ast::Argument::NamedArg(na) = arg {
+                    let expr = na.expr()?;
+                    let erange = expr.syntax().text_range();
+                    if name.eq_ignore_ascii_case("wait") {
+                        if wait_expr_owned.is_some() {
+                            self.error(
+                                label_at,
+                                "The argument wait of STREAM_DEBOUNCE is given twice",
+                            );
+                            return None;
+                        }
+                        wait_expr_owned = Some((expr, erange));
+                    } else if name.eq_ignore_ascii_case("leading") {
+                        if leading_expr_owned.is_some() {
+                            self.error(
+                                label_at,
+                                "The argument leading of STREAM_DEBOUNCE is given twice",
+                            );
+                            return None;
+                        }
+                        leading_expr_owned = Some((expr, erange));
+                    } else if name.eq_ignore_ascii_case("trailing") {
+                        if trailing_expr_owned.is_some() {
+                            self.error(
+                                label_at,
+                                "The argument trailing of STREAM_DEBOUNCE is given twice",
+                            );
+                            return None;
+                        }
+                        trailing_expr_owned = Some((expr, erange));
+                    } else if name.eq_ignore_ascii_case("max_wait") {
+                        if max_wait_expr_owned.is_some() {
+                            self.error(
+                                label_at,
+                                "The argument max_wait of STREAM_DEBOUNCE is given twice",
+                            );
+                            return None;
+                        }
+                        max_wait_expr_owned = Some((expr, erange));
+                    } else {
+                        self.error(
+                            label.range(),
+                            format!("STREAM_DEBOUNCE has no parameter named `{name}`"),
+                        );
+                        return None;
+                    }
+                } else {
+                    self.error(
+                        label.range(),
+                        format!("STREAM_DEBOUNCE has no parameter named `{name}`"),
+                    );
+                    return None;
+                }
+            } else {
+                let ast::Argument::Arg(a) = arg else {
+                    self.error(
+                        arg.syntax().text_range(),
+                        "STREAM_DEBOUNCE positional arguments are (source, wait)",
+                    );
+                    return None;
+                };
+                if a.amp().is_some() || a.replacement_path().is_some() {
+                    self.error(
+                        a.range(),
+                        "STREAM_DEBOUNCE takes stream and constant arguments without & or AS",
+                    );
+                    return None;
+                }
+                positional.push((a.expr()?, a.range()));
+            }
+        }
+
+        match positional.as_slice() {
+            [(src, src_at)] => {
+                source_expr_owned = Some((src.clone(), *src_at));
+            }
+            [(src, src_at), (w, w_at)] => {
+                source_expr_owned = Some((src.clone(), *src_at));
+                if wait_expr_owned.is_some() {
+                    self.error(*w_at, "The argument wait of STREAM_DEBOUNCE is given twice");
+                    return None;
+                }
+                wait_expr_owned = Some((w.clone(), *w_at));
+            }
+            _ => {
+                self.error(
+                    at,
+                    "STREAM_DEBOUNCE expects (source, wait [, leading => BOOL, trailing => BOOL, max_wait => INT64, partition => row -> key, flush => row -> BOOL])",
+                );
+                return None;
+            }
+        }
+        let (src_expr, src_at) = source_expr_owned?;
+        let Some((wait_expr, wait_at)) = wait_expr_owned else {
+            self.error(
+                at,
+                "STREAM_DEBOUNCE requires a wait duration in milliseconds",
+            );
+            return None;
+        };
+
+        let eval_const = |pass: &mut Self,
+                          expr: &ast::Expr,
+                          erange: TextRange,
+                          clause: &'static str|
+         -> Option<datafusion::common::ScalarValue> {
+            use datafusion::optimizer::simplify_expressions::{ExprSimplifier, SimplifyContext};
+            let empty = DFSchema::empty();
+            let scope = Scope::constant(&empty, clause);
+            let planned = pass.expr(expr, scope)?;
+            let simplify = ExprSimplifier::new(
+                SimplifyContext::builder()
+                    .with_schema(Arc::new(empty))
+                    .build(),
+            );
+            let simplified = simplify
+                .simplify(planned)
+                .map_err(|e| pass.datafusion_error(erange, e))
+                .ok()?;
+            match simplified {
+                Expr::Literal(val, _) => Some(val),
+                _ => {
+                    pass.error(erange, format!("{clause} must be a constant literal"));
+                    None
+                }
+            }
+        };
+
+        let wait_ms: u64 = match eval_const(self, &wait_expr, wait_at, "STREAM_DEBOUNCE wait")? {
+            datafusion::common::ScalarValue::Int64(Some(v)) if v >= 0 => v as u64,
+            datafusion::common::ScalarValue::Int64(Some(_)) => {
+                self.error(wait_at, "STREAM_DEBOUNCE wait must be a non-negative INT64");
+                return None;
+            }
+            _ => {
+                self.error(wait_at, "STREAM_DEBOUNCE wait must be a non-negative INT64");
+                return None;
+            }
+        };
+
+        let leading = match leading_expr_owned {
+            None => false,
+            Some((expr, erange)) => {
+                match eval_const(self, &expr, erange, "STREAM_DEBOUNCE leading")? {
+                    datafusion::common::ScalarValue::Boolean(Some(b)) => b,
+                    _ => {
+                        self.error(erange, "STREAM_DEBOUNCE leading must be a BOOL constant");
+                        return None;
+                    }
+                }
+            }
+        };
+
+        let trailing = match trailing_expr_owned {
+            None => true,
+            Some((expr, erange)) => {
+                match eval_const(self, &expr, erange, "STREAM_DEBOUNCE trailing")? {
+                    datafusion::common::ScalarValue::Boolean(Some(b)) => b,
+                    _ => {
+                        self.error(erange, "STREAM_DEBOUNCE trailing must be a BOOL constant");
+                        return None;
+                    }
+                }
+            }
+        };
+
+        let max_wait_ms: Option<u64> = match max_wait_expr_owned {
+            None => None,
+            Some((expr, erange)) => {
+                match eval_const(self, &expr, erange, "STREAM_DEBOUNCE max_wait")? {
+                    datafusion::common::ScalarValue::Null
+                    | datafusion::common::ScalarValue::Int64(None) => None,
+                    datafusion::common::ScalarValue::Int64(Some(v)) if v >= 0 => Some(v as u64),
+                    _ => {
+                        self.error(
+                            erange,
+                            "STREAM_DEBOUNCE max_wait must be a non-negative INT64 or NULL",
+                        );
+                        return None;
+                    }
+                }
+            }
+        };
+
+        if !leading && !trailing {
+            self.error(
+                at,
+                "STREAM_DEBOUNCE requires at least one of leading or trailing to be TRUE",
+            );
+            return None;
+        }
+        if let Some(mw) = max_wait_ms {
+            if mw < wait_ms {
+                self.error(
+                    at,
+                    "STREAM_DEBOUNCE max_wait must be greater than or equal to wait",
+                );
+                return None;
+            }
+        }
+
+        let resolved = self.resolve_stream_source_expr(&src_expr)?;
+        let input_stream = match resolved {
+            ResolvedStream::RawEvents(ev_at) => self.wrap_raw_events_stream(ev_at)?,
+            ResolvedStream::Stream(s) => s,
+            ResolvedStream::InParam(binding) => {
+                let base = if binding.raw_events {
+                    self.wrap_raw_events_stream(src_at)?
+                } else {
+                    binding.source.clone()
+                };
+                let rows = self.scan_rows(
+                    Arc::new(EmptyTable::new(base.schema.clone())),
+                    &[],
+                    binding.param.clone(),
+                    src_at,
+                    src_at,
+                );
+                let projected = self.project_in_stream_rows(rows, &binding, src_at);
+                let plan = projected.plan?;
+                let mut fields = vec![Field::new("seq", DataType::Int64, false)];
+                let mut exprs = Vec::new();
+                for col in projected.columns.iter().skip(1) {
+                    let field = plan.schema().field_from_column(&col.column).ok()?;
+                    fields.push(field.as_ref().clone().with_name(&col.name));
+                    exprs.push(Expr::Column(col.column.clone()).alias(&col.name));
+                }
+                let plan = LogicalPlanBuilder::from(plan)
+                    .project(exprs)
+                    .and_then(|b| b.build())
+                    .map_err(|e| self.datafusion_error(src_at, e))
+                    .ok()?;
+                let name = self.fresh_stream_name("$__in_stream");
+                let stream = Arc::new(Stream {
+                    name,
+                    source: StreamSource::Derived,
+                    inputs: vec![base],
+                    align: vec![],
+                    recognition: None,
+                    debounce: None,
+                    plan,
+                    schema: Arc::new(Schema::new(fields)),
+                });
+                self.streams.register(stream.clone());
+                stream
+            }
+        };
+
+        let input_schema = input_stream.schema.clone();
+        let lower_lambda = |pass: &mut Self,
+                            lambda: &ast::LambdaArg,
+                            alias_name_out: &str,
+                            clause: &'static str|
+         -> Option<(LogicalPlan, DataType)> {
+            let names: Vec<_> = lambda.names().collect();
+            if names.len() != 1 {
+                pass.error(
+                    lambda.range(),
+                    format!("{clause} expects a single-parameter lambda: row -> ..."),
+                );
+                return None;
+            }
+            let param = names[0].text()?;
+            let param_at = names[0].range();
+            let Some(body) = lambda.expr() else {
+                pass.error(
+                    lambda.range(),
+                    format!("{clause} lambda is missing its body"),
+                );
+                return None;
+            };
+            let rows = pass.scan_rows(
+                Arc::new(EmptyTable::new(input_schema.clone())),
+                &[],
+                param,
+                param_at,
+                param_at,
+            );
+            let input_plan = rows.plan.clone()?;
+            let scope = Scope::of(&rows, clause);
+            let reads_before = pass.statement_new_events.len();
+            let saved_in_stream = std::mem::replace(&mut pass.streams.in_stream_query, true);
+            let planned = pass.expr(&body, scope);
+            pass.streams.in_stream_query = saved_in_stream;
+            if pass.statement_new_events.len() > reads_before {
+                let extra: Vec<_> = pass.statement_new_events.drain(reads_before..).collect();
+                for r in extra {
+                    pass.error(
+                        r,
+                        format!("{clause} cannot contain STREAM_NEW or STREAM_REDUCE"),
+                    );
+                }
+                return None;
+            }
+            let planned = planned?;
+            let field = pass.field_of(&planned, scope)?;
+            let dt = field.data_type().clone();
+            let proj = LogicalPlanBuilder::from(input_plan)
+                .project(vec![planned.alias(alias_name_out)])
+                .and_then(|b| b.build())
+                .map_err(|e| pass.datafusion_error(body.syntax().text_range(), e))
+                .ok()?;
+            if let Err(reason) = check_ops(&proj) {
+                pass.error(body.syntax().text_range(), reason);
+                return None;
+            }
+            Some((proj, dt))
+        };
+
+        let partition = match partition_arg {
+            None => None,
+            Some(lambda) => {
+                let (plan, dt) =
+                    lower_lambda(self, lambda, "__partition", "STREAM_DEBOUNCE partition")?;
+                let key_schema = Schema::new(vec![Field::new("__partition", dt.clone(), true)]);
+                if avenger_streaming::producer::partition_key_converter(&key_schema).is_err() {
+                    self.error(
+                        lambda.range(),
+                        format!("STREAM_DEBOUNCE partition does not support key type {dt}"),
+                    );
+                    return None;
+                }
+                Some(plan)
+            }
+        };
+
+        let flush = match flush_arg {
+            None => None,
+            Some(lambda) => {
+                let (plan, dt) = lower_lambda(self, lambda, "__flush", "STREAM_DEBOUNCE flush")?;
+                if !matches!(dt, DataType::Boolean | DataType::Null) {
+                    self.error(
+                        lambda.range(),
+                        format!("STREAM_DEBOUNCE flush must return BOOL; found {dt}"),
+                    );
+                    return None;
+                }
+                Some(plan)
+            }
+        };
+
+        let scan = LogicalPlanBuilder::scan(
+            input_stream.name.as_str(),
+            datafusion::datasource::provider_as_source(Arc::new(EmptyTable::new(
+                input_schema.clone(),
+            ))),
+            None,
+        )
+        .and_then(|b| {
+            let exprs: Vec<Expr> = input_schema
+                .fields()
+                .iter()
+                .skip(1)
+                .map(|f| {
+                    Expr::Column(datafusion::common::Column::from_name(f.name())).alias(f.name())
+                })
+                .collect();
+            b.project(exprs)?.build()
+        })
+        .map_err(|e| self.datafusion_error(at, e))
+        .ok()?;
+
+        let name = self.fresh_stream_name("$__debounce");
+        let stream = Arc::new(Stream {
+            name,
+            source: StreamSource::Derived,
+            inputs: vec![input_stream],
+            align: vec![],
+            recognition: None,
+            debounce: Some(Debounce {
+                wait_ms,
+                max_wait_ms,
+                leading,
+                trailing,
+                partition,
+                flush,
+                max_partitions: avenger_streaming::producer::DEFAULT_MAX_PARTITIONS,
+            }),
+            plan: scan,
+            schema: input_schema,
         });
         self.streams.register(stream.clone());
         Some(stream)
@@ -426,6 +876,7 @@ impl Pass<'_> {
             inputs: vec![],
             align: vec![],
             recognition: None,
+            debounce: None,
             plan,
             schema: Arc::new(Schema::new(fields)),
         });
@@ -712,6 +1163,26 @@ impl Pass<'_> {
                         align: vec![],
                     });
                 }
+                if name.eq_ignore_ascii_case("stream_debounce") {
+                    let args: Vec<_> = tvf.arg_list()?.arguments().collect();
+                    let stream =
+                        self.lower_stream_debounce_args(&args, tvf.syntax().text_range())?;
+                    let (alias, definition) =
+                        alias_name(tvf.alias()).unwrap_or_else(|| ("STREAM_DEBOUNCE".into(), at));
+                    let rows = self.scan_rows(
+                        Arc::new(EmptyTable::new(stream.schema.clone())),
+                        &[],
+                        alias,
+                        definition,
+                        at,
+                    );
+                    self.record_operator(tvf.syntax().text_range(), None, &rows);
+                    return Some(Input {
+                        rows,
+                        inputs: vec![stream],
+                        align: vec![],
+                    });
+                }
                 if name.eq_ignore_ascii_case("stream_new") {
                     self.error(
                         tvf.syntax().text_range(),
@@ -724,7 +1195,7 @@ impl Pass<'_> {
         let Some(ast::Source::TableSource(source)) = source else {
             self.error(
                 at,
-                "Start a stream with FROM avenger.events, a stream name, STREAM_CHANGES(...), or STREAM_MERGE(...). Use pipe MATCH_RECOGNIZE for gestures.",
+                "Start a stream with FROM avenger.events, a stream name, STREAM_CHANGES(...), STREAM_MERGE(...), or STREAM_DEBOUNCE(...). Use pipe MATCH_RECOGNIZE for gestures.",
             );
             return None;
         };
@@ -1199,6 +1670,7 @@ impl Pass<'_> {
             inputs,
             align,
             recognition,
+            debounce: None,
             plan,
             schema: Arc::new(Schema::new(fields)),
         })

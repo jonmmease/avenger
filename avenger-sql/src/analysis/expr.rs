@@ -6015,7 +6015,15 @@ impl Pass<'_> {
                 range,
                 "STREAM_CHANGES produces a stream, not a scalar value",
             )
-            .help("use STREAM_CHANGES(...) inside STREAM_NEW(...), STREAM_REDUCE(...), STREAM_MERGE(...), CREATE STREAM ... AS (...), or an IN stream argument");
+            .help("use STREAM_CHANGES(...) inside STREAM_NEW(...), STREAM_REDUCE(...), STREAM_MERGE(...), STREAM_DEBOUNCE(...), CREATE STREAM ... AS (...), or an IN stream argument");
+            return None;
+        }
+        if function.name == "STREAM_DEBOUNCE" {
+            self.report(
+                range,
+                "STREAM_DEBOUNCE produces a stream, not a scalar value",
+            )
+            .help("use STREAM_DEBOUNCE(...) inside STREAM_NEW(...), STREAM_REDUCE(...), STREAM_MERGE(...), CREATE STREAM ... AS (...), or an IN stream argument");
             return None;
         }
         if function.name == "ARGUMENT_TITLE" {

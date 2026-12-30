@@ -206,6 +206,7 @@ async function respond(request) {
       reply.readsEvents = graph.readsEvents;
       reply.hasTooltips = !!graph.hasTooltips;
       reply.inputDriven = graph.hasInputStatements;
+      reply.hasDebouncedStreams = !!graph.hasDebouncedStreams;
       reply.writes = graph.writes;
       publish(session, await graph.run(), reply);
       reportStreamErrors(session, reply);

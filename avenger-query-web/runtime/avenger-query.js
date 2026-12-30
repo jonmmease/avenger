@@ -446,7 +446,10 @@ export async function createClient(options = {}) {
       // A frame held until the next tick cannot supersede a host override yet.
       const order = Math.max(group.retryOrder ?? 0, inputs.length ? group.inputOrder : 0,
         frames.length ? group.frameOrder : 0, due ? group.tickOrder : 0);
-      return send(group, { kind: "step", inputs, frames, at: due ? now : undefined }, transfers, order);
+      const at = due || (!retry && !group.framed && group.hasDebouncedStreams && (inputs.length > 0 || frames.length > 0))
+        ? now
+        : undefined;
+      return send(group, { kind: "step", inputs, frames, at }, transfers, order);
     }
     for (const group of ready) {
       if (!group.open || group.failed || !group.tooltips.size) {
@@ -568,6 +571,7 @@ export async function createClient(options = {}) {
       group.readsEvents = reply.readsEvents;
       group.hasTooltips = !!reply.hasTooltips;
       group.inputDriven = reply.inputDriven;
+      group.hasDebouncedStreams = !!reply.hasDebouncedStreams;
       if (!group.readsEvents) discardFrames(group);
       group.resolve();
     }

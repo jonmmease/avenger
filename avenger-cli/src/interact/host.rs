@@ -297,9 +297,14 @@ impl Host {
                 break;
             }
             let frames = vec![frame(&captured)];
+            let has_debounced = self
+                .session
+                .graph()
+                .is_some_and(avenger_query_graph::chart_graph::ChartGraph::has_debounced_streams);
+            let at = has_debounced.then(|| now.saturating_duration_since(self.origin));
             let outcome = self
                 .session
-                .pass_with_timing(Vec::new(), frames, None, None)
+                .pass_with_timing(Vec::new(), frames, at, None)
                 .await;
             if let Some(outcome) = outcome {
                 for (unit, result) in results(outcome)?.1 {
@@ -372,7 +377,13 @@ impl Host {
             vec![frame(&captured)]
         };
         // Opening the session already ran the schedules for frame zero.
-        let at = (!elapsed.is_zero() && self.session.next_tick().is_some()).then_some(elapsed);
+        let has_debounced = self
+            .session
+            .graph()
+            .is_some_and(avenger_query_graph::chart_graph::ChartGraph::has_debounced_streams);
+        let at = ((!elapsed.is_zero() && self.session.next_tick().is_some())
+            || (has_debounced && (!frames.is_empty() || !reports.changes.is_empty())))
+        .then_some(elapsed);
         let mut changed = Vec::new();
         let split = timing.as_deref_mut().map(|t| {
             t.input(captured.len());

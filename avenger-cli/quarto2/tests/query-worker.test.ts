@@ -18,6 +18,7 @@ async function page(t, { framed = true, next = undefined } = {}) {
     }
     get streamErrors() { return options.streamErrors ?? []; }
     get hasInputStatements() { return !!options.inputDriven; }
+    get hasDebouncedStreams() { return !!options.hasDebouncedStreams; }
     async update(frames, at, changed) {
       if (frames.length) await this.push(frames);
       if (this.hasInputStatements && (changed || frames.length)) {
@@ -904,4 +905,21 @@ test("static host chart draws before open finishes and sends queued tooltip righ
   await p.finish("open");
   await p.finish("tooltip");
   assert.deepEqual(a.view.tooltipReplies, [{ generation: 1, slot: 0, chart: [77], error: undefined }]);
+});
+
+test("debounced streams send arrival timestamp and schedule returned timer tick", async t => {
+  const p = await page(t, { framed: false, next: undefined });
+  p.options.inputDriven = true;
+  p.options.hasDebouncedStreams = true;
+  const a = p.mount();
+  await p.finish("init");
+  await p.finish("open");
+  p.options.next = 200;
+  a.view.callbacks.onEvents(Uint8Array.of(5));
+  await p.finish("step");
+  assert.deepEqual(p.calls.filter(([name]) => name === "advance"), [["advance", 100]]);
+  p.advance(100);
+  p.wake();
+  await p.finish("step");
+  assert.deepEqual(p.calls.filter(([name]) => name === "tick"), [["tick", 200]]);
 });

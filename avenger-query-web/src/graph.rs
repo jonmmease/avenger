@@ -231,6 +231,12 @@ impl WorkerGraph {
         self.session.borrow().has_input_statements()
     }
 
+    /// Whether the graph contains any `STREAM_DEBOUNCE` streams.
+    #[wasm_bindgen(getter,js_name=hasDebouncedStreams)]
+    pub fn has_debounced_streams(&self) -> bool {
+        self.session.borrow().has_debounced_streams()
+    }
+
     /// Finish a batch of changes and event rows, optionally at a clock tick.
     pub fn advance(&self, at: Option<f64>) -> Promise {
         let tick = self.session.borrow().advance(at, true);
