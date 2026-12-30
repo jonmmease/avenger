@@ -582,7 +582,8 @@ impl Pass<'_> {
         let field = ty.field("");
         let target = if !field.metadata().is_empty() && !types::is_union(&field) {
             field.clone().with_data_type(arrow.clone())
-        } else if types::has_extension(&field) && !types::has_extension(&types::plain(arrow.clone()))
+        } else if types::has_extension(&field)
+            && !types::has_extension(&types::plain(arrow.clone()))
         {
             field.clone()
         } else {
@@ -602,9 +603,10 @@ impl Pass<'_> {
                     Some(library::form::cast_to_field(expr, &target))
                 }
             }
-            _ if ty.contains_struct() || ty.has_general() => {
-                Some(library::structure::positional(expr, target.data_type().clone()))
-            }
+            _ if ty.contains_struct() || ty.has_general() => Some(library::structure::positional(
+                expr,
+                target.data_type().clone(),
+            )),
             _ => Some(cast(expr, target.data_type().clone())),
         }
     }
@@ -673,8 +675,7 @@ impl Pass<'_> {
         let ty = match super::narrow::reunify_observed(&observed, origins) {
             Some(ty) => ty,
             None => {
-                let types: Vec<String> =
-                    observed.iter().map(|(ty, _)| ty.to_string()).collect();
+                let types: Vec<String> = observed.iter().map(|(ty, _)| ty.to_string()).collect();
                 self.error(
                     range,
                     format!("{what} have no common supertype: {}", types.join(", ")),
@@ -824,8 +825,9 @@ impl Pass<'_> {
                                         )
                                     },
                                 );
-                                return raw
-                                    .map(|e| super::narrow::apply_narrowing(e, narrowing, in_join_on));
+                                return raw.map(|e| {
+                                    super::narrow::apply_narrowing(e, narrowing, in_join_on)
+                                });
                             } else if prefix.len() + 1 == full_path.len()
                                 && narrowing.variants.len() >= 2
                                 && narrowing.origin_ty.is_tagged_union()
@@ -1861,7 +1863,9 @@ impl Pass<'_> {
             None
         };
         let agg_value = match &value_field {
-            Some(vf) => library::structure::positional(value, strip_list_item_metadata(vf.data_type())),
+            Some(vf) => {
+                library::structure::positional(value, strip_list_item_metadata(vf.data_type()))
+            }
             None => value,
         };
         if probe.is_none() && !matches!(plan, LogicalPlan::Limit(_)) {
@@ -1950,9 +1954,10 @@ impl Pass<'_> {
             return None;
         }
         let plain_list = match &list {
-            DataType::List(item) => {
-                DataType::List(Arc::new(Field::new_list_field(item.data_type().clone(), true)))
-            }
+            DataType::List(item) => DataType::List(Arc::new(Field::new_list_field(
+                item.data_type().clone(),
+                true,
+            ))),
             other => other.clone(),
         };
         let empty = cast(make_array(Vec::new()), plain_list);
@@ -2077,7 +2082,9 @@ impl Pass<'_> {
                                 Definition::Column(col) => col.ty = Some(narrowed_field.clone()),
                                 Definition::Variable { ty, .. }
                                 | Definition::Field { ty, .. }
-                                | Definition::Constant { ty, .. } => *ty = Some(narrowed_field.clone()),
+                                | Definition::Constant { ty, .. } => {
+                                    *ty = Some(narrowed_field.clone())
+                                }
                                 _ => {}
                             }
                         }
@@ -2113,14 +2120,8 @@ impl Pass<'_> {
                         );
                     }
                     let narrowed = super::narrow::apply_narrowing(base_expr, narrowing, in_join_on);
-                    return self.field_path(
-                        narrowed,
-                        None,
-                        rest_names,
-                        rest_refs,
-                        path_range,
-                        scope,
-                    );
+                    return self
+                        .field_path(narrowed, None, rest_names, rest_refs, path_range, scope);
                 }
             }
         }
@@ -2183,7 +2184,9 @@ impl Pass<'_> {
             }
         }
         if found.is_none() && names.len() >= 2 && self.table_columns.lookup(first).is_some() {
-            if let Some((expr, _)) = self.selected_column_by_name(first, TextRange::default(), scope) {
+            if let Some((expr, _)) =
+                self.selected_column_by_name(first, TextRange::default(), scope)
+            {
                 found = Some((expr, 1));
             }
         }
@@ -2348,32 +2351,16 @@ impl Pass<'_> {
                 }
             }
             let bound = self.param_bound(&first);
-            return self.field_path(
-                expr,
-                bound,
-                &names[1..],
-                &refs[1..],
-                path_range,
-                scope,
-            );
+            return self.field_path(expr, bound, &names[1..], &refs[1..], path_range, scope);
         }
         // A table-function column selector with dotted field access, such as `pos.x`.
         if names.len() >= 2 && self.table_columns.lookup(&first).is_some() {
             let (expr, bound) =
                 self.selected_column_by_name(&first, refs[0].syntax().text_range(), scope)?;
-            return self.field_path(
-                expr,
-                bound,
-                &names[1..],
-                &refs[1..],
-                path_range,
-                scope,
-            );
+            return self.field_path(expr, bound, &names[1..], &refs[1..], path_range, scope);
         }
         // A pattern variable of a `MATCH_RECOGNIZE`.
-        if let Some(handled) =
-            self.pattern_variable_path(names, refs, path_range, scope)
-        {
+        if let Some(handled) = self.pattern_variable_path(names, refs, path_range, scope) {
             return handled;
         }
         // The scopes of the enclosing queries, which the lookups borrow from the pass.
@@ -2801,10 +2788,7 @@ impl Pass<'_> {
                     .any(|c| !c.name.is_empty() && c.named(name))
         };
         if in_level(scope.columns, scope.vars)
-            || self
-                .outers
-                .iter()
-                .any(|o| in_level(&o.columns, &o.vars))
+            || self.outers.iter().any(|o| in_level(&o.columns, &o.vars))
         {
             return true;
         }
@@ -4210,9 +4194,9 @@ impl Pass<'_> {
         }
         let source_ty = Ty::of_field(&from_field);
         let is_castable = !is_chart_expr(&value, scope.schema)
-            && source_ty.as_ref().is_some_and(|source| {
-                !super::generic::has_chart(source) && castable(source, &ty)
-            });
+            && source_ty
+                .as_ref()
+                .is_some_and(|source| !super::generic::has_chart(source) && castable(source, &ty));
         if !is_castable {
             self.error(
                 range,
@@ -4369,9 +4353,7 @@ impl Pass<'_> {
             .map(|e| {
                 self.typed_child(
                     &e,
-                    declared
-                        .as_ref()
-                        .map(|(t, d)| Expected::new(t, d)),
+                    declared.as_ref().map(|(t, d)| Expected::new(t, d)),
                     scope,
                 )
             })
@@ -4392,8 +4374,7 @@ impl Pass<'_> {
                     .map(|element| {
                         let input = self.call_input(&element, None, scope)?;
                         let source = input.ty.clone();
-                        if !Self::compatible_chart_fields(&source, &ty)
-                            || input.cost(&ty).is_none()
+                        if !Self::compatible_chart_fields(&source, &ty) || input.cost(&ty).is_none()
                         {
                             self.error(range, format!("Array element expects {ty}, got {source}"));
                             return None;
@@ -4551,9 +4532,7 @@ impl Pass<'_> {
             {
                 self.error(
                     err_at,
-                    format!(
-                        "Default value for field {field_name} expects {target}, got {found}"
-                    ),
+                    format!("Default value for field {field_name} expects {target}, got {found}"),
                 );
                 return None;
             }
@@ -4629,8 +4608,7 @@ impl Pass<'_> {
                             }
                             if super::generic::symbolic(fty) {
                                 let empty = DFSchema::empty();
-                                let const_scope =
-                                    Scope::constant(&empty, "a struct field default");
+                                let const_scope = Scope::constant(&empty, "a struct field default");
                                 if let Some(val) = self.expr(default_ast, const_scope) {
                                     if !matches!(val, Expr::Literal(ScalarValue::Null, None)) {
                                         self.error(
@@ -4694,7 +4672,10 @@ impl Pass<'_> {
                     self.braced_union(fields, exp.ty, variants, exp.defaults, inputs, scope)
                 }
                 other => {
-                    self.error(fields.range(), format!("Braces require a struct, got {other}"));
+                    self.error(
+                        fields.range(),
+                        format!("Braces require a struct, got {other}"),
+                    );
                     None
                 }
             },
@@ -4786,11 +4767,8 @@ impl Pass<'_> {
                     }
                 }
                 (_, Some(expr)) => {
-                    let value = self.typed_child(
-                        &expr,
-                        Some(Expected::new(target, child_defs)),
-                        scope,
-                    )?;
+                    let value =
+                        self.typed_child(&expr, Some(Expected::new(target, child_defs)), scope)?;
                     let input = self.call_input(&value, None, scope)?;
                     let source = input.ty.clone();
                     let target = target.join_intervals(&[&source]);
@@ -4885,11 +4863,9 @@ impl Pass<'_> {
         };
         let field_names_match = |tag_idx: usize, shape: &[(String, Ty)]| -> bool {
             let v_defs = defaults.union_variant(tag_idx);
-            let all_supplied_exist = supplied.keys().all(|k| {
-                shape
-                    .iter()
-                    .any(|(fname, _)| fname.eq_ignore_ascii_case(k))
-            });
+            let all_supplied_exist = supplied
+                .keys()
+                .all(|k| shape.iter().any(|(fname, _)| fname.eq_ignore_ascii_case(k)));
             all_supplied_exist
                 && shape.iter().enumerate().all(|(fi, (fname, _))| {
                     supplied.contains_key(&fname.to_ascii_lowercase())
@@ -5002,9 +4978,8 @@ impl Pass<'_> {
                             let Some((_, input)) = &evaluated[i] else {
                                 return true;
                             };
-                            let Some((_, target)) = shape
-                                .iter()
-                                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                            let Some((_, target)) =
+                                shape.iter().find(|(k, _)| k.eq_ignore_ascii_case(name))
                             else {
                                 return false;
                             };
@@ -5073,10 +5048,9 @@ impl Pass<'_> {
                             self.coerce_to(value, &target, scope)?,
                         ]);
                         declared.push((fname.clone(), target));
-                    } else if let Some((_, Some(meta), child_defs)) =
-                        v_field_defs.and_then(|fs| fs.get(fi)).filter(|(_, m, _)| {
-                            m.as_ref().is_some_and(|meta| meta.default.is_some())
-                        })
+                    } else if let Some((_, Some(meta), child_defs)) = v_field_defs
+                        .and_then(|fs| fs.get(fi))
+                        .filter(|(_, m, _)| m.as_ref().is_some_and(|meta| meta.default.is_some()))
                     {
                         let value = self.eval_field_default(
                             fname,
@@ -5117,9 +5091,7 @@ impl Pass<'_> {
             .iter()
             .copied()
             .filter(|(_, shape)| {
-                shape
-                    .iter()
-                    .any(|(_, t)| matches!(t, Ty::StringLiteral(_)))
+                shape.iter().any(|(_, t)| matches!(t, Ty::StringLiteral(_)))
                     && literal_fields_match(shape)
             })
             .collect();
@@ -5142,11 +5114,9 @@ impl Pass<'_> {
         let mut missing_discriminants: Vec<String> = Vec::new();
         for (tag_idx, shape) in &valid_variants {
             let v_defs = defaults.union_variant(*tag_idx);
-            let all_supplied_exist = supplied.keys().all(|k| {
-                shape
-                    .iter()
-                    .any(|(fname, _)| fname.eq_ignore_ascii_case(k))
-            });
+            let all_supplied_exist = supplied
+                .keys()
+                .all(|k| shape.iter().any(|(fname, _)| fname.eq_ignore_ascii_case(k)));
             if !all_supplied_exist {
                 continue;
             }
@@ -5230,9 +5200,7 @@ impl Pass<'_> {
         };
         if let Some(fields) = structure.braced_fields() {
             let target = structure.lt().map(|_| Ty::Struct(declared));
-            let expected = target
-                .as_ref()
-                .map(|t| Expected::new(t, &struct_defaults));
+            let expected = target.as_ref().map(|t| Expected::new(t, &struct_defaults));
             return self.braced(&fields, expected, scope);
         }
         let field_defs = struct_defaults.struct_fields();
@@ -5580,15 +5548,7 @@ impl Pass<'_> {
             return None;
         }
         Some(self.plan_if_narrowed(
-            call,
-            function,
-            cond_ast,
-            then_ast,
-            else_ast,
-            t_narrow,
-            f_narrow,
-            expected,
-            scope,
+            call, function, cond_ast, then_ast, else_ast, t_narrow, f_narrow, expected, scope,
         ))
     }
 
@@ -5655,7 +5615,10 @@ impl Pass<'_> {
         });
         use datafusion::logical_expr::{case, lit, when};
         if ty == Ty::Bool {
-            return case(cond).when(lit(true), then_val).otherwise(else_val).ok();
+            return case(cond)
+                .when(lit(true), then_val)
+                .otherwise(else_val)
+                .ok();
         }
         let value = when(cond, then_val).otherwise(else_val).ok()?;
         Some(match scope.schema {
@@ -7699,12 +7662,17 @@ impl Pass<'_> {
                         if mark_uses_rows {
                             match scope.clause {
                                 ARGUMENT => {
-                                    self.error(range, "Aggregations of aggregations are not allowed");
+                                    self.error(
+                                        range,
+                                        "Aggregations of aggregations are not allowed",
+                                    );
                                 }
                                 clause => {
                                     let diag = self.report(
                                         range,
-                                        format!("Aggregate function {fname} not allowed in {clause}"),
+                                        format!(
+                                            "Aggregate function {fname} not allowed in {clause}"
+                                        ),
                                     );
                                     if builtin_mark {
                                         diag.help("row expressions, WHERE, ORDER BY, detail, keys, and tooltip captures on marks require |> AGGREGATE");
@@ -9045,13 +9013,22 @@ pub(super) fn string_literal(expr: &ast::Expr) -> Option<TextRange> {
 pub(crate) fn common_arrow(ty: &Ty, arrows: &[DataType]) -> DataType {
     let compatible = |dt: &DataType| match ty {
         Ty::String | Ty::StringLiteral(_) => {
-            matches!(dt, DataType::Utf8 | DataType::Utf8View | DataType::LargeUtf8)
+            matches!(
+                dt,
+                DataType::Utf8 | DataType::Utf8View | DataType::LargeUtf8
+            )
         }
         Ty::Union(_) if ty.is_string_enum() => {
-            matches!(dt, DataType::Utf8 | DataType::Utf8View | DataType::LargeUtf8)
+            matches!(
+                dt,
+                DataType::Utf8 | DataType::Utf8View | DataType::LargeUtf8
+            )
         }
         Ty::Bytes | Ty::Chart | Ty::Geometry => {
-            matches!(dt, DataType::Binary | DataType::BinaryView | DataType::LargeBinary)
+            matches!(
+                dt,
+                DataType::Binary | DataType::BinaryView | DataType::LargeBinary
+            )
         }
         _ => library::exact_field(&types::plain(dt.clone()), ty),
     };

@@ -109,9 +109,7 @@ fn first_chart(batch: &RecordBatch, col: &str) -> avenger_chart::Chart {
     charts[0].as_ref().expect("chart").clone()
 }
 
-fn find_images(
-    scene: &avenger_scenegraph::scene_graph::SceneGraph,
-) -> Vec<&SceneImageMark> {
+fn find_images(scene: &avenger_scenegraph::scene_graph::SceneGraph) -> Vec<&SceneImageMark> {
     let mut out = Vec::new();
     fn walk<'a>(mark: &'a SceneMark, out: &mut Vec<&'a SceneImageMark>) {
         match mark {
@@ -130,9 +128,7 @@ fn find_images(
     out
 }
 
-fn find_symbols(
-    scene: &avenger_scenegraph::scene_graph::SceneGraph,
-) -> Vec<&SceneSymbolMark> {
+fn find_symbols(scene: &avenger_scenegraph::scene_graph::SceneGraph) -> Vec<&SceneSymbolMark> {
     let mut out = Vec::new();
     fn walk<'a>(mark: &'a SceneMark, out: &mut Vec<&'a SceneSymbolMark>) {
         match mark {
@@ -2170,14 +2166,14 @@ async fn mark_datashade_scatter_config_and_css_defaults() {
             .iter()
             .enumerate()
             .map(|(index, entry)| {
-                let module_name = entry
-                    .module
-                    .as_deref()
-                    .expect("standard module stylesheet");
+                let module_name = entry.module.as_deref().expect("standard module stylesheet");
                 let names: Vec<String> = module_name.split('.').map(str::to_string).collect();
                 let css = avenger_sql::library::standard::stylesheet(&names, &entry.path)
                     .unwrap_or_else(|| {
-                        panic!("missing embedded stylesheet {} in {module_name}", entry.path)
+                        panic!(
+                            "missing embedded stylesheet {} in {module_name}",
+                            entry.path
+                        )
                     });
                 let scope = match &entry.component {
                     None => StylesheetScope::Module {
@@ -2267,7 +2263,11 @@ FROM pts |> AGGREGATE mark_datashade(x => x, y => y, scatter_threshold => 10) AS
             36.0,
             0.9,
         ),
-        ("mark[role=scatter] { size: 32; opacity: 0.85; }", 32.0, 0.85),
+        (
+            "mark[role=scatter] { size: 32; opacity: 0.85; }",
+            32.0,
+            0.85,
+        ),
     ] {
         let css_eval = eval_with_css(default_chart.clone(), &default_analysis, Some(css));
         let css_syms = find_symbols(&css_eval.scene);
@@ -2276,7 +2276,10 @@ FROM pts |> AGGREGATE mark_datashade(x => x, y => y, scatter_threshold => 10) AS
             (css_syms[0].size.as_vec(1, None)[0] - expected_size).abs() < 1e-4,
             "{css}"
         );
-        assert!((fill_alpha(css_syms[0]) - expected_opacity).abs() < 1e-2, "{css}");
+        assert!(
+            (fill_alpha(css_syms[0]) - expected_opacity).abs() < 1e-2,
+            "{css}"
+        );
     }
 
     // 3. Full DatashadeScatter override in both continuous and categorical scatter modes.
@@ -2302,7 +2305,11 @@ FROM pts |> AGGREGATE mark_datashade(
 "
         );
         let analysis = analysis_in(&catalog, &full_sql);
-        assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
         let chart = first_chart(&analysis.run(&session()).await.unwrap()[0], "chart");
         let eval = eval_chart(chart);
         let plot_names: std::collections::HashSet<&str> =
@@ -2487,22 +2494,24 @@ FROM pts |> AGGREGATE wrapped_pts(
         plot_tool_count >= 2,
         "expected navigate + interval select on plot, got {plot_tool_count}"
     );
-    let has_overlay = resolved
-        .tree
-        .layers
-        .iter()
-        .any(|l| {
-            l.layer
-                .mark()
-                .is_some_and(|m| m.mark_type() == avenger_chart::layer::MarkType::Text)
-        });
-    assert!(has_overlay, "expected splatted SQL CREATE TOOL overlay layer");
+    let has_overlay = resolved.tree.layers.iter().any(|l| {
+        l.layer
+            .mark()
+            .is_some_and(|m| m.mark_type() == avenger_chart::layer::MarkType::Text)
+    });
+    assert!(
+        has_overlay,
+        "expected splatted SQL CREATE TOOL overlay layer"
+    );
     let has_layer_tooltip = resolved
         .tree
         .layers
         .iter()
         .any(|l| !l.layer.tools().is_empty());
-    assert!(has_layer_tooltip, "expected tooltip tool on inner symbol layer");
+    assert!(
+        has_layer_tooltip,
+        "expected tooltip tool on inner symbol layer"
+    );
 
     // 2. Nested `CREATE MARK` forwarding `tools => [navigate(), tools]` and `[plot_tools(tools)]`
     //    with empty `[]` and SQL-tool-only inputs.

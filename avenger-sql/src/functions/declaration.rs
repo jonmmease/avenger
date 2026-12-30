@@ -8,24 +8,25 @@ use std::{
 use datafusion::{
     arrow::datatypes::{DataType, Field, FieldRef},
     common::{
-        Column, DFSchema, Result, internal_err, plan_datafusion_err, plan_err,
+        internal_err, plan_datafusion_err, plan_err,
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
+        Column, DFSchema, Result,
     },
     logical_expr::{
-        Accumulator, AggregateUDF, AggregateUDFImpl, DocSection, Documentation,
-        DocumentationBuilder, Expr, ExprSchemable, Signature, Volatility,
         expr::{AggregateFunction, AggregateFunctionParams, ScalarFunction},
         function::{AccumulatorArgs, AggregateFunctionSimplification},
         simplify::SimplifyContext,
         utils::AggregateOrderSensitivity,
+        Accumulator, AggregateUDF, AggregateUDFImpl, DocSection, Documentation,
+        DocumentationBuilder, Expr, ExprSchemable, Signature, Volatility,
     },
 };
 
 use avenger_chart::functions::{
-    Arg, ArgError, COORD, Channel, ChannelArg, Conditional, Kind, Mark, Reason,
+    Arg, ArgError, Channel, ChannelArg, Conditional, Kind, Mark, Reason, COORD,
 };
-use avenger_chart::{CoordKind, chart_field};
-use avenger_chart_datafusion::functions::{MarkInstance, simple_filter};
+use avenger_chart::{chart_field, CoordKind};
+use avenger_chart_datafusion::functions::{simple_filter, MarkInstance};
 use prost::Message;
 
 /// The documentation section of the mark functions.

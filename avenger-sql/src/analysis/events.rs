@@ -235,22 +235,20 @@ pub(super) fn named_parts(statement: &SyntaxNode, active: &super::pipe_if::Activ
 pub(super) fn named_type_leaf_names(node: &SyntaxNode) -> Vec<String> {
     (node.descendants().filter_map(ast::NamedType::cast))
         .filter_map(|ty| ty.name_refs().last()?.text())
-        .chain(
-            (node.descendants().filter_map(ast::Path::cast))
-                .filter_map(|p| p.names()?.pop()),
-        )
+        .chain((node.descendants().filter_map(ast::Path::cast)).filter_map(|p| p.names()?.pop()))
         .collect()
 }
 
 /// Extract unquoted string literal values and ranges from a `Pattern`, recursively descending
 /// through `OrPattern`, `AsPattern`, and `TuplePattern`.
-pub(super) fn pattern_string_literals(
-    pat: &ast::Pattern,
-    out: &mut Vec<(String, TextRange)>,
-) {
+pub(super) fn pattern_string_literals(pat: &ast::Pattern, out: &mut Vec<(String, TextRange)>) {
     match pat {
         ast::Pattern::LiteralPattern(lp) => {
-            for tok in lp.syntax().descendants_with_tokens().filter_map(|e| e.into_token()) {
+            for tok in lp
+                .syntax()
+                .descendants_with_tokens()
+                .filter_map(|e| e.into_token())
+            {
                 let raw = tok.text();
                 if let Some(unquoted) = raw
                     .strip_prefix('\'')
@@ -312,8 +310,7 @@ pub(super) fn mentions_viewport_literal(
             ast::Pattern::LiteralPattern(_) => {
                 let mut lits = Vec::new();
                 pattern_string_literals(&pat, &mut lits);
-                lits.iter()
-                    .any(|(s, _)| s == events::types::VIEWPORT)
+                lits.iter().any(|(s, _)| s == events::types::VIEWPORT)
             }
             ast::Pattern::TypePattern(tp) => mentions_viewport_type(tp.syntax()),
             ast::Pattern::StructPattern(sp) => sp
@@ -433,11 +430,7 @@ pub fn user_schema_columns() -> Vec<(String, DataType)> {
 }
 
 /// Build the packed `avenger.events.Event` union expression over the raw log scan `qualifier`.
-pub(super) fn event_union_expr(
-    qualifier: &TableReference,
-    mark_id: Expr,
-    focused: Expr,
-) -> Expr {
+pub(super) fn event_union_expr(qualifier: &TableReference, mark_id: Expr, focused: Expr) -> Expr {
     use datafusion::{functions::core::expr_fn::coalesce, logical_expr::cast};
     let raw = |name: &str| Expr::Column(Column::new(Some(qualifier.clone()), name));
     let as_view = |expr: Expr| cast(expr, DataType::Utf8View);

@@ -7,9 +7,9 @@ use std::sync::Arc;
 use avenger_scales::scales::linear::LinearScale;
 use avenger_selection::{Clause, Condition, PixelGrid, PolygonCells, Resolution, SelectionState};
 use avenger_selection_datafusion::{
-    Owners, SelectionRead, bind_selections,
-    preaggregate::{DirectReason, Focus, FocusDimension, Preaggregation, Strategy, prepare},
-    selection_reads,
+    bind_selections,
+    preaggregate::{prepare, DirectReason, Focus, FocusDimension, Preaggregation, Strategy},
+    selection_reads, Owners, SelectionRead,
 };
 use datafusion::{
     arrow::{
@@ -511,10 +511,8 @@ async fn sets_and_mixed_keys_match() {
     let strip = |low: f64, high: f64, values: &[&str]| {
         SelectionState::new(
             Resolution::Intersect,
-            vec![
-                Clause::new("strip")
-                    .conditions([gridded("delay", delay_grid(), low, high), carriers(values)]),
-            ],
+            vec![Clause::new("strip")
+                .conditions([gridded("delay", delay_grid(), low, high), carriers(values)])],
         )
     };
     contract(
@@ -720,11 +718,9 @@ async fn the_guard_rejects_states_that_the_rollup_cannot_serve() {
     }
     let cases = [
         vec![Clause::new("delay").condition(strict)],
-        vec![
-            Clause::new("delay")
-                .partition("carrier", "AA")
-                .condition(gridded("delay", delay_grid(), 10.0, 50.0)),
-        ],
+        vec![Clause::new("delay")
+            .partition("carrier", "AA")
+            .condition(gridded("delay", delay_grid(), 10.0, 50.0))],
         // Another grid, after a resize.
         vec![Clause::new("delay").condition(gridded("delay", resized, 10.0, 50.0))],
         // An exact range, which has no cells.

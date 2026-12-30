@@ -300,9 +300,9 @@ pub(crate) fn resolve(
             "avenger-sql doesn't support the RANGE type",
         )),
         ast::Type::LiteralType(lit) => {
-            let value = lit.string_value().ok_or_else(|| {
-                TypeError::new(lit.range(), "Invalid string literal in type")
-            })?;
+            let value = lit
+                .string_value()
+                .ok_or_else(|| TypeError::new(lit.range(), "Invalid string literal in type"))?;
             Ok(literal_field("", &value))
         }
         ast::Type::UnionType(union) => {

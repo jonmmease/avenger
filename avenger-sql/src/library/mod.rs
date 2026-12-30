@@ -1296,9 +1296,7 @@ impl Function {
             enums: (binding.iter().enumerate())
                 .filter_map(|(at, &slot)| {
                     let arg = &form.signature.args[slot];
-                    arg.accept
-                        .is_string_enum()
-                        .then(|| (at, arg.param.clone()))
+                    arg.accept.is_string_enum().then(|| (at, arg.param.clone()))
                 })
                 .collect(),
         };

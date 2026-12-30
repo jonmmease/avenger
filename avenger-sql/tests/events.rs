@@ -45,7 +45,10 @@ fn a_read_has_the_columns_that_every_script_reads() {
     );
     assert_eq!(fields[4].name(), "event");
     assert_eq!(
-        fields[4].metadata().get("ARROW:extension:name").map(String::as_str),
+        fields[4]
+            .metadata()
+            .get("ARROW:extension:name")
+            .map(String::as_str),
         Some("avenger.union")
     );
     // The path is the table's whatever the case of its names, and behind a range variable.
@@ -59,7 +62,9 @@ fn a_read_has_the_columns_that_every_script_reads() {
     );
     // Removed or unread columns of the log are not columns of the table.
     for missing in ["plot_marks", "variable", "value"] {
-        let errors = pass::errors(&format!("CREATE STREAM bad AS (FROM avenger.events |> SELECT {missing});"));
+        let errors = pass::errors(&format!(
+            "CREATE STREAM bad AS (FROM avenger.events |> SELECT {missing});"
+        ));
         assert_eq!(errors.len(), 1, "{missing}: {errors:?}");
         assert_eq!(errors[0].1, missing);
     }
@@ -1263,7 +1268,9 @@ fn event_field_matches_standard_events_module() {
         .statements
         .iter()
         .find_map(|s| match &s.plan {
-            avenger_sql::analysis::StatementPlan::Variable { name, plan, .. } if name == "sample" => {
+            avenger_sql::analysis::StatementPlan::Variable { name, plan, .. }
+                if name == "sample" =>
+            {
                 Some(plan.schema().field(0).data_type().clone())
             }
             _ => None,
@@ -1302,11 +1309,17 @@ async fn event_union_narrowing_pipe_match_and_module_coexistence() {
     let bad_field = "CREATE STREAM s AS (FROM avenger.events
         |> WHERE event.type = 'click' AND event.button = 'left'
         |> SELECT event.key);";
-    assert!(!pass::errors(bad_field).is_empty(), "expected event.key error on click");
+    assert!(
+        !pass::errors(bad_field).is_empty(),
+        "expected event.key error on click"
+    );
 
     let bad_lit = "CREATE STREAM s AS (FROM avenger.events
         |> WHERE event.type = 'clicked');";
-    assert!(!pass::errors(bad_lit).is_empty(), "expected invalid event.type literal error");
+    assert!(
+        !pass::errors(bad_lit).is_empty(),
+        "expected invalid event.type literal error"
+    );
 
     // 2. IMPORT MODULE avenger.events.* coexists cleanly with FROM avenger.events.
     let coexist_sql = format!(

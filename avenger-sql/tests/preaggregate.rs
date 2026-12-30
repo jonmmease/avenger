@@ -15,10 +15,10 @@ use avenger_scales::scales::linear::LinearScale;
 use avenger_selection::{Clause, Condition, PixelGrid, Resolution, SelectionState};
 use avenger_selection_datafusion::{
     bind_selections,
-    preaggregate::{DirectReason, Focus, FocusDimension, Strategy, prepare},
+    preaggregate::{prepare, DirectReason, Focus, FocusDimension, Strategy},
     selection_reads,
 };
-use avenger_sql::analysis::{Overrides, PlannedQuery, selection_placeholder};
+use avenger_sql::analysis::{selection_placeholder, Overrides, PlannedQuery};
 use datafusion::{
     common::tree_node::TreeNodeRecursion, logical_expr::LogicalPlan, prelude::SessionContext,
 };

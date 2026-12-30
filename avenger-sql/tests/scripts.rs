@@ -2241,7 +2241,9 @@ async fn discrete_percentile_orders_fixed_durations() {
 async fn bare_select_runs_pipe_select_over_one_row_without_shadowing() {
     assert_eq!(values(&table("SELECT 1 + 1 AS two").await), ["2"]);
     assert_eq!(
-        values(&table("SELECT 1 AS a, 2 AS b |> EXTEND a + b AS c |> WHERE c = 3 |> SELECT c").await),
+        values(
+            &table("SELECT 1 AS a, 2 AS b |> EXTEND a + b AS c |> WHERE c = 3 |> SELECT c").await
+        ),
         ["3"]
     );
     // A user table named `one_row` does not shadow bare SELECT.
@@ -2277,7 +2279,10 @@ async fn bare_select_runs_pipe_select_over_one_row_without_shadowing() {
         "SELECT ARRAY_LENGTH(ARRAY(SELECT 1)) AS len, EXISTS(SELECT 1) AS ex, 1 IN (SELECT 1) AS mem, (SELECT 5) AS sc",
     )
     .await;
-    assert!(subq.contains("1") && subq.contains("true") && subq.contains("5"), "{subq}");
+    assert!(
+        subq.contains("1") && subq.contains("true") && subq.contains("5"),
+        "{subq}"
+    );
     // Bare SELECT allows row-free built-in marks while rejecting row-using marks, aggregates, and SELECT *.
     let mark_batches = pass::run("SELECT mark_rule(x => value(0)) AS chart")
         .await

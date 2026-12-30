@@ -1046,8 +1046,8 @@ fn raster_cache_survives_install_when_sibling_changes() {
             Concat::new(Direction::Column)
                 .children([NodeBuilder::from(top), NodeBuilder::from(bottom)]),
         )
-            .build()
-            .unwrap()
+        .build()
+        .unwrap()
     };
 
     let host = HostInputs::sized(400.0, 300.0);

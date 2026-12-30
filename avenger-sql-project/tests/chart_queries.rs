@@ -6044,7 +6044,11 @@ async fn reloading_playback_keeps_the_deadline_and_ends_a_scrub() {
     // A second press while scrubbing (missed mouse_up) resets saved_value and resume.
     deliver_input(
         &paused,
-        frame(&[e.press(15.0, "track"), e.move_to(20.0), e.press(30.0, "track")]),
+        frame(&[
+            e.press(15.0, "track"),
+            e.move_to(20.0),
+            e.press(30.0, "track"),
+        ]),
     )
     .await
     .unwrap();
@@ -10222,7 +10226,17 @@ async fn checkboxes_do_not_retarget_space_or_clear_values_when_choices_change() 
         for (cutoff, actions, expected) in [
             (4, vec![down(), key(types::KEY_PRESS, "Escape")], "[c]"),
             (4, vec![down(), up()], "[c]"), // A repeat cannot undo Escape.
-            (4, vec![down(), Event { ty: types::MOUSE_CANCEL.into(), ..Default::default() }], "[c]"),
+            (
+                4,
+                vec![
+                    down(),
+                    Event {
+                        ty: types::MOUSE_CANCEL.into(),
+                        ..Default::default()
+                    },
+                ],
+                "[c]",
+            ),
             (4, vec![down(), up()], "[c]"), // A repeat cannot re-arm after mouse_cancel.
             (4, vec![down(), next()], "[c]"), // Moving cancels the press.
             (4, vec![down(), up()], "[c]"),
@@ -10653,12 +10667,9 @@ async fn color_picker_orders_edits_and_confirms_once_in_live_and_saved_graphs() 
         deliver_input(&graph, frame(&[edit("A", "f000")]))
             .await
             .unwrap();
-        deliver_input(
-            &graph,
-            frame(&[apply("A"), edit("A", "fff"), apply("A")]),
-        )
-        .await
-        .unwrap();
+        deliver_input(&graph, frame(&[apply("A"), edit("A", "fff"), apply("A")]))
+            .await
+            .unwrap();
         assert_eq!(scheduled(&graph, "ink").to_string(), "#ff000000");
         assert_eq!(scheduled(&graph, "picker.finished").to_string(), "A");
 
@@ -10717,16 +10728,29 @@ async fn popup_session_fencing_survives_reload_and_rejects_invalid_or_stale_batc
 
     // An all-stale batch must leave edit_revision and event_seq unchanged.
     let before = graph.scheduled().await;
-    deliver_input(&graph, frame(&[row(types::ACTIVATE, "add.btn", "stale", 99)]))
-        .await
-        .unwrap();
+    deliver_input(
+        &graph,
+        frame(&[row(types::ACTIVATE, "add.btn", "stale", 99)]),
+    )
+    .await
+    .unwrap();
     let after = graph.scheduled().await;
     assert_eq!(after.event_seq, before.event_seq);
     assert_eq!(scheduled(&graph, "n"), ScalarValue::Int64(Some(0)));
-    let batches = graph.run(&Default::default(), None).await.unwrap().remove(0);
+    let batches = graph
+        .run(&Default::default(), None)
+        .await
+        .unwrap()
+        .remove(0);
     let mut bytes = chart_bytes(&batches);
     avenger_chart::results::attach_edit_revision(&batches[0], &mut bytes);
-    assert_eq!(avenger_chart::Chart::from_bytes(bytes).unwrap().message().edit_revision, 0);
+    assert_eq!(
+        avenger_chart::Chart::from_bytes(bytes)
+            .unwrap()
+            .message()
+            .edit_revision,
+        0
+    );
 
     // A schema-invalid frame must not pollute open popup sessions.
     let bad = datafusion::arrow::record_batch::RecordBatch::try_new(

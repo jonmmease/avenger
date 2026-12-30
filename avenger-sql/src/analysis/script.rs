@@ -332,9 +332,7 @@ fn external_type_inner(
         Ty::Struct(fields) => ValueType::Struct(
             fields
                 .iter()
-                .map(|(name, t)| {
-                    Some((name.clone(), external_type_inner(t, allow_string_enum)?))
-                })
+                .map(|(name, t)| Some((name.clone(), external_type_inner(t, allow_string_enum)?)))
                 .collect::<Option<_>>()?,
         ),
         Ty::String => ValueType::String,
@@ -2333,7 +2331,10 @@ impl Pass<'_> {
                         }
                         None => None,
                     };
-                    (ParamTy::Measure(inner), crate::aliases::StructDefaults::None)
+                    (
+                        ParamTy::Measure(inner),
+                        crate::aliases::StructDefaults::None,
+                    )
                 }
                 Some(ast::ParamType::AnyType(_)) => {
                     (ParamTy::Any, crate::aliases::StructDefaults::None)
@@ -4106,13 +4107,14 @@ impl Pass<'_> {
             };
             // The record of the argument, before its coercion, which would hide its channel
             // function.
-            let planned = (self.typed_child(&expr, expected_param, arg_scope)).and_then(|planned| {
-                let first = self.records.len();
-                let (value, record) =
-                    self.argument_record(&function.name, &expr, planned, arg_scope)?;
-                made.extend((record >= first).then_some(record));
-                Some(((value, record), at))
-            });
+            let planned =
+                (self.typed_child(&expr, expected_param, arg_scope)).and_then(|planned| {
+                    let first = self.records.len();
+                    let (value, record) =
+                        self.argument_record(&function.name, &expr, planned, arg_scope)?;
+                    made.extend((record >= first).then_some(record));
+                    Some(((value, record), at))
+                });
             if planned.is_none() {
                 ok = false;
             }
@@ -4178,8 +4180,13 @@ impl Pass<'_> {
             }
             self.specialize_group_columns(&mut bound_group_cols, &types, range)?;
             if let Some(t) = &mut function.returns {
-                let (ct, cd) =
-                    generic::concrete_with_defaults(self, t, &function.returns_defaults, &types, range)?;
+                let (ct, cd) = generic::concrete_with_defaults(
+                    self,
+                    t,
+                    &function.returns_defaults,
+                    &types,
+                    range,
+                )?;
                 *t = ct;
                 function.returns_defaults = cd;
             }

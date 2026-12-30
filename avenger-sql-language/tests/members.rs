@@ -210,7 +210,8 @@ fn a_call_of_a_standard_module_s_function_takes_its_signature() {
     );
     let parameter = &signature.parameters[signature.active_parameter.unwrap()];
     assert!(
-        signature.label[parameter.range.clone()].starts_with("offset: 'zero' | 'normalize' | 'center'"),
+        signature.label[parameter.range.clone()]
+            .starts_with("offset: 'zero' | 'normalize' | 'center'"),
         "{}",
         signature.label
     );
@@ -1139,7 +1140,13 @@ fn dual_mode_controls_complete_in_select_without_row_parameters() {
         DECLARE n INT64 DEFAULT 5 WITH STREAM;\n\
         FROM one_row |> SELECT slider(n, &n, ) AS chart";
     project.add(TYPING, FileRole::Chart, select_args);
-    let cursor = at(&project, TYPING, "slider(n, &n, ", 0, "slider(n, &n, ".len());
+    let cursor = at(
+        &project,
+        TYPING,
+        "slider(n, &n, ",
+        0,
+        "slider(n, &n, ".len(),
+    );
     let items = project.completions(TYPING, cursor).items;
     for expected in ["domain", "step", "title", "readout"] {
         assert!(
@@ -1159,7 +1166,13 @@ fn dual_mode_controls_complete_in_select_without_row_parameters() {
         DECLARE n INT64 DEFAULT 5 WITH STREAM;\n\
         FROM penguins |> AGGREGATE slider(n, &n, ) AS chart";
     project.add(TYPING, FileRole::Chart, agg_args);
-    let cursor = at(&project, TYPING, "slider(n, &n, ", 0, "slider(n, &n, ".len());
+    let cursor = at(
+        &project,
+        TYPING,
+        "slider(n, &n, ",
+        0,
+        "slider(n, &n, ".len(),
+    );
     let items = project.completions(TYPING, cursor).items;
     assert!(
         items.iter().any(|i| i.label == "col"),

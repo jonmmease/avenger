@@ -733,31 +733,33 @@ fn any_selector_component(
 }
 
 fn contains_root(selector: &selectors::parser::Selector<Selectors>) -> bool {
-    any_selector_component(selector, &|c| matches!(c, selectors::parser::Component::Root))
+    any_selector_component(selector, &|c| {
+        matches!(c, selectors::parser::Component::Root)
+    })
 }
 
 fn parent_in_functional_pseudo(selector: &selectors::parser::Selector<Selectors>) -> bool {
     use selectors::parser::Component;
     let is_parent = |c: &Component<Selectors>| matches!(c, Component::ParentSelector);
-    selector.iter_raw_match_order().any(|component| match component {
-        Component::Is(list) | Component::Where(list) | Component::Negation(list) => list
-            .slice()
-            .iter()
-            .any(|s| any_selector_component(s, &is_parent)),
-        Component::Has(relatives) => relatives
-            .iter()
-            .any(|r| any_selector_component(&r.selector, &is_parent)),
-        Component::NthOf(nth) => nth
-            .selectors()
-            .iter()
-            .any(|s| any_selector_component(s, &is_parent)),
-        _ => false,
-    })
+    selector
+        .iter_raw_match_order()
+        .any(|component| match component {
+            Component::Is(list) | Component::Where(list) | Component::Negation(list) => list
+                .slice()
+                .iter()
+                .any(|s| any_selector_component(s, &is_parent)),
+            Component::Has(relatives) => relatives
+                .iter()
+                .any(|r| any_selector_component(&r.selector, &is_parent)),
+            Component::NthOf(nth) => nth
+                .selectors()
+                .iter()
+                .any(|s| any_selector_component(s, &is_parent)),
+            _ => false,
+        })
 }
 
-fn has_sibling_combinator_after_parent(
-    selector: &selectors::parser::Selector<Selectors>,
-) -> bool {
+fn has_sibling_combinator_after_parent(selector: &selectors::parser::Selector<Selectors>) -> bool {
     use selectors::parser::{Combinator, Component};
     let mut compound_has_parent = false;
     for component in selector.iter_raw_parse_order_from(0) {
@@ -765,7 +767,10 @@ fn has_sibling_combinator_after_parent(
             Component::ParentSelector => compound_has_parent = true,
             Component::Combinator(combinator) => {
                 if compound_has_parent
-                    && matches!(combinator, Combinator::NextSibling | Combinator::LaterSibling)
+                    && matches!(
+                        combinator,
+                        Combinator::NextSibling | Combinator::LaterSibling
+                    )
                 {
                     return true;
                 }
@@ -799,7 +804,9 @@ fn check_scoped_list(
         {
             return Err(out.error(
                 span,
-                Problem::new("selectors in a module or component stylesheet must stay within scope"),
+                Problem::new(
+                    "selectors in a module or component stylesheet must stay within scope",
+                ),
             ));
         }
         if list.slice().iter().any(has_sibling_combinator_after_parent) {
@@ -928,8 +935,9 @@ fn selectors(
                 if list.slice().iter().any(contains_root) {
                     return Err(out.error(
                         span,
-                        Problem::new(":root is not valid in a component stylesheet")
-                            .with_help("define shared :root custom properties in a module stylesheet"),
+                        Problem::new(":root is not valid in a component stylesheet").with_help(
+                            "define shared :root custom properties in a module stylesheet",
+                        ),
                     ));
                 }
                 check_scoped_list(out, &list, span, true)?;

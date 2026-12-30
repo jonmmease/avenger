@@ -698,7 +698,8 @@ impl Computer<'_> {
                                 )
                             )
                     }) {
-                        customs = resolve_customs(&unforced_customs, parent_customs.as_ref(), self.envs);
+                        customs =
+                            resolve_customs(&unforced_customs, parent_customs.as_ref(), self.envs);
                     }
                 }
             }

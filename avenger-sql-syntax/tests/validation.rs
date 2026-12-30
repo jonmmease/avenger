@@ -550,8 +550,14 @@ fn struct_field_defaults_and_options_validation() {
     }
 
     for (sql, want) in [
-        ("CREATE TYPE Bad AS STRUCT<INT64 DEFAULT 1>;", "Unnamed struct field"),
-        ("CREATE TYPE Bad AS STRUCT<INT64 OPTIONS (description = 'x')>;", "Unnamed struct field"),
+        (
+            "CREATE TYPE Bad AS STRUCT<INT64 DEFAULT 1>;",
+            "Unnamed struct field",
+        ),
+        (
+            "CREATE TYPE Bad AS STRUCT<INT64 OPTIONS (description = 'x')>;",
+            "Unnamed struct field",
+        ),
         (
             "CREATE FUNCTION f(s STRUCT<a INT64 DEFAULT 1, ...>) AS (s.a);",
             "Open STRUCT<..., ...> bound field",
@@ -563,7 +569,10 @@ fn struct_field_defaults_and_options_validation() {
     ] {
         let parsed = parse(sql);
         assert!(
-            parsed.diagnostics().iter().any(|d| d.message.contains(want)),
+            parsed
+                .diagnostics()
+                .iter()
+                .any(|d| d.message.contains(want)),
             "{sql}: expected {want:?}, got {:?}",
             parsed.diagnostics()
         );

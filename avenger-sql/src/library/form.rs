@@ -1015,7 +1015,8 @@ pub fn coercion_value(
             coercion(a, false, b)?
         }
         (Ty::Array(a), Ty::Array(b))
-            if matches!(b.as_ref(), Ty::Union(_)) || (a.is_narrow_string() && **b == Ty::String) =>
+            if matches!(b.as_ref(), Ty::Union(_))
+                || (a.is_narrow_string() && **b == Ty::String) =>
         {
             coercion_value(a, literal, None, b)? + 1
         }
@@ -1759,7 +1760,10 @@ mod union_tests {
         assert_eq!(Ty::of_field(&align_field), Some(align.clone()));
 
         let status = Ty::union(vec![
-            Ty::Struct(vec![("kind".into(), Ty::StringLiteral("ready".into())), ("n".into(), Ty::Int64)]),
+            Ty::Struct(vec![
+                ("kind".into(), Ty::StringLiteral("ready".into())),
+                ("n".into(), Ty::Int64),
+            ]),
             Ty::Struct(vec![("kind".into(), Ty::StringLiteral("idle".into()))]),
         ])
         .unwrap();

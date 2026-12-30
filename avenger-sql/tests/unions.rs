@@ -25,7 +25,12 @@ async fn auto_fill_new_and_literal_validation() {
     assert_eq!(b.column(0).as_string_view().value(0), "idle");
     assert_eq!(b.column(1).as_string_view().value(0), "idle");
     assert_eq!(b.column(2).as_string_view().value(0), "ready");
-    assert_eq!(b.column(3).as_primitive::<arrow::datatypes::Int64Type>().value(0), 42);
+    assert_eq!(
+        b.column(3)
+            .as_primitive::<arrow::datatypes::Int64Type>()
+            .value(0),
+        42
+    );
     assert_eq!(b.column(4).as_string_view().value(0), "left");
     assert_eq!(b.column(5).as_string_view().value(0), "align=left");
     assert_eq!(
@@ -77,7 +82,9 @@ async fn union_upcast_preserves_sql_null_on_nullable_expressions() {
         |> EXTEND wrap_status(w) AS out
         |> SELECT out IS NULL AS is_null, out;
     ";
-    let batches = pass::run(nested_sql).await.expect("nested struct union upcast");
+    let batches = pass::run(nested_sql)
+        .await
+        .expect("nested struct union upcast");
     let b = &batches[0];
     assert_eq!(b.num_rows(), 2);
     assert!(!b.column(0).as_boolean().value(0));
@@ -138,7 +145,9 @@ async fn union_equality_nullif_array_includes_and_ordering_rejection() {
     ";
     let errors = pass::errors(bad);
     assert!(
-        errors.iter().any(|(m, _)| m.contains("Ordering comparison")),
+        errors
+            .iter()
+            .any(|(m, _)| m.contains("Ordering comparison")),
         "expected ordering error, got {errors:?}"
     );
 }
@@ -329,7 +338,9 @@ async fn cast_and_safe_cast_unions_enums_and_downstream_pipe() {
             SAFE_CAST(m2 AS STRING) AS m2_str,
             CAST(m1 AS STRING) AS m1_cast_str;
     ";
-    let batches = pass::run(mixed_sql).await.expect("mixed and string enum cast");
+    let batches = pass::run(mixed_sql)
+        .await
+        .expect("mixed and string enum cast");
     let b = &batches[0];
     let schema = b.schema();
     assert!(types::is_enum(schema.field(0)));
@@ -564,7 +575,9 @@ async fn shared_field_projection_and_zero_overlap_enum_comparisons() {
             a IN (dyn, 'left') AS in_dyn,
             CASE a WHEN dyn THEN 1 WHEN 'left' THEN 2 ELSE 0 END AS case_dyn;
     ";
-    let batches = pass::run(ok_dynamic).await.expect("dynamic string comparison");
+    let batches = pass::run(ok_dynamic)
+        .await
+        .expect("dynamic string comparison");
     let b = &batches[0];
     assert!(!b.column(0).as_boolean().value(0));
     assert!(b.column(1).as_boolean().value(0));
@@ -587,7 +600,9 @@ async fn shared_field_projection_and_zero_overlap_enum_comparisons() {
         ]) AS shape
         |> SELECT shape.kind AS kind;
     ";
-    let batches = pass::run(mixed_kind).await.expect("mixed literal + enum shared field");
+    let batches = pass::run(mixed_kind)
+        .await
+        .expect("mixed literal + enum shared field");
     let b = &batches[0];
     assert_eq!(
         types::enum_values(b.schema().field(0)),
@@ -666,7 +681,9 @@ async fn narrowing_searched_case_simple_case_in_not_and_else_complement() {
         FROM UNNEST(ARRAY<FormulaOp>['add', 'sum', 'avg']) AS op
         |> SELECT CASE WHEN op IN ('add', 'sub') THEN CONCAT('bin:', op) ELSE eval_agg(op) END AS res;
     ";
-    let batches = pass::run(op_sql).await.expect("FormulaOp -> AggOp narrowing");
+    let batches = pass::run(op_sql)
+        .await
+        .expect("FormulaOp -> AggOp narrowing");
     let vals: Vec<&str> = (0..3)
         .map(|i| batches[0].column(0).as_string_view().value(i))
         .collect();
@@ -688,19 +705,27 @@ async fn narrowing_if_origin_union_reunification_named_args_and_safe_if() {
                 (x) -> IF(x IS Ready, REPLACE_FIELDS(x, x.n + 5 AS n), x)
             )) AS lambda_len;"
     );
-    let batches = pass::run(&sql).await.expect("IF narrowing and origin reunification");
+    let batches = pass::run(&sql)
+        .await
+        .expect("IF narrowing and origin reunification");
     let b = &batches[0];
     assert!(types::is_union(b.schema().field(0)));
     assert_eq!(
-        b.column(1).as_primitive::<arrow::datatypes::Int64Type>().values(),
+        b.column(1)
+            .as_primitive::<arrow::datatypes::Int64Type>()
+            .values(),
         &[0, 10]
     );
     assert_eq!(
-        b.column(2).as_primitive::<arrow::datatypes::Int64Type>().values(),
+        b.column(2)
+            .as_primitive::<arrow::datatypes::Int64Type>()
+            .values(),
         &[-1, 5]
     );
     assert_eq!(
-        b.column(3).as_primitive::<arrow::datatypes::Int64Type>().value(0),
+        b.column(3)
+            .as_primitive::<arrow::datatypes::Int64Type>()
+            .value(0),
         2
     );
 
@@ -739,7 +764,9 @@ async fn narrowing_sub_union_shared_fields_nested_and_replace_fields_upcast() {
                 model
             ) AS next_model;
     ";
-    let batches = pass::run(sql).await.expect("sub-union shared field and nested replace");
+    let batches = pass::run(sql)
+        .await
+        .expect("sub-union shared field and nested replace");
     assert_eq!(
         batches[0]
             .column(0)
@@ -789,7 +816,9 @@ async fn narrowing_pipe_case_and_shadowing() {
         |> SELECT cnt
         |> ORDER BY cnt;"
     );
-    let batches = pass::run(&per_row).await.expect("per-row pipe CASE narrowing");
+    let batches = pass::run(&per_row)
+        .await
+        .expect("per-row pipe CASE narrowing");
     assert_eq!(
         batches[0]
             .column(0)
@@ -808,7 +837,9 @@ async fn narrowing_pipe_case_and_shadowing() {
             ELSE (|> SELECT 0 AS cnt)
         END;"
     );
-    let batches = pass::run(&scalar).await.expect("scalar pipe CASE narrowing");
+    let batches = pass::run(&scalar)
+        .await
+        .expect("scalar pipe CASE narrowing");
     assert_eq!(
         batches[0]
             .column(0)
@@ -894,7 +925,9 @@ async fn narrowing_and_or_short_circuit_and_join_on() {
         |> SELECT ev.seq AS seq, p.label AS label
         |> ORDER BY seq;
     ";
-    let batches = pass::run(join_sql).await.expect("LEFT JOIN ON narrowed union");
+    let batches = pass::run(join_sql)
+        .await
+        .expect("LEFT JOIN ON narrowed union");
     let b = &batches[0];
     assert_eq!(b.num_rows(), 2);
     assert!(b.column(1).is_null(0));
@@ -974,7 +1007,9 @@ async fn udf_param_contextual_typing_previous_narrowing_insert_enum_and_subquery
                 END
             ) AS d;
     ";
-    let batches = pass::run(apply_sql).await.expect("APPLY over union array element");
+    let batches = pass::run(apply_sql)
+        .await
+        .expect("APPLY over union array element");
     assert_eq!(
         batches[0]
             .column(0)
@@ -1074,15 +1109,24 @@ async fn udf_param_contextual_typing_previous_narrowing_insert_enum_and_subquery
         .expect("ARRAY(subquery) and enum array literals preserve enum element metadata");
     assert_eq!(batches[0].column(0).as_string_view().value(0), "one-way");
     assert_eq!(
-        batches[0].column(1).as_primitive::<arrow::datatypes::Int64Type>().value(0),
+        batches[0]
+            .column(1)
+            .as_primitive::<arrow::datatypes::Int64Type>()
+            .value(0),
         2
     );
     assert_eq!(
-        batches[0].column(2).as_primitive::<arrow::datatypes::Int64Type>().value(0),
+        batches[0]
+            .column(2)
+            .as_primitive::<arrow::datatypes::Int64Type>()
+            .value(0),
         0
     );
     assert_eq!(
-        batches[0].column(3).as_primitive::<arrow::datatypes::Int64Type>().value(0),
+        batches[0]
+            .column(3)
+            .as_primitive::<arrow::datatypes::Int64Type>()
+            .value(0),
         2
     );
     assert_eq!(batches[0].column(4).as_list::<i32>().value(0).len(), 2);
@@ -1138,7 +1182,10 @@ async fn braced_union_constructors() {
         .await
         .expect("braced union constructors succeed");
     assert_eq!(batches[0].column(0).as_string_view().value(0), "submit:hi");
-    assert_eq!(batches[0].column(1).as_string_view().value(0), "scroll:left");
+    assert_eq!(
+        batches[0].column(1).as_string_view().value(0),
+        "scroll:left"
+    );
     assert_eq!(batches[0].column(2).as_string_view().value(0), "submit:arg");
     assert_eq!(batches[0].column(3).as_string_view().value(0), "edit");
     assert_eq!(batches[0].column(4).as_string_view().value(0), "edit");
@@ -1187,13 +1234,25 @@ async fn braced_union_constructors() {
         CREATE TYPE Num AS STRUCT<v INT64> | STRUCT<v FLOAT64>;
     ";
     for (expr, expected_err) in [
-        ("NEW Intent { text: 'hi' }", "Missing discriminant field kind"),
+        (
+            "NEW Intent { text: 'hi' }",
+            "Missing discriminant field kind",
+        ),
         ("NEW Intent {}", "Missing discriminant field kind"),
         ("NEW Intent { kind: 'submit' }", "Missing field text"),
-        ("NEW Intent { kind: 'submit', text: 'a', extra: 1 }", "Unknown field extra"),
-        ("NEW Intent { kind: 'submit', text: 123 }", "Field text expects STRING"),
+        (
+            "NEW Intent { kind: 'submit', text: 'a', extra: 1 }",
+            "Unknown field extra",
+        ),
+        (
+            "NEW Intent { kind: 'submit', text: 123 }",
+            "Field text expects STRING",
+        ),
         ("NEW Intent { kind: 'bogus' }", "No variant"),
-        ("NEW Dir { kind: 'left' }", "NEW requires a struct alias or a union with a struct variant"),
+        (
+            "NEW Dir { kind: 'left' }",
+            "NEW requires a struct alias or a union with a struct variant",
+        ),
         ("NEW Num { v: NULL }", "Ambiguous braced constructor"),
     ] {
         let errs = pass::errors(&format!("{header} FROM one_row |> SELECT {expr};"));
@@ -1202,10 +1261,13 @@ async fn braced_union_constructors() {
             "for `{expr}`, expected `{expected_err}`, got {errs:?}"
         );
     }
-    let errs = pass::errors(&format!("{header} DECLARE d Dir DEFAULT {{ kind: 'left' }}; FROM one_row |> SELECT d;"));
+    let errs = pass::errors(&format!(
+        "{header} DECLARE d Dir DEFAULT {{ kind: 'left' }}; FROM one_row |> SELECT d;"
+    ));
     assert!(
-        errs.iter()
-            .any(|(msg, _)| msg.contains("Braces require a struct or a union with a struct variant")),
+        errs.iter().any(
+            |(msg, _)| msg.contains("Braces require a struct or a union with a struct variant")
+        ),
         "expected non-struct union braces error, got {errs:?}"
     );
 
@@ -1412,7 +1474,10 @@ async fn grouped_discriminant_narrowing_and_complement() {
     let labels: Vec<&str> = (0..5)
         .map(|i| batches[0].column(1).as_string_view().value(i))
         .collect();
-    assert_eq!(labels, ["down:1", "click:5:right", "up:9", "key:Enter", "reload"]);
+    assert_eq!(
+        labels,
+        ["down:1", "click:5:right", "up:9", "key:Enter", "reload"]
+    );
 
     // `|> WHERE item.kind IN ('down', 'click')` narrows both `item` and `item.kind`.
     let in_sql = format!(
@@ -1619,7 +1684,11 @@ async fn match_recognize_narrowing_and_case_unreachable_warnings() {
         "
     );
     let warn_analysis = pass::analysis(&warn_sql);
-    assert!(warn_analysis.diagnostics.is_empty(), "{:?}", warn_analysis.diagnostics);
+    assert!(
+        warn_analysis.diagnostics.is_empty(),
+        "{:?}",
+        warn_analysis.diagnostics
+    );
     assert!(
         warn_analysis
             .warnings
@@ -1663,15 +1732,27 @@ async fn match_recognize_narrowing_and_case_unreachable_warnings() {
         END AS v;
     ";
     let dw_analysis = pass::analysis(disjoint_when);
-    assert!(dw_analysis.diagnostics.is_empty(), "{:?}", dw_analysis.diagnostics);
-    assert!(dw_analysis.warnings.is_empty(), "false warning: {:?}", dw_analysis.warnings);
+    assert!(
+        dw_analysis.diagnostics.is_empty(),
+        "{:?}",
+        dw_analysis.diagnostics
+    );
+    assert!(
+        dw_analysis.warnings.is_empty(),
+        "false warning: {:?}",
+        dw_analysis.warnings
+    );
 
     // First-branch invalid literal emits zero-overlap error without misleading "earlier clauses" warning.
     let first_bogus = pass::analysis(&format!(
         "{header} FROM inputs |> SELECT CASE item.kind WHEN 'bogus' THEN 1 END;"
     ));
     assert!(!first_bogus.diagnostics.is_empty());
-    assert!(first_bogus.warnings.is_empty(), "{:?}", first_bogus.warnings);
+    assert!(
+        first_bogus.warnings.is_empty(),
+        "{:?}",
+        first_bogus.warnings
+    );
 }
 
 #[tokio::test]
@@ -1749,7 +1830,9 @@ async fn scalar_match_destructuring_guards_exhaustiveness_and_null() {
         "{header} FROM rows_t |> SELECT MATCH s WHEN Failed {{ code }} THEN code ELSE 0 END;"
     ));
     assert!(
-        closed_err.iter().any(|(m, _)| m.contains("msg") && m.contains("...")),
+        closed_err
+            .iter()
+            .any(|(m, _)| m.contains("msg") && m.contains("...")),
         "expected closed-struct error naming msg and ..., got: {closed_err:?}"
     );
 
@@ -1758,7 +1841,9 @@ async fn scalar_match_destructuring_guards_exhaustiveness_and_null() {
         "{header} FROM rows_t |> SELECT MATCH s WHEN Ready {{ n }} WHERE n > 0 THEN n WHEN Idle THEN 0 END;"
     ));
     assert!(
-        non_exh.iter().any(|(m, _)| m.contains("Non-exhaustive MATCH")),
+        non_exh
+            .iter()
+            .any(|(m, _)| m.contains("Non-exhaustive MATCH")),
         "expected non-exhaustive error, got: {non_exh:?}"
     );
 
@@ -1818,9 +1903,14 @@ async fn scalar_match_destructuring_guards_exhaustiveness_and_null() {
             ELSE ''
         END AS out;
     ";
-    let mixed_batches = pass::run(mixed_sql).await.expect("mixed struct pattern runs");
+    let mixed_batches = pass::run(mixed_sql)
+        .await
+        .expect("mixed struct pattern runs");
     assert_eq!(pass::values::cell(mixed_batches[0].column(0), 0), "hi:7:9");
-    assert_eq!(pass::values::cell(mixed_batches[0].column(0), 1), "lo:2:idle");
+    assert_eq!(
+        pass::values::cell(mixed_batches[0].column(0), 1),
+        "lo:2:idle"
+    );
 }
 
 #[tokio::test]
@@ -1917,7 +2007,9 @@ async fn batch_and_streaming_pipe_match() {
         END;
         "
     );
-    let star_batches = pass::run(&clean_star_sql).await.expect("SELECT * unaffected");
+    let star_batches = pass::run(&clean_star_sql)
+        .await
+        .expect("SELECT * unaffected");
     assert_eq!(star_batches[0].num_columns(), 3);
 
     // Streaming |> MATCH compiles and passes streams::check_ops inside CREATE STREAM.
@@ -1986,7 +2078,9 @@ async fn match_as_binding_and_narrowing_on_partial_struct_patterns() {
         "unexpected unreachable warning: {:?}",
         analysis.warnings
     );
-    let batches = pass::run(&batch_as_sql).await.expect("batch |> MATCH AS runs");
+    let batches = pass::run(&batch_as_sql)
+        .await
+        .expect("batch |> MATCH AS runs");
     assert_eq!(batches[0].num_rows(), 3);
     assert_eq!(pass::values::cell(batches[0].column(1), 0), "prev:10");
     assert_eq!(pass::values::cell(batches[0].column(1), 1), "play:20");
@@ -2165,7 +2259,9 @@ async fn match_as_binding_and_narrowing_on_partial_struct_patterns() {
             END AS lazy_guard;
     ";
     let reg_batches = pass::run(reg_sql).await.expect("MATCH regressions run");
-    assert!(avenger_sql::types::is_enum(reg_batches[0].schema().field(0)));
+    assert!(avenger_sql::types::is_enum(
+        reg_batches[0].schema().field(0)
+    ));
     assert_eq!(pass::values::cell(reg_batches[0].column(1), 0), "5");
     assert_eq!(pass::values::cell(reg_batches[0].column(1), 1), "7");
     assert_eq!(pass::values::cell(reg_batches[0].column(2), 1), "7");
@@ -2173,7 +2269,12 @@ async fn match_as_binding_and_narrowing_on_partial_struct_patterns() {
     assert_eq!(pass::values::cell(reg_batches[0].column(3), 1), "1");
 
     let open_err = pass::errors("FROM one_row |> SELECT MATCH 1 WHEN 1 THEN 'a' END;");
-    assert!(open_err.iter().any(|(m, _)| m.contains("Non-exhaustive MATCH")), "{open_err:?}");
+    assert!(
+        open_err
+            .iter()
+            .any(|(m, _)| m.contains("Non-exhaustive MATCH")),
+        "{open_err:?}"
+    );
 
     let after_wild = pass::analysis(
         "CREATE TYPE Dir AS 'left' | 'right';
@@ -2181,7 +2282,10 @@ async fn match_as_binding_and_narrowing_on_partial_struct_patterns() {
          FROM one_row |> SELECT MATCH d WHEN _ THEN 1 WHEN 'left' THEN 2 END;",
     );
     assert!(
-        after_wild.warnings.iter().any(|w| w.message.contains("Unreachable WHEN")),
+        after_wild
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("Unreachable WHEN")),
         "expected unreachable warning after wildcard: {:?}",
         after_wild.warnings
     );
@@ -2325,7 +2429,10 @@ async fn match_cross_variant_field_or_pattern_and_as_precedence() {
         .expect("cross-variant field or-pattern with rest");
     assert_eq!(pass::values::cell(rest_batches[0].column(0), 0), "idle");
     assert_eq!(pass::values::cell(rest_batches[0].column(0), 1), "playing");
-    assert_eq!(pass::values::cell(rest_batches[0].column(0), 2), "scrubbing");
+    assert_eq!(
+        pass::values::cell(rest_batches[0].column(0), 2),
+        "scrubbing"
+    );
 
     // Typo alternative in cross-variant field or-pattern must error.
     let bad_sql = format!(
@@ -2430,7 +2537,9 @@ async fn match_and_case_recursive_struct_field_origin_reunification() {
         END AS label;
         "
     );
-    let b1 = &pass::run(&q2).await.expect("same-arity tagged struct union preserved")[0];
+    let b1 = &pass::run(&q2)
+        .await
+        .expect("same-arity tagged struct union preserved")[0];
     assert_eq!(pass::values::cell(b1.column(1), 0), "idle");
     assert_eq!(pass::values::cell(b1.column(1), 1), "playing");
     assert_eq!(pass::values::cell(b1.column(1), 2), "scrub:2.0");
@@ -2448,7 +2557,9 @@ async fn match_and_case_recursive_struct_field_origin_reunification() {
         |> SELECT id, unified IS NULL AS is_null, CAST(unified.mode.kind AS STRING) AS kind;
         "
     );
-    let b2 = &pass::run(&q3).await.expect("struct variable upcast preserves NULL")[0];
+    let b2 = &pass::run(&q3)
+        .await
+        .expect("struct variable upcast preserves NULL")[0];
     assert_eq!(pass::values::cell(b2.column(1), 0), "false");
     assert_eq!(pass::values::cell(b2.column(2), 0), "idle");
     assert_eq!(pass::values::cell(b2.column(1), 1), "false");
@@ -2482,11 +2593,15 @@ async fn match_primitive_literals_coercion_and_bool_exhaustiveness() {
     let ua = pass::analysis(union_sql);
     assert!(ua.diagnostics.is_empty(), "errors: {:?}", ua.diagnostics);
     assert!(
-        !ua.warnings.iter().any(|w| w.message.contains("Unreachable WHEN")),
+        !ua.warnings
+            .iter()
+            .any(|w| w.message.contains("Unreachable WHEN")),
         "unexpected unreachable warning: {:?}",
         ua.warnings
     );
-    let ub = &pass::run(union_sql).await.expect("union primitive literals")[0];
+    let ub = &pass::run(union_sql)
+        .await
+        .expect("union primitive literals")[0];
     assert_eq!(pass::values::cell(ub.column(0), 0), "forty_two:42");
     assert_eq!(pass::values::cell(ub.column(0), 1), "int:7");
     assert_eq!(pass::values::cell(ub.column(0), 2), "greet:hi");
@@ -2524,7 +2639,9 @@ async fn match_primitive_literals_coercion_and_bool_exhaustiveness() {
             MATCH r.dec WHEN 0 THEN 'z' WHEN 1.5 THEN 'h' WHEN NUMERIC '2.25' THEN 'q' ELSE 'other' END AS dec_out,
             MATCH r.d WHEN DATE '2024-01-01' THEN 'nyd' WHEN STRING AS s THEN s ELSE 'other_date' END AS d_out;
     ";
-    let cb = &pass::run(coerce_sql).await.expect("coercion and typed literals")[0];
+    let cb = &pass::run(coerce_sql)
+        .await
+        .expect("coercion and typed literals")[0];
     assert_eq!(pass::values::cell(cb.column(0), 0), "z");
     assert_eq!(pass::values::cell(cb.column(0), 1), "m1");
     assert_eq!(pass::values::cell(cb.column(0), 2), "other");
@@ -2539,8 +2656,14 @@ async fn match_primitive_literals_coercion_and_bool_exhaustiveness() {
     assert_eq!(pass::values::cell(cb.column(3), 2), "other_date");
 
     // Incompatible literal patterns fail at compile time.
-    assert!(!pass::errors("FROM UNNEST(['hi']) AS s |> SELECT MATCH s WHEN 42 THEN 1 ELSE 0 END;").is_empty());
-    assert!(!pass::errors("FROM UNNEST([1]) AS n |> SELECT MATCH n WHEN 1.5 THEN 1 ELSE 0 END;").is_empty());
+    assert!(
+        !pass::errors("FROM UNNEST(['hi']) AS s |> SELECT MATCH s WHEN 42 THEN 1 ELSE 0 END;")
+            .is_empty()
+    );
+    assert!(
+        !pass::errors("FROM UNNEST([1]) AS n |> SELECT MATCH n WHEN 1.5 THEN 1 ELSE 0 END;")
+            .is_empty()
+    );
 
     // 3. BOOL exhaustiveness (scalar, union, and struct field).
     let bool_sql = "
@@ -2571,15 +2694,21 @@ async fn match_primitive_literals_coercion_and_bool_exhaustiveness() {
     assert_eq!(pass::values::cell(bb.column(2), 1), "scrub_stop");
     assert_eq!(pass::values::cell(bb.column(2), 2), "idle");
 
-    let bool_missing = pass::errors("FROM UNNEST([TRUE]) AS b |> SELECT MATCH b WHEN TRUE THEN 1 END;");
+    let bool_missing =
+        pass::errors("FROM UNNEST([TRUE]) AS b |> SELECT MATCH b WHEN TRUE THEN 1 END;");
     assert!(
-        bool_missing.iter().any(|(m, _)| m.contains("Non-exhaustive MATCH") && m.contains("FALSE")),
+        bool_missing
+            .iter()
+            .any(|(m, _)| m.contains("Non-exhaustive MATCH") && m.contains("FALSE")),
         "expected FALSE in non-exhaustive error, got: {bool_missing:?}"
     );
 
     let bool_dup = pass::analysis("FROM UNNEST([TRUE]) AS b |> SELECT MATCH b WHEN TRUE THEN 1 WHEN TRUE THEN 2 WHEN FALSE THEN 0 END;");
     assert!(
-        bool_dup.warnings.iter().any(|w| w.message.contains("Unreachable WHEN")),
+        bool_dup
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("Unreachable WHEN")),
         "expected unreachable warning for duplicate TRUE, got: {:?}",
         bool_dup.warnings
     );
@@ -2601,7 +2730,9 @@ async fn match_primitive_literals_coercion_and_bool_exhaustiveness() {
             WHEN BOOL THEN 'bool'
         END AS out;
     ";
-    let ob = &pass::run(or_ty_sql).await.expect("heterogeneous type or-pattern")[0];
+    let ob = &pass::run(or_ty_sql)
+        .await
+        .expect("heterogeneous type or-pattern")[0];
     assert_eq!(pass::values::cell(ob.column(0), 0), "n:5");
     assert_eq!(pass::values::cell(ob.column(0), 1), "s:ok");
     assert_eq!(pass::values::cell(ob.column(0), 2), "bool");
@@ -2612,7 +2743,9 @@ async fn match_primitive_literals_coercion_and_bool_exhaustiveness() {
          |> SELECT MATCH m WHEN { kind: 'idle' } THEN 0 WHEN { kind: 'scrubbing', resume: TRUE } THEN 1 END;",
     );
     assert!(
-        struct_bool_missing.iter().any(|(m, _)| m.contains("Non-exhaustive MATCH") && m.contains("FALSE")),
+        struct_bool_missing
+            .iter()
+            .any(|(m, _)| m.contains("Non-exhaustive MATCH") && m.contains("FALSE")),
         "expected FALSE in struct bool non-exhaustive error, got: {struct_bool_missing:?}"
     );
 
@@ -2633,13 +2766,18 @@ async fn match_primitive_literals_coercion_and_bool_exhaustiveness() {
         "expected error for string literal on DATE | INT64, got: {date_or_int:?}"
     );
 
-    let json_lit = pass::errors("FROM UNNEST(['a']) AS x |> SELECT MATCH x WHEN JSON '{}' THEN 1 ELSE 0 END;");
+    let json_lit =
+        pass::errors("FROM UNNEST(['a']) AS x |> SELECT MATCH x WHEN JSON '{}' THEN 1 ELSE 0 END;");
     assert!(
-        json_lit.iter().any(|(m, _)| m.contains("Unsupported typed literal")),
+        json_lit
+            .iter()
+            .any(|(m, _)| m.contains("Unsupported typed literal")),
         "expected JSON typed literal error, got: {json_lit:?}"
     );
 
-    let overflow_int = pass::errors("FROM UNNEST([1]) AS x |> SELECT MATCH x WHEN 9223372036854775808 THEN 1 ELSE 0 END;");
+    let overflow_int = pass::errors(
+        "FROM UNNEST([1]) AS x |> SELECT MATCH x WHEN 9223372036854775808 THEN 1 ELSE 0 END;",
+    );
     assert!(
         overflow_int.iter().any(|(m, _)| m.contains("INT64 range")),
         "expected overflow int error, got: {overflow_int:?}"
@@ -2660,7 +2798,9 @@ async fn match_primitive_literals_coercion_and_bool_exhaustiveness() {
          |> SELECT MATCH m WHEN { kind: 'idle' | 'typo' | 'scrubbing' } THEN 1 ELSE 0 END;",
     );
     assert!(
-        typo_alt.iter().any(|(m, t)| t.contains("typo") && m.contains("cannot match")),
+        typo_alt
+            .iter()
+            .any(|(m, t)| t.contains("typo") && m.contains("cannot match")),
         "expected 'typo' invalid alternative error, got: {typo_alt:?}"
     );
 
@@ -2670,7 +2810,9 @@ async fn match_primitive_literals_coercion_and_bool_exhaustiveness() {
          |> SELECT MATCH u WHEN { x: 1 | 'hi' AS v, ... } THEN 1 ELSE 0 END;",
     );
     assert!(
-        bad_bind.iter().any(|(m, _)| m.contains("incompatible types")),
+        bad_bind
+            .iter()
+            .any(|(m, _)| m.contains("incompatible types")),
         "expected incompatible binding error, got: {bad_bind:?}"
     );
 
@@ -2679,5 +2821,9 @@ async fn match_primitive_literals_coercion_and_bool_exhaustiveness() {
          FROM UNNEST([STRUCT(TRUE, TRUE, TRUE, TRUE, TRUE, TRUE)]) AS s
          |> SELECT MATCH CAST(s AS SixB) WHEN { a: TRUE, ... } THEN 1 WHEN { a: FALSE, ... } THEN 0 ELSE -1 END;",
     );
-    assert!(many_bools.diagnostics.is_empty(), "{:?}", many_bools.diagnostics);
+    assert!(
+        many_bools.diagnostics.is_empty(),
+        "{:?}",
+        many_bools.diagnostics
+    );
 }

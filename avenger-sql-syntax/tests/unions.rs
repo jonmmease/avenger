@@ -63,7 +63,10 @@ fn union_precedence_literal_escapes_and_null_diagnostic() {
         .expect("GenericParam");
     assert_eq!(param.types().count(), 2);
     assert!(
-        !param.syntax().descendants().any(|n| n.kind() == K::UNION_TYPE),
+        !param
+            .syntax()
+            .descendants()
+            .any(|n| n.kind() == K::UNION_TYPE),
         "generic bound alternatives should remain flat GenericParam children"
     );
 
@@ -160,10 +163,17 @@ fn match_and_pipe_match_parse_and_format_stably() {
         "FROM t |> SELECT MATCH (a).x WHEN 1 THEN 1 ELSE 0 END;",
     ] {
         let parsed = parse(ok_sql);
-        assert!(parsed.diagnostics().is_empty(), "{ok_sql}: {:?}", parsed.diagnostics());
+        assert!(
+            parsed.diagnostics().is_empty(),
+            "{ok_sql}: {:?}",
+            parsed.diagnostics()
+        );
     }
     let missing_when = parse("FROM t |> MATCH x END;");
-    assert!(!missing_when.diagnostics().is_empty(), "expected missing WHEN error");
+    assert!(
+        !missing_when.diagnostics().is_empty(),
+        "expected missing WHEN error"
+    );
 }
 
 #[test]

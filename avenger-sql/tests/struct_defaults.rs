@@ -178,7 +178,9 @@ async fn struct_defaults_with_unions_generics_spread_and_match() {
          FROM one_row |> SELECT MATCH NEW Base {} WHEN { a } THEN a ELSE 0 END;",
     );
     assert!(
-        match_closed.iter().any(|(m, _)| m.contains("b") && m.contains("...")),
+        match_closed
+            .iter()
+            .any(|(m, _)| m.contains("b") && m.contains("...")),
         "expected closed MATCH pattern error, got: {match_closed:?}"
     );
 }
@@ -249,8 +251,13 @@ async fn struct_defaults_in_component_call_args() {
         FROM one_row |> SELECT badge(opts => { size: 24.0 }) AS chart;
     ";
     let errs = pass::errors(sql);
-    assert!(errs.is_empty(), "component call arg defaults failed: {errs:?}");
-    let batches = pass::run(sql).await.expect("run component call arg defaults");
+    assert!(
+        errs.is_empty(),
+        "component call arg defaults failed: {errs:?}"
+    );
+    let batches = pass::run(sql)
+        .await
+        .expect("run component call arg defaults");
     assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 1);
 }
 
@@ -261,12 +268,18 @@ fn struct_defaults_edge_regressions() {
         "CREATE FUNCTION f() RETURNS STRUCT<a INT64 DEFAULT 'nope'> AS (STRUCT(1));
          FROM one_row |> SELECT f();",
     );
-    assert!(!bad_ret.is_empty(), "expected RETURNS invalid default error");
+    assert!(
+        !bad_ret.is_empty(),
+        "expected RETURNS invalid default error"
+    );
     let bad_ret_opt = pass::errors(
         "CREATE FUNCTION f() RETURNS STRUCT<a INT64 OPTIONS (bad_key = 1)> AS (STRUCT(1));
          FROM one_row |> SELECT f();",
     );
-    assert!(!bad_ret_opt.is_empty(), "expected RETURNS unknown OPTIONS error");
+    assert!(
+        !bad_ret_opt.is_empty(),
+        "expected RETURNS unknown OPTIONS error"
+    );
 
     // Singleton literal alias and Box<'a'> reject DEFAULT NULL.
     let bad_tag = pass::errors(
@@ -291,7 +304,10 @@ fn struct_defaults_edge_regressions() {
         "CREATE TYPE Neg AS STRUCT<n INT64 DEFAULT -1>;
          FROM one_row |> SELECT NEW Neg {};",
     );
-    assert!(neg_ok.is_empty(), "negative numeric default failed: {neg_ok:?}");
+    assert!(
+        neg_ok.is_empty(),
+        "negative numeric default failed: {neg_ok:?}"
+    );
 
     // Open STRUCT<..., ...> rejects OPTIONS.
     let open_opt = avenger_sql_syntax::parse(

@@ -122,7 +122,9 @@ impl ProductDomain {
             }
             Some(out)
         })();
-        let uncovered = cells.as_ref().map_or_else(Vec::new, |c| vec![true; c.len()]);
+        let uncovered = cells
+            .as_ref()
+            .map_or_else(Vec::new, |c| vec![true; c.len()]);
         Self {
             positions,
             cells,
@@ -221,10 +223,13 @@ impl ProductDomain {
             if !self.uncovered[ci] {
                 continue;
             }
-            let matches = cell.iter().enumerate().all(|(p, &ai)| match &per_pos_atoms[p] {
-                Some(set) => set.contains(&ai),
-                None => true,
-            });
+            let matches = cell
+                .iter()
+                .enumerate()
+                .all(|(p, &ai)| match &per_pos_atoms[p] {
+                    Some(set) => set.contains(&ai),
+                    None => true,
+                });
             if matches {
                 newly_covered += 1;
                 if mark {
@@ -590,11 +595,19 @@ fn extract_literal_pattern(pat: &ast::LiteralPattern) -> Result<LiteralPat, Stri
         });
     }
     if let Some(i) = lit_node.int_value() {
-        let i = i64::try_from(i)
-            .map_err(|_| format!("Integer literal pattern `{}` is out of INT64 range", pat.syntax().text()))?;
+        let i = i64::try_from(i).map_err(|_| {
+            format!(
+                "Integer literal pattern `{}` is out of INT64 range",
+                pat.syntax().text()
+            )
+        })?;
         let v = if neg {
-            i.checked_neg()
-                .ok_or_else(|| format!("Integer literal pattern `{}` is out of INT64 range", pat.syntax().text()))?
+            i.checked_neg().ok_or_else(|| {
+                format!(
+                    "Integer literal pattern `{}` is out of INT64 range",
+                    pat.syntax().text()
+                )
+            })?
         } else {
             i
         };
@@ -733,7 +746,11 @@ fn subset_expr_and_pred(
     variant_idxs: &[usize],
 ) -> (Expr, Expr, Ty) {
     let Ty::Union(orig_vs) = orig_ty else {
-        return (scrutinee.clone().is_not_null(), scrutinee.clone(), orig_ty.clone());
+        return (
+            scrutinee.clone().is_not_null(),
+            scrutinee.clone(),
+            orig_ty.clone(),
+        );
     };
     if variant_idxs.is_empty() {
         return (lit(false), scrutinee.clone(), Ty::Null);
@@ -750,13 +767,11 @@ fn subset_expr_and_pred(
         let mut tys = Vec::new();
         for &i in variant_idxs {
             if let Ty::StringLiteral(s) = &orig_vs[i] {
-                let p = scrutinee
-                    .clone()
-                    .is_not_null()
-                    .and(scrutinee.clone().eq(Expr::Literal(
-                        ScalarValue::Utf8View(Some(s.clone())),
-                        None,
-                    )));
+                let p = scrutinee.clone().is_not_null().and(
+                    scrutinee
+                        .clone()
+                        .eq(Expr::Literal(ScalarValue::Utf8View(Some(s.clone())), None)),
+                );
                 pred = coerce_bool_or(pred, p);
                 tys.push(orig_vs[i].clone());
             }
@@ -836,8 +851,7 @@ impl Pass<'_> {
     ) -> Option<Expr> {
         let range = m.syntax().text_range();
         let scrutinee_ast = m.scrutinee()?;
-        let (scrutinees, bound_temps) =
-            self.plan_scrutinees(&scrutinee_ast, scope, "match_s")?;
+        let (scrutinees, bound_temps) = self.plan_scrutinees(&scrutinee_ast, scope, "match_s")?;
         let orig_tys: Vec<Ty> = scrutinees.iter().map(|s| s.ty.clone()).collect();
         let mut domain = ProductDomain::from_types(&orig_tys);
 
@@ -850,7 +864,8 @@ impl Pass<'_> {
             let pattern_ast = arm.pattern()?;
             let arm_range = arm.syntax().text_range();
             let active_tys = domain.active_types();
-            let compiled = self.compile_top_pattern(&pattern_ast, &scrutinees, &active_tys, &domain)?;
+            let compiled =
+                self.compile_top_pattern(&pattern_ast, &scrutinees, &active_tys, &domain)?;
             let has_guard = arm.match_guard().is_some();
 
             // Compute arm narrowing BEFORE mutating `domain.uncovered` so wildcard/catch-all
@@ -874,10 +889,8 @@ impl Pass<'_> {
                             None => pre_active.into_iter().collect(),
                         };
                         if !matched_idxs.is_empty() {
-                            arm_narrow.insert(
-                                path.clone(),
-                                Narrowing::new(s.ty.clone(), matched_idxs),
-                            );
+                            arm_narrow
+                                .insert(path.clone(), Narrowing::new(s.ty.clone(), matched_idxs));
                         }
                     }
                 }
@@ -918,7 +931,8 @@ impl Pass<'_> {
                 };
                 if let Some(guard_ast) = arm.match_guard() {
                     let g_expr_ast = guard_ast.expr()?;
-                    let g_planned = self.condition(&g_expr_ast, guard_scope, "MATCH WHERE guard")?;
+                    let g_planned =
+                        self.condition(&g_expr_ast, guard_scope, "MATCH WHERE guard")?;
                     let (t_narrow, _) = self.extract_narrowings(&g_expr_ast, guard_scope);
                     arm_narrow = Narrowings::intersect(&arm_narrow, &t_narrow);
                     cond = lazy_bool_case(&[cond], vec![g_planned.is_true(), lit(false)]).ok()?;
@@ -948,7 +962,9 @@ impl Pass<'_> {
             let else_ast = else_clause.expr()?;
             let mut else_narrow = scope.narrowings.cloned().unwrap_or_default();
             for (pos_i, s) in scrutinees.iter().enumerate() {
-                if let (Some(path), Some(idxs)) = (&s.narrow_path, domain.active_variant_indices(pos_i)) {
+                if let (Some(path), Some(idxs)) =
+                    (&s.narrow_path, domain.active_variant_indices(pos_i))
+                {
                     else_narrow.insert(path.clone(), Narrowing::new(s.ty.clone(), idxs));
                 }
             }
@@ -1008,12 +1024,7 @@ impl Pass<'_> {
     }
 
     /// Compile batch or streaming `|> MATCH`.
-    pub(super) fn pipe_match(
-        &mut self,
-        rows: Rows,
-        op: &ast::PipeMatch,
-        range: TextRange,
-    ) -> Rows {
+    pub(super) fn pipe_match(&mut self, rows: Rows, op: &ast::PipeMatch, range: TextRange) -> Rows {
         let Some(scrutinee_ast) = op.scrutinee() else {
             return rows.fail();
         };
@@ -1139,10 +1150,8 @@ impl Pass<'_> {
                             None => pre_active.into_iter().collect(),
                         };
                         if !matched_idxs.is_empty() {
-                            arm_narrow.insert(
-                                path.clone(),
-                                Narrowing::new(s.ty.clone(), matched_idxs),
-                            );
+                            arm_narrow
+                                .insert(path.clone(), Narrowing::new(s.ty.clone(), matched_idxs));
                         }
                     }
                 }
@@ -1182,7 +1191,11 @@ impl Pass<'_> {
                                 ok = false;
                             }
                             if self
-                                .scalar(&g_planned, g_expr_ast.syntax().text_range(), work_rows.schema())
+                                .scalar(
+                                    &g_planned,
+                                    g_expr_ast.syntax().text_range(),
+                                    work_rows.schema(),
+                                )
                                 .is_none()
                             {
                                 ok = false;
@@ -1214,14 +1227,16 @@ impl Pass<'_> {
         if let Some(else_clause) = else_arm {
             let mut else_narrow = Narrowings::default();
             for (pos_i, s) in scrutinees.iter().enumerate() {
-                if let (Some(path), Some(idxs)) = (&s.narrow_path, domain.active_variant_indices(pos_i)) {
+                if let (Some(path), Some(idxs)) =
+                    (&s.narrow_path, domain.active_variant_indices(pos_i))
+                {
                     else_narrow.insert(path.clone(), Narrowing::new(s.ty.clone(), idxs));
                 }
             }
             let sub = else_clause.subpipeline();
-            let branch_at = sub
-                .as_ref()
-                .map_or(else_clause.syntax().text_range(), |s| s.syntax().text_range());
+            let branch_at = sub.as_ref().map_or(else_clause.syntax().text_range(), |s| {
+                s.syntax().text_range()
+            });
             prepared.push(PreparedArm {
                 cond: lit(true),
                 subpipeline: sub,
@@ -1376,81 +1391,82 @@ impl Pass<'_> {
 
         let built: Result<LogicalPlan> = (|| {
             if streaming {
-            let mut branch_filters = Vec::with_capacity(branches.len());
-            let mut branch_exprs: Vec<Vec<Expr>> = Vec::with_capacity(branches.len());
-            for (branch, _) in &branches {
-                let conformed = self.conformed(branch, &types, false, &qualifier)?;
-                let (filter, exprs) = collapse_linear_branch(&conformed)?;
-                branch_filters.push(filter);
-                branch_exprs.push(exprs);
-            }
-            let mut plan = working_plan;
-            let need_filter = !has_else || branch_filters.iter().any(Option::is_some);
-            if need_filter {
-                let mut filter_values: Vec<Expr> = branch_filters
+                let mut branch_filters = Vec::with_capacity(branches.len());
+                let mut branch_exprs: Vec<Vec<Expr>> = Vec::with_capacity(branches.len());
+                for (branch, _) in &branches {
+                    let conformed = self.conformed(branch, &types, false, &qualifier)?;
+                    let (filter, exprs) = collapse_linear_branch(&conformed)?;
+                    branch_filters.push(filter);
+                    branch_exprs.push(exprs);
+                }
+                let mut plan = working_plan;
+                let need_filter = !has_else || branch_filters.iter().any(Option::is_some);
+                if need_filter {
+                    let mut filter_values: Vec<Expr> = branch_filters
+                        .into_iter()
+                        .map(|f| match f {
+                            Some(p) => p.is_true(),
+                            None => lit(true),
+                        })
+                        .collect();
+                    if !has_else {
+                        filter_values.push(lit(false));
+                    }
+                    let combined = lazy_bool_case(&conds, filter_values)?;
+                    plan = LogicalPlanBuilder::from(plan).filter(combined)?.build()?;
+                }
+                let mut proj_exprs = Vec::with_capacity(types.len());
+                for (col_idx, (ty, _)) in types.iter().enumerate() {
+                    let mut col_values: Vec<Expr> = branch_exprs
+                        .iter()
+                        .map(|exprs| exprs[col_idx].clone())
+                        .collect();
+                    let value = if col_values.iter().all(|e| e == &col_values[0])
+                        && (has_else || matches!(col_values[0], Expr::Column(_)))
+                    {
+                        col_values[0].clone()
+                    } else {
+                        if !has_else {
+                            col_values.push(crate::library::form::null_of_field(&ty.field("")));
+                        }
+                        build_case_expr(&conds, col_values, ty, Some(plan.schema()))
+                            .expect("CASE expression")
+                    };
+                    proj_exprs
+                        .push(value.alias_qualified(Some(qualifier.clone()), output_name(col_idx)));
+                }
+                LogicalPlanBuilder::from(plan).project(proj_exprs)?.build()
+            } else {
+                let mut union_builder: Option<LogicalPlanBuilder> = None;
+                let arms = batch_arms.as_ref().unwrap();
+                for (index, (branch, _)) in branches.iter().enumerate() {
+                    let mut b = branch.clone().unordered();
+                    if prepared[index]
+                        .subpipeline
+                        .as_ref()
+                        .is_some_and(|s| !no_rows_from_none(s))
+                    {
+                        let plan = b.plan.take().expect("branch plan");
+                        b.plan = Some(guard(plan, &arms[index], &qualifier, index)?);
+                    }
+                    let conformed = self.conformed(&b, &types, false, &qualifier)?;
+                    union_builder = Some(match union_builder {
+                        Some(ub) => ub.union(conformed)?,
+                        None => LogicalPlanBuilder::from(conformed),
+                    });
+                }
+                let union_plan = union_builder.expect("at least one arm").build()?;
+                let exprs: Vec<Expr> = union_plan
+                    .schema()
+                    .columns()
                     .into_iter()
-                    .map(|f| match f {
-                        Some(p) => p.is_true(),
-                        None => lit(true),
+                    .map(|c| {
+                        let cname = c.name.clone();
+                        Expr::Column(c).alias_qualified(Some(qualifier.clone()), cname)
                     })
                     .collect();
-                if !has_else {
-                    filter_values.push(lit(false));
-                }
-                let combined = lazy_bool_case(&conds, filter_values)?;
-                plan = LogicalPlanBuilder::from(plan).filter(combined)?.build()?;
+                LogicalPlanBuilder::from(union_plan).project(exprs)?.build()
             }
-            let mut proj_exprs = Vec::with_capacity(types.len());
-            for (col_idx, (ty, _)) in types.iter().enumerate() {
-                let mut col_values: Vec<Expr> = branch_exprs
-                    .iter()
-                    .map(|exprs| exprs[col_idx].clone())
-                    .collect();
-                let value = if col_values.iter().all(|e| e == &col_values[0])
-                    && (has_else || matches!(col_values[0], Expr::Column(_)))
-                {
-                    col_values[0].clone()
-                } else {
-                    if !has_else {
-                        col_values.push(crate::library::form::null_of_field(&ty.field("")));
-                    }
-                    build_case_expr(&conds, col_values, ty, Some(plan.schema()))
-                        .expect("CASE expression")
-                };
-                proj_exprs.push(value.alias_qualified(Some(qualifier.clone()), output_name(col_idx)));
-            }
-            LogicalPlanBuilder::from(plan).project(proj_exprs)?.build()
-        } else {
-            let mut union_builder: Option<LogicalPlanBuilder> = None;
-            let arms = batch_arms.as_ref().unwrap();
-            for (index, (branch, _)) in branches.iter().enumerate() {
-                let mut b = branch.clone().unordered();
-                if prepared[index]
-                    .subpipeline
-                    .as_ref()
-                    .is_some_and(|s| !no_rows_from_none(s))
-                {
-                    let plan = b.plan.take().expect("branch plan");
-                    b.plan = Some(guard(plan, &arms[index], &qualifier, index)?);
-                }
-                let conformed = self.conformed(&b, &types, false, &qualifier)?;
-                union_builder = Some(match union_builder {
-                    Some(ub) => ub.union(conformed)?,
-                    None => LogicalPlanBuilder::from(conformed),
-                });
-            }
-            let union_plan = union_builder.expect("at least one arm").build()?;
-            let exprs: Vec<Expr> = union_plan
-                .schema()
-                .columns()
-                .into_iter()
-                .map(|c| {
-                    let cname = c.name.clone();
-                    Expr::Column(c).alias_qualified(Some(qualifier.clone()), cname)
-                })
-                .collect();
-            LogicalPlanBuilder::from(union_plan).project(exprs)?.build()
-        }
         })();
 
         let plan = match built {
@@ -1578,9 +1594,7 @@ impl Pass<'_> {
                 .iter()
                 .map(|b| b.name.to_ascii_lowercase())
                 .collect();
-            if names.len() != first_names.len()
-                || first_names.iter().any(|n| !names.contains(n))
-            {
+            if names.len() != first_names.len() || first_names.iter().any(|n| !names.contains(n)) {
                 self.error(
                     range,
                     "Every alternative of an or-pattern (`|`) must bind the same variable names",
@@ -1617,9 +1631,7 @@ impl Pass<'_> {
                 );
                 return None;
             };
-            let expr = if per_alt.len() == 1
-                || per_alt.iter().all(|(e, _)| e == &per_alt[0].0)
-            {
+            let expr = if per_alt.len() == 1 || per_alt.iter().all(|(e, _)| e == &per_alt[0].0) {
                 per_alt[0].0.clone()
             } else {
                 let target_field = common_ty.field("");
@@ -1777,7 +1789,9 @@ impl Pass<'_> {
                     } else {
                         let mut best: Option<(u32, Vec<usize>)> = None;
                         for (i, v) in orig_vs.iter().enumerate() {
-                            if let Some(cost) = crate::library::form::coercion_value(lit_ty, true, str_opt, v) {
+                            if let Some(cost) =
+                                crate::library::form::coercion_value(lit_ty, true, str_opt, v)
+                            {
                                 match &mut best {
                                     None => best = Some((cost, vec![i])),
                                     Some((bc, idxs)) if cost < *bc => {
@@ -2198,9 +2212,8 @@ impl Pass<'_> {
             for (fi, fe) in field_entries.iter().enumerate() {
                 let name_node = fe.name()?;
                 let fname = name_node.text()?;
-                let (canonical_name, ft) = fs
-                    .iter()
-                    .find(|(n, _)| n.eq_ignore_ascii_case(&fname))?;
+                let (canonical_name, ft) =
+                    fs.iter().find(|(n, _)| n.eq_ignore_ascii_case(&fname))?;
                 let field_meta = ft.field(canonical_name);
                 let raw_get = get_field(struct_expr.clone(), canonical_name.as_str());
                 let field_val = crate::library::form::preserve_field(raw_get, &field_meta);
@@ -2244,8 +2257,8 @@ impl Pass<'_> {
             };
             for (alt, matched) in alts.iter().zip(hits) {
                 if !matched {
-                    let alt_lit = extract_string_literal_set(alt)
-                        .and_then(|v| v.into_iter().next());
+                    let alt_lit =
+                        extract_string_literal_set(alt).and_then(|v| v.into_iter().next());
                     let alt_missing = alt_lit.as_deref().and_then(|lit_s| {
                         missing_by_field_lit
                             .iter()
@@ -2260,7 +2273,9 @@ impl Pass<'_> {
                                 missing.join(", ")
                             ),
                         )
-                        .help("add the missing fields or a trailing `...` to ignore remaining fields");
+                        .help(
+                            "add the missing fields or a trailing `...` to ignore remaining fields",
+                        );
                     } else {
                         self.error(
                             alt.syntax().text_range(),
@@ -2334,7 +2349,10 @@ impl Pass<'_> {
             atoms.map(|list| {
                 let mut out = Vec::new();
                 for (ai, atom) in list.iter().enumerate() {
-                    if !matching_variants.iter().any(|(vi, _)| *vi == atom.variant_idx) {
+                    if !matching_variants
+                        .iter()
+                        .any(|(vi, _)| *vi == atom.variant_idx)
+                    {
                         continue;
                     }
                     let Ty::Struct(afs) = &atom.ty else {
@@ -2392,9 +2410,7 @@ impl Pass<'_> {
                     return Some(Expr::Literal(scalar.clone(), None));
                 }
                 match (target_ty, ty) {
-                    (Ty::String, Ty::StringLiteral(_)) => {
-                        Some(Expr::Literal(scalar.clone(), None))
-                    }
+                    (Ty::String, Ty::StringLiteral(_)) => Some(Expr::Literal(scalar.clone(), None)),
                     (Ty::StringLiteral(a), Ty::StringLiteral(b)) => {
                         (a == b).then(|| Expr::Literal(scalar.clone(), None))
                     }
@@ -2497,13 +2513,7 @@ impl Pass<'_> {
             _ => {}
         }
         let sub_domain = build_scrutinee_domain(ft);
-        self.compile_pattern(
-            sub_pat,
-            field_val,
-            ft,
-            ft,
-            sub_domain.atoms.as_deref(),
-        )
+        self.compile_pattern(sub_pat, field_val, ft, ft, sub_domain.atoms.as_deref())
     }
 }
 
@@ -2640,12 +2650,12 @@ fn pattern_could_match_atom_ty(pat: &ast::Pattern, atom_ty: &Ty, atom_bool: Opti
     }
     match pat {
         ast::Pattern::WildcardPattern(_) => true,
-        ast::Pattern::LiteralPattern(lp) => extract_literal_pattern(lp).is_ok_and(|lit| {
-            match (lit.bool_val(), atom_bool) {
+        ast::Pattern::LiteralPattern(lp) => {
+            extract_literal_pattern(lp).is_ok_and(|lit| match (lit.bool_val(), atom_bool) {
                 (Some(lb), Some(ab)) => lb == ab,
                 _ => atom_matches_literal(atom_ty, lit.ty()),
-            }
-        }),
+            })
+        }
         ast::Pattern::OrPattern(or) => or
             .patterns()
             .any(|p| pattern_could_match_atom_ty(&p, atom_ty, atom_bool)),

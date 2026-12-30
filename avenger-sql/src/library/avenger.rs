@@ -30,18 +30,18 @@
 use std::sync::Arc;
 
 use avenger_chart::{
-    CoordKind,
     functions::{
-        Accept as ChartAccept, COORD, ChannelFunction, Class, Composition, Kind,
-        Param as ChartParam, Shape, channel_function, channel_functions, compositions,
-        constructor as chart_constructor, constructors as constructors_of_chart, marks,
+        channel_function, channel_functions, compositions, constructor as chart_constructor,
+        constructors as constructors_of_chart, marks, Accept as ChartAccept, ChannelFunction,
+        Class, Composition, Kind, Param as ChartParam, Shape, COORD,
     },
+    CoordKind,
 };
 use avenger_datafusion_transforms::{
-    OptionError, Reads,
     bin::{self, BinOptions},
     table_function::constant,
     timeunit::{self, TimeUnitOptions, Unit, UnitCalendar, WeekStart},
+    OptionError, Reads,
 };
 use datafusion::{
     arrow::{
@@ -53,13 +53,12 @@ use datafusion::{
 };
 
 use super::{
-    Builds, DefaultWindow, Family, Function, Need, Planned, Takes,
     form::{Accept, Arity, FormArg, Signature, Ty},
-    null,
+    null, Builds, DefaultWindow, Family, Function, Need, Planned, Takes,
 };
 use crate::functions::{
     combine::CombineFunction,
-    composition::{CompositionDeclaration, aggregate_name},
+    composition::{aggregate_name, CompositionDeclaration},
     constructor::ConstructorFunction,
     declaration::MarkDeclaration,
     kind::{ChannelUdf, KindFunction},
@@ -69,7 +68,8 @@ use crate::functions::{
 const CHART_DOC: &str = "A column of charts, one for each row of the group.";
 
 /// The doc of the key of a facet.
-const KEY_DOC: &str = "The key of each chart, whose values the facet lays out and labels, and whose \
+const KEY_DOC: &str =
+    "The key of each chart, whose values the facet lays out and labels, and whose \
      column names the facet.";
 
 /// The note of a layer or a concat on the order of its charts.
@@ -1817,20 +1817,21 @@ fn bin_window(o: &Options) -> Result<TransformWindow, super::CallError> {
 
 /// The window of a call of `timeunit`.
 fn timeunit_window(o: &Options) -> Result<TransformWindow, super::CallError> {
-    let week_start =
-        match o.integer("week_start")? {
-            Some(n) => match WeekStart::from_number(n) {
-                Some(day) => Some(day),
-                None => return Err(o.call.error_at(
+    let week_start = match o.integer("week_start")? {
+        Some(n) => match WeekStart::from_number(n) {
+            Some(day) => Some(day),
+            None => {
+                return Err(o.call.error_at(
                     o.index("week_start"),
                     format!(
                         "The week_start of timeunit is a day from 1 for Sunday to 7 for Saturday, \
                          not {n}"
                     ),
-                )),
-            },
-            None => None,
-        };
+                ))
+            }
+        },
+        None => None,
+    };
     let (unit, min_unit) = (o.unit("unit")?, o.unit("min_unit")?);
     let mut options = TimeUnitOptions {
         unit: unit.map(|(unit, _)| unit),

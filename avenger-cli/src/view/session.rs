@@ -1185,21 +1185,13 @@ impl Session {
         };
         for path in paths {
             if *path == self.target.file {
-                let doc_before = self
-                    .target
-                    .analysis
-                    .project()
-                    .document(&self.target.script);
+                let doc_before = self.target.analysis.project().document(&self.target.script);
                 let before = doc_before.and_then(|doc| style_edit(doc.parse()));
                 let before_components = component_keys(doc_before);
                 if let Err(error) = self.own_text_changed(path) {
                     return vec![Outcome::Failed(vec![error])];
                 }
-                let doc_after = self
-                    .target
-                    .analysis
-                    .project()
-                    .document(&self.target.script);
+                let doc_after = self.target.analysis.project().document(&self.target.script);
                 let after = doc_after.and_then(|doc| style_edit(doc.parse()));
                 let after_components = component_keys(doc_after);
                 restyle |= self.target.stylesheet.script_entry.is_some()
@@ -1254,9 +1246,8 @@ impl Session {
                                 return self.reopen().await;
                             };
                             let target = &mut self.target;
-                            let before_components = component_keys(
-                                target.analysis.project().document(&target.script),
-                            );
+                            let before_components =
+                                component_keys(target.analysis.project().document(&target.script));
                             match target.loader.reload(&relative, text.clone()).await {
                                 Ok((tables, state)) => {
                                     target.analysis.project_mut().set_texts([(relative, text)]);

@@ -4532,7 +4532,8 @@ async fn controls_omit_empty_wrapper_layout_and_accept_class_selectors() {
         1,
         "untitled listbox should not add a wrapper layout"
     );
-    let mut lb_eval = styled_evaluator(&lb_chart, "component.wide layout.listbox { width: 260px; }");
+    let mut lb_eval =
+        styled_evaluator(&lb_chart, "component.wide layout.listbox { width: 260px; }");
     let lb_out = lb_eval
         .evaluate(&avenger_style::HostInputs::sized(400., 240.))
         .unwrap();
@@ -5210,10 +5211,10 @@ fn internal_widgets_gate_and_migration_diagnostics() {
         FROM one_row |> SELECT button(text_box('X'), id => 'x') AS chart",
     );
     assert!(
-        bare_chart_label.diagnostics.iter().any(|d| d
-            .help
-            .as_deref()
-            .is_some_and(|h| h.contains("content =>"))),
+        bare_chart_label
+            .diagnostics
+            .iter()
+            .any(|d| d.help.as_deref().is_some_and(|h| h.contains("content =>"))),
         "{:?}",
         bare_chart_label.diagnostics
     );
@@ -5387,8 +5388,7 @@ fn component_and_module_stylesheet_options_and_stdlib_css_parse_cleanly() {
             );
             assert!(diags.is_empty(), "{mod_name} {path}: {diags:#?}");
         }
-        for (name, is_tool, path, _) in
-            avenger_sql::analysis::declared_component_stylesheets(&root)
+        for (name, is_tool, path, _) in avenger_sql::analysis::declared_component_stylesheets(&root)
         {
             let css = standard::stylesheet(&module.names(), &path)
                 .unwrap_or_else(|| panic!("missing embedded stylesheet {path} in {mod_name}"));
@@ -5423,7 +5423,11 @@ fn component_and_module_stylesheet_options_and_stdlib_css_parse_cleanly() {
         FROM one_row |> SELECT hconcat(wrapper(), slider(n, &n, domain => [0, 10]), cb(b, &b, id => 'c2')) AS chart
     ";
     let analysis = pass::analysis(script);
-    assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
     let summary: Vec<_> = analysis
         .component_stylesheets
         .iter()
@@ -5439,7 +5443,12 @@ fn component_and_module_stylesheet_options_and_stdlib_css_parse_cleanly() {
     assert_eq!(
         summary,
         vec![
-            (Some("avenger.controls"), None, false, "./controls/common.css"),
+            (
+                Some("avenger.controls"),
+                None,
+                false,
+                "./controls/common.css"
+            ),
             (
                 Some("avenger.controls"),
                 Some("checkbox"),
@@ -5575,9 +5584,9 @@ async fn standalone_aggregate_accepts_non_row_component_calls() {
         FROM one_row |> AGGREGATE slider(n, &n, domain => [0, 10]) AS chart, 1 AS bad";
     let errors = pass::errors(bad);
     assert!(
-        errors
-            .iter()
-            .any(|(m, at)| m.contains("Pipe AGGREGATE cannot include non-aggregate expressions") && at == "1 AS bad"),
+        errors.iter().any(|(m, at)| m
+            .contains("Pipe AGGREGATE cannot include non-aggregate expressions")
+            && at == "1 AS bad"),
         "{errors:?}"
     );
 }
@@ -5585,14 +5594,8 @@ async fn standalone_aggregate_accepts_non_row_component_calls() {
 #[test]
 fn select_rejects_any_supplied_row_argument() {
     for (name, body) in [
-        (
-            "column",
-            "FROM t |> SELECT slider(v, &v, x) AS chart",
-        ),
-        (
-            "literal",
-            "FROM t |> SELECT listbox(p, &p, 'a') AS chart",
-        ),
+        ("column", "FROM t |> SELECT slider(v, &v, x) AS chart"),
+        ("literal", "FROM t |> SELECT listbox(p, &p, 'a') AS chart"),
         (
             "variable",
             "FROM one_row |> SELECT slider(v, &v, cutoff) AS chart",
@@ -5611,9 +5614,9 @@ fn select_rejects_any_supplied_row_argument() {
         );
         let errors = pass::errors(&sql);
         assert!(
-            errors
-                .iter()
-                .any(|(m, _)| m.contains("reads the rows of its call, so a call goes in the items of a pipe AGGREGATE")),
+            errors.iter().any(|(m, _)| m.contains(
+                "reads the rows of its call, so a call goes in the items of a pipe AGGREGATE"
+            )),
             "{name}: {errors:?}"
         );
     }
@@ -5649,7 +5652,11 @@ async fn explicit_domain_control_in_self_filtered_aggregate_has_no_feedback_cycl
             controls => [slider(min_x, &min_x, domain => [0, 10])]
         ) AS chart";
     let analysis = pass::analysis(script);
-    assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
     assert!(analysis.warnings.is_empty(), "{:?}", analysis.warnings);
 }
 

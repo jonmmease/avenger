@@ -542,7 +542,9 @@ impl Model {
 
     /// The recorded expected target shape for a braced constructor with range `range`.
     pub fn braced_shape_at(&self, range: TextRange) -> Option<&BracedShape> {
-        self.braced_shapes.iter().rfind(|shape| shape.range == range)
+        self.braced_shapes
+            .iter()
+            .rfind(|shape| shape.range == range)
     }
 
     /// The innermost operator whose range holds `offset`.

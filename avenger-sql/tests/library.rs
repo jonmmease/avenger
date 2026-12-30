@@ -1160,12 +1160,18 @@ async fn standard_module_public_types_reference_and_imports() {
     assert_eq!(types[0].short_name, "Mode");
     assert_eq!(types[0].name, "avenger.sample.Mode");
     assert_eq!(types[0].description, "Execution mode.");
-    assert!(types[0].field.as_ref().is_some_and(avenger_sql::types::is_enum));
+    assert!(types[0]
+        .field
+        .as_ref()
+        .is_some_and(avenger_sql::types::is_enum));
     assert_eq!(types[1].short_name, "Box");
     assert_eq!(types[1].parameters, "<T>");
     assert!(types[1].field.is_none());
     assert_eq!(types[2].short_name, "Action");
-    assert!(types[2].field.as_ref().is_some_and(avenger_sql::types::is_union));
+    assert!(types[2]
+        .field
+        .as_ref()
+        .is_some_and(avenger_sql::types::is_union));
 
     // End-to-end PUBLIC TYPE re-export via IMPORT PUBLIC MODULE works across DECLARE, CAST, IS, NEW.
     let catalog = pass::catalog()
@@ -1195,5 +1201,9 @@ async fn standard_module_public_types_reference_and_imports() {
         "#,
     )
     .await;
-    assert!(rows.iter().any(|r| r.contains("fast") && r.contains("true") && r.contains("3")), "{rows:?}");
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("fast") && r.contains("true") && r.contains("3")),
+        "{rows:?}"
+    );
 }

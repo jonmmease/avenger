@@ -355,7 +355,10 @@ fn component_default_styles_load_before_author_styles() {
             },
         ],
         files: BTreeMap::from([
-            ("chart.css".to_string(), ":root { --c: #00aa00; }".to_string()),
+            (
+                "chart.css".to_string(),
+                ":root { --c: #00aa00; }".to_string(),
+            ),
             (
                 "modules/team/common.css".to_string(),
                 ":root { --c: #112233; } layout { background: var(--c); }".to_string(),

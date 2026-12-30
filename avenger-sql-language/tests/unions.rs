@@ -92,7 +92,10 @@ fn dot_completions_offer_shared_fields_and_narrowed_fields_never_internal_tags()
     let f = labels(&c, CompletionKind::Field);
     assert!(f.contains(&"kind") && f.contains(&"id"), "{f:?}");
     for forbidden in ["__tag", "_0", "_1", "r", "w"] {
-        assert!(!f.contains(&forbidden), "unexpected field `{forbidden}` in {f:?}");
+        assert!(
+            !f.contains(&forbidden),
+            "unexpected field `{forbidden}` in {f:?}"
+        );
     }
 
     // Narrowed in searched CASE offers variant-specific field `r`.
@@ -100,7 +103,10 @@ fn dot_completions_offer_shared_fields_and_narrowed_fields_never_internal_tags()
         "{header} FROM one_row |> SELECT CASE WHEN shape IS Circle THEN shape.$0 ELSE 0.0 END"
     ));
     let f = labels(&c, CompletionKind::Field);
-    assert!(f.contains(&"r") && f.contains(&"kind") && f.contains(&"id"), "{f:?}");
+    assert!(
+        f.contains(&"r") && f.contains(&"kind") && f.contains(&"id"),
+        "{f:?}"
+    );
     assert!(!f.contains(&"w") && !f.contains(&"__tag"), "{f:?}");
 
     // Narrowed in pipe CASE offers `r`.
@@ -108,14 +114,20 @@ fn dot_completions_offer_shared_fields_and_narrowed_fields_never_internal_tags()
         "{header} FROM one_row |> CASE WHEN shape IS Circle THEN (|> SELECT shape.$0) ELSE (|> SELECT 0.0) END"
     ));
     let f = labels(&c, CompletionKind::Field);
-    assert!(f.contains(&"r"), "expected `r` in pipe CASE narrowing: {f:?}");
+    assert!(
+        f.contains(&"r"),
+        "expected `r` in pipe CASE narrowing: {f:?}"
+    );
 
     // Value-table union narrowed dot completions offer `r`.
     let c = complete(&format!(
         "{header} FROM UNNEST(ARRAY<Shape>[NEW Circle {{ id: 1, r: 2.0 }}, NEW Rect {{ id: 2, w: 3.0 }}]) AS s |> SELECT CASE WHEN s IS Circle THEN s.$0 ELSE 0.0 END"
     ));
     let f = labels(&c, CompletionKind::Field);
-    assert!(f.contains(&"r") && !f.contains(&"w"), "value-table narrowing: {f:?}");
+    assert!(
+        f.contains(&"r") && !f.contains(&"w"),
+        "value-table narrowing: {f:?}"
+    );
 
     // Partial union narrowing keeps shared fields across the remaining variants.
     let c = complete(
@@ -169,7 +181,9 @@ fn new_constructor_completions_support_struct_unions_and_mark_auto_filled_litera
     );
 
     // `NEW Shape { $0 }` offers `kind` (merged literal detail, NOT auto-filled), `r`, and `w`.
-    let c = complete(&format!("{header} FROM one_row |> SELECT NEW Shape {{ $0 }}"));
+    let c = complete(&format!(
+        "{header} FROM one_row |> SELECT NEW Shape {{ $0 }}"
+    ));
     let shape_fields: Vec<_> = c
         .items
         .iter()
@@ -180,15 +194,16 @@ fn new_constructor_completions_support_struct_unions_and_mark_auto_filled_litera
         .find(|i| i.label == "kind")
         .expect("kind field");
     assert!(
-        shape_fields.iter().any(|i| i.label == "r")
-            && shape_fields.iter().any(|i| i.label == "w"),
+        shape_fields.iter().any(|i| i.label == "r") && shape_fields.iter().any(|i| i.label == "w"),
         "expected r and w on NEW Shape: {shape_fields:?}"
     );
     assert!(
         kind_item
             .detail
             .as_deref()
-            .is_some_and(|d| d.contains("'circle'") && d.contains("'rect'") && !d.contains("auto-filled")),
+            .is_some_and(|d| d.contains("'circle'")
+                && d.contains("'rect'")
+                && !d.contains("auto-filled")),
         "unexpected kind detail on union NEW: {:?}",
         kind_item
     );
@@ -199,7 +214,10 @@ fn new_constructor_completions_support_struct_unions_and_mark_auto_filled_litera
          FROM one_row |> SELECT NEW $0",
     );
     let types = labels(&c, CompletionKind::Type);
-    assert!(types.contains(&"Maybe"), "expected Maybe in NEW completions: {types:?}");
+    assert!(
+        types.contains(&"Maybe"),
+        "expected Maybe in NEW completions: {types:?}"
+    );
 
     // Nested braced completion inside a union merges fields from all matching variants.
     let c = complete(
@@ -223,7 +241,9 @@ fn new_constructor_completions_support_struct_unions_and_mark_auto_filled_litera
     assert_eq!(narrowed, vec!["r"]);
 
     // `NEW Circle { $0 }` ranks required `r` before auto-filled `kind` and labels `kind` as auto-filled.
-    let c = complete(&format!("{header} FROM one_row |> SELECT NEW Circle {{ $0 }}"));
+    let c = complete(&format!(
+        "{header} FROM one_row |> SELECT NEW Circle {{ $0 }}"
+    ));
     let fields: Vec<_> = c
         .items
         .iter()
@@ -293,7 +313,11 @@ fn comparison_enum_completions_and_pipe_where_dot_completion() {
         "FROM one_row |> WHERE s.kind <> $0",
     ] {
         let c = complete(&format!("{simple} {query}"));
-        assert_eq!(labels(&c, CompletionKind::EnumValue), vec!["'circle'", "'rect'"], "{query}");
+        assert_eq!(
+            labels(&c, CompletionKind::EnumValue),
+            vec!["'circle'", "'rect'"],
+            "{query}"
+        );
     }
 }
 
@@ -320,7 +344,10 @@ fn match_pattern_completions_and_binding_hover() {
          DECLARE align Align;
          FROM one_row |> SELECT MATCH align WHEN '$0' THEN 1 END",
     );
-    assert_eq!(labels(&c, CompletionKind::EnumValue), vec!["'left'", "'right'"]);
+    assert_eq!(
+        labels(&c, CompletionKind::EnumValue),
+        vec!["'left'", "'right'"]
+    );
 
     // Narrowed by literal discriminant: `{ kind: 'click', $0 }` offers only `x` and `y`.
     let c = complete(&format!(
@@ -344,7 +371,11 @@ fn match_pattern_completions_and_binding_hover() {
         "FROM one_row |> SELECT MATCH item WHEN { kind: '$0' } THEN 1 ELSE 0 END",
     ] {
         let c = complete(&format!("{header} {q}"));
-        assert_eq!(labels(&c, CompletionKind::EnumValue), vec!["'click'", "'key'"], "{q}");
+        assert_eq!(
+            labels(&c, CompletionKind::EnumValue),
+            vec!["'click'", "'key'"],
+            "{q}"
+        );
     }
 
     // Hover on destructured binding `x` and `AS` alias `ev` resolves their exact types.
@@ -380,7 +411,9 @@ fn avenger_events_completions_and_narrowing() {
     let fields = labels(&c, CompletionKind::Field);
     assert_eq!(fields, vec!["type"]);
 
-    let narrowed = complete(&format!("{base} |> WHERE event.type = 'click' |> SELECT event.$0"));
+    let narrowed = complete(&format!(
+        "{base} |> WHERE event.type = 'click' |> SELECT event.$0"
+    ));
     let mut narrowed_fields = labels(&narrowed, CompletionKind::Field);
     narrowed_fields.sort();
     assert_eq!(
@@ -405,7 +438,14 @@ fn avenger_events_completions_and_narrowing() {
     btn_vals.sort();
     assert_eq!(
         btn_vals,
-        vec!["'back'", "'forward'", "'left'", "'middle'", "'other'", "'right'"]
+        vec![
+            "'back'",
+            "'forward'",
+            "'left'",
+            "'middle'",
+            "'other'",
+            "'right'"
+        ]
     );
 
     let types = complete(&format!("{base} |> WHERE event.type = '$0'"));
@@ -437,7 +477,9 @@ fn struct_defaults_and_docs_in_braced_completions() {
     ";
 
     // 3-tier ranking: required (id) < defaulted (label, size) < auto-filled singleton (kind).
-    let c = complete(&format!("{header} FROM one_row |> SELECT NEW Opts {{ $0 }}"));
+    let c = complete(&format!(
+        "{header} FROM one_row |> SELECT NEW Opts {{ $0 }}"
+    ));
     let fields: Vec<_> = c
         .items
         .iter()
@@ -449,7 +491,10 @@ fn struct_defaults_and_docs_in_braced_completions() {
         "{fields:?}"
     );
     assert_eq!(fields[0].detail.as_deref(), Some("INT64"));
-    assert_eq!(fields[0].documentation.as_deref(), Some("Required identifier."));
+    assert_eq!(
+        fields[0].documentation.as_deref(),
+        Some("Required identifier.")
+    );
     assert_eq!(fields[1].detail.as_deref(), Some("STRING = 'none'"));
     assert_eq!(fields[1].documentation, None);
     assert_eq!(fields[2].detail.as_deref(), Some("FLOAT64 = 10.0"));
@@ -498,7 +543,10 @@ fn struct_defaults_and_docs_in_braced_completions() {
     assert_eq!(fields[0].detail.as_deref(), Some("STRING"));
     assert_eq!(fields[0].documentation.as_deref(), Some("Hovered mark id."));
     assert_eq!(fields[1].detail.as_deref(), Some("INT64 = 150"));
-    assert_eq!(fields[1].documentation.as_deref(), Some("Hover delay in ms."));
+    assert_eq!(
+        fields[1].documentation.as_deref(),
+        Some("Hover delay in ms.")
+    );
 }
 
 #[test]
@@ -533,7 +581,8 @@ fn struct_defaults_and_docs_in_hover() {
     let doc = document(sql);
     let hover = |needle: &str| {
         let offset = avenger_sql_syntax::Offset::from(
-            sql.find(needle).unwrap_or_else(|| panic!("missing `{needle}`")) as u32,
+            sql.find(needle)
+                .unwrap_or_else(|| panic!("missing `{needle}`")) as u32,
         );
         doc.hover(offset)
             .unwrap_or_else(|| panic!("missing hover at `{needle}`"))
@@ -675,7 +724,10 @@ fn struct_defaults_lsp_edge_regressions() {
     let nested_doc = document(nested_sql);
     let wrapper_off =
         avenger_sql_syntax::Offset::from(nested_sql.find("Wrapper AS STRUCT").unwrap() as u32);
-    let h_wrapper = nested_doc.hover(wrapper_off).expect("Wrapper hover").markdown;
+    let h_wrapper = nested_doc
+        .hover(wrapper_off)
+        .expect("Wrapper hover")
+        .markdown;
     assert!(
         h_wrapper.contains("+ `child.x` (default `1`): Child x."),
         "expected dotted path in nested hover, got:\n{h_wrapper}"
@@ -689,11 +741,7 @@ fn struct_defaults_lsp_edge_regressions() {
         FROM one_row |> AGGREGATE slider(bins, &bins, domain => [5, 50]) AS chart;
     ";
     let std_doc = document(std_sql);
-    let shapes = &std_doc
-        .analysis()
-        .expect("analysis")
-        .model
-        .braced_shapes;
+    let shapes = &std_doc.analysis().expect("analysis").model.braced_shapes;
     assert!(
         shapes.is_empty(),
         "expected no foreign braced_shapes in script without braced literals, got: {shapes:?}"
@@ -714,7 +762,14 @@ fn datashade_scatter_completions_and_hover() {
         .collect();
     assert_eq!(
         fields.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
-        vec!["filled", "opacity", "shape", "size", "stroke", "stroke_width"],
+        vec![
+            "filled",
+            "opacity",
+            "shape",
+            "size",
+            "stroke",
+            "stroke_width"
+        ],
         "{fields:?}"
     );
     let size_item = fields.iter().find(|i| i.label == "size").unwrap();

@@ -109,12 +109,10 @@ enum Binding {
 impl Local {
     fn expr(&self) -> Option<Expr> {
         Some(match &self.kind {
-            Binding::With(_, field) => {
-                crate::library::form::preserve_field(
-                    variable(&self.id, field.data_type().clone()),
-                    field,
-                )
-            }
+            Binding::With(_, field) => crate::library::form::preserve_field(
+                variable(&self.id, field.data_type().clone()),
+                field,
+            ),
             Binding::Parameter(value) => value.clone(),
         })
     }
@@ -303,7 +301,9 @@ impl Pass<'_> {
                 narrowings: scoped_narrow.as_ref().filter(|n| !n.is_empty()),
                 ..scope
             };
-            let mut body = w.expr().and_then(|e| self.typed_child(&e, expected, body_scope))?;
+            let mut body = w
+                .expr()
+                .and_then(|e| self.typed_child(&e, expected, body_scope))?;
             let body_field = self.field_of(&body, body_scope);
             while self.locals.len() > frame {
                 let local = self.locals.pop().expect("binding of this WITH");
@@ -358,10 +358,7 @@ impl Pass<'_> {
                         s.columns.iter().any(|c| c.named(name))
                             || s.vars.iter().any(|v| v.name.eq_ignore_ascii_case(name))
                     }) || scope.columns.iter().any(|c| c.named(name))
-                        || scope
-                            .vars
-                            .iter()
-                            .any(|v| v.name.eq_ignore_ascii_case(name)))
+                        || scope.vars.iter().any(|v| v.name.eq_ignore_ascii_case(name)))
             })
     }
 

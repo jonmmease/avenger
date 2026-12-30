@@ -1073,7 +1073,9 @@ impl SpatialEvalCtx<'_, '_> {
                     }
                     acc = match resolution {
                         Resolution::Intersect => acc.and(cm, self.img_w, self.img_h),
-                        Resolution::Global | Resolution::Union => acc.or(cm, self.img_w, self.img_h),
+                        Resolution::Global | Resolution::Union => {
+                            acc.or(cm, self.img_w, self.img_h)
+                        }
                     };
                 }
                 acc
@@ -1146,25 +1148,11 @@ impl SpatialEvalCtx<'_, '_> {
                         for (px, py) in polygons {
                             if swapped {
                                 polygon_to_bitmap(
-                                    py,
-                                    px,
-                                    xs,
-                                    ys,
-                                    self.rect,
-                                    self.img_w,
-                                    self.img_h,
-                                    &mut bits,
+                                    py, px, xs, ys, self.rect, self.img_w, self.img_h, &mut bits,
                                 );
                             } else {
                                 polygon_to_bitmap(
-                                    px,
-                                    py,
-                                    xs,
-                                    ys,
-                                    self.rect,
-                                    self.img_w,
-                                    self.img_h,
-                                    &mut bits,
+                                    px, py, xs, ys, self.rect, self.img_w, self.img_h, &mut bits,
                                 );
                             }
                         }

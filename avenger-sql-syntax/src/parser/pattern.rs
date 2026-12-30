@@ -2,11 +2,7 @@
 //! bare type patterns, `AS` bindings, tuple patterns, or-patterns, literals, `NULL`, and `_`.
 
 use super::{CompletedMarker, Parser};
-use crate::{
-    diagnostic::DiagnosticCode,
-    NameRole,
-    SyntaxKind::*,
-};
+use crate::{diagnostic::DiagnosticCode, NameRole, SyntaxKind::*};
 
 impl Parser<'_> {
     /// Parse a value pattern: `p1 | p2 | ... [AS <name>]`.

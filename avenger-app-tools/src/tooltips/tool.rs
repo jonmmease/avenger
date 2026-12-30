@@ -397,12 +397,12 @@ fn content(
         None => None,
     };
     let rows = fields_of(target, mark, datum)
-    .iter()
-    .map(|field| {
-        let text = value(datum, field, target.values.as_ref(), engine)?;
-        Ok((field.title().to_string(), text))
-    })
-    .collect::<Result<_, AvengerTooltipError>>()?;
+        .iter()
+        .map(|field| {
+            let text = value(datum, field, target.values.as_ref(), engine)?;
+            Ok((field.title().to_string(), text))
+        })
+        .collect::<Result<_, AvengerTooltipError>>()?;
     Ok(TooltipContent {
         title,
         swatch,

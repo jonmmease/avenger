@@ -270,10 +270,26 @@ fn keywords_complete_operators_and_statements() {
     let (completions, _) = complete(
         "CREATE COMPONENT fitted(col INT64) BEGIN FROM GROUP ROWS |> AGGREGATE mark_symbol(x => col) AS chart; END;\nSELECT $0",
     );
-    assert!(item(&completions, "fitted").is_none(), "{:?}", completions.items);
-    assert!(item(&completions, "facet_column").is_none(), "{:?}", completions.items);
-    assert!(item(&completions, "mark_rule").is_some(), "{:?}", completions.items);
-    assert!(item(&completions, "ABS").is_some(), "{:?}", completions.items);
+    assert!(
+        item(&completions, "fitted").is_none(),
+        "{:?}",
+        completions.items
+    );
+    assert!(
+        item(&completions, "facet_column").is_none(),
+        "{:?}",
+        completions.items
+    );
+    assert!(
+        item(&completions, "mark_rule").is_some(),
+        "{:?}",
+        completions.items
+    );
+    assert!(
+        item(&completions, "ABS").is_some(),
+        "{:?}",
+        completions.items
+    );
 }
 
 #[test]
@@ -891,7 +907,14 @@ fn mark_datashade_scatter_param_and_struct_fields_complete() {
     );
     assert_eq!(
         labels(&fields, CompletionKind::Field),
-        ["filled", "opacity", "shape", "size", "stroke", "stroke_width"]
+        [
+            "filled",
+            "opacity",
+            "shape",
+            "size",
+            "stroke",
+            "stroke_width"
+        ]
     );
     let (splat, _) = complete(
         "IMPORT MODULE avenger.tools.*;\n\
@@ -1916,7 +1939,8 @@ fn select_offers_builtin_marks_but_not_required_row_marks_or_facets() {
     let (items, _) = complete("FROM penguins |> SELECT $0");
     assert!(item(&items, "mark_rule").is_some());
     assert!(item(&items, "facet_column").is_none());
-    let (items, _) = complete("IMPORT MODULE avenger.raster.mark_datashade;\nFROM penguins |> SELECT $0");
+    let (items, _) =
+        complete("IMPORT MODULE avenger.raster.mark_datashade;\nFROM penguins |> SELECT $0");
     assert!(item(&items, "mark_rule").is_some());
     assert!(item(&items, "mark_datashade").is_none());
 }

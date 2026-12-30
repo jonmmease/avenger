@@ -309,11 +309,9 @@ impl Project {
                 fixes: Vec::new(),
             };
         for (url, range) in avenger_sql::analysis::stylesheet_imports(&file.document.root()) {
-            if !avenger_style::resolve_sql_stylesheet(&url, path, &self.style_root, true)
-                .is_ok_and(|resolved| {
-                    resolved.starts_with("std:") || self.all_styles.contains(&resolved)
-                })
-            {
+            if !avenger_style::resolve_sql_stylesheet(&url, path, &self.style_root, true).is_ok_and(
+                |resolved| resolved.starts_with("std:") || self.all_styles.contains(&resolved),
+            ) {
                 diagnostics.push(project(
                     range,
                     format!("Stylesheet not found: {url}"),

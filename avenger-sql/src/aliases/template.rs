@@ -662,9 +662,7 @@ impl Compiler<'_, '_> {
                                 "Cannot expand fields of a type parameter",
                             ));
                         }
-                        Kind::Union(_)
-                        | Kind::ClosedUnion(..)
-                        | Kind::Leaf(Ty::Union(_)) => {
+                        Kind::Union(_) | Kind::ClosedUnion(..) | Kind::Leaf(Ty::Union(_)) => {
                             return Err(TypeError::new(
                                 spread.range(),
                                 "Cannot expand fields of a union type; only STRUCT types support `.*` expansion",
@@ -724,12 +722,7 @@ impl Compiler<'_, '_> {
             }
         }
         Ok(if is_open {
-            Kind::OpenStruct(
-                fields
-                    .into_iter()
-                    .map(|(n, s, _)| (n, s))
-                    .collect(),
-            )
+            Kind::OpenStruct(fields.into_iter().map(|(n, s, _)| (n, s)).collect())
         } else {
             Kind::Struct(fields)
         })
@@ -794,9 +787,9 @@ impl Compiler<'_, '_> {
                 ))
             }
             ast::Type::LiteralType(lit) => {
-                let value = lit.string_value().ok_or_else(|| {
-                    TypeError::new(lit.range(), "Invalid string literal in type")
-                })?;
+                let value = lit
+                    .string_value()
+                    .ok_or_else(|| TypeError::new(lit.range(), "Invalid string literal in type"))?;
                 Kind::Leaf(Ty::StringLiteral(value))
             }
             ast::Type::UnionType(u) => {

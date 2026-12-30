@@ -408,7 +408,10 @@ fn bare_select_parses_pipe_select_forms_and_keeps_tool_calls() {
     let fix = &parsed.diagnostics()[0].fixes[0];
     let mut repaired = "SELECT match FROM t".to_string();
     for edit in fix.edits.iter().rev() {
-        repaired.replace_range(std::ops::Range::<usize>::from(edit.range), &edit.replacement);
+        repaired.replace_range(
+            std::ops::Range::<usize>::from(edit.range),
+            &edit.replacement,
+        );
     }
     assert_eq!(repaired, "FROM t |> SELECT match");
 }

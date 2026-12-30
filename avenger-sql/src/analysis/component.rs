@@ -5925,8 +5925,9 @@ fn key_type_test(body: &ast::ComponentBody) -> Option<(String, TextRange)> {
         });
         let found = found.or_else(|| {
             (syntax.descendants().filter_map(ast::Pattern::cast)).find_map(|pat| match pat {
-                ast::Pattern::TypePattern(tp) => is_keyboard_type_name(tp.syntax())
-                    .map(|kind| (kind, tp.syntax().text_range())),
+                ast::Pattern::TypePattern(tp) => {
+                    is_keyboard_type_name(tp.syntax()).map(|kind| (kind, tp.syntax().text_range()))
+                }
                 ast::Pattern::StructPattern(sp) => {
                     if let Some(nt) = sp.syntax().children().find_map(ast::NamedType::cast) {
                         if let Some(kind) = is_keyboard_type_name(nt.syntax()) {

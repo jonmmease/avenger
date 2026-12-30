@@ -1,8 +1,6 @@
 //! Resolve structural type aliases against their declaration sites. This is independent
 //! of query planning so discovery can form the same file keys and scheduled schemas.
 mod template;
-pub use template::normalize_default_text;
-pub(crate) use template::{FieldMeta, StructDefaults};
 use crate::{
     catalog,
     library::standard,
@@ -14,6 +12,8 @@ use avenger_sql_syntax::{
 };
 use datafusion::arrow::datatypes::Field;
 use std::{cell::RefCell, collections::HashMap};
+pub use template::normalize_default_text;
+pub(crate) use template::{FieldMeta, StructDefaults};
 
 pub(crate) const MAX_TYPE_NODES: usize = 65_536;
 pub(crate) const MAX_TYPE_DEPTH: usize = 128;
@@ -518,10 +518,7 @@ impl Resolver<'_> {
                 .clone();
             let app_info = application.and_then(|n| self.application(n));
             let (expansion, defaults) = match app_info {
-                Some((t, bd)) => (
-                    Some(Arc::new(t)),
-                    (!bd.is_none()).then(|| Arc::new(bd)),
-                ),
+                Some((t, bd)) => (Some(Arc::new(t)), (!bd.is_none()).then(|| Arc::new(bd))),
                 None => (None, default_docs),
             };
             let ty = if application.is_some_and(|n| n.type_args().is_some()) {

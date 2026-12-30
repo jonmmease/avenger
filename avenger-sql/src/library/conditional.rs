@@ -32,10 +32,11 @@ pub(crate) fn preserve_case_field(value: Expr, ty: &super::Ty, schema: &DFSchema
         return value;
     }
     let current = value.to_field(schema).ok().map(|(_, f)| f);
-    if current
-        .as_ref()
-        .is_some_and(|f| super::Ty::of_field(f).as_ref().is_some_and(|c| super::form::same_type(c, ty)))
-    {
+    if current.as_ref().is_some_and(|f| {
+        super::Ty::of_field(f)
+            .as_ref()
+            .is_some_and(|c| super::form::same_type(c, ty))
+    }) {
         return value;
     }
     super::form::cast_to_field(value, &field)

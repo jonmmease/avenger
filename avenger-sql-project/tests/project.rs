@@ -1152,10 +1152,7 @@ async fn module_and_component_stylesheets_cascade_and_track_reachability() {
             ":root { --badge-bg: #112233; --badge-fg: #eeeeee; }
              layout { background: var(--badge-bg); color: var(--badge-fg); }",
         ),
-        (
-            "modules/team/badge.css",
-            "text-box { color: #aabbcc; }",
-        ),
+        ("modules/team/badge.css", "text-box { color: #aabbcc; }"),
         ("modules/team/unused.css", "layout { background: red; }"),
         ("styles/main.css", ":root { --badge-bg: #00aa00; }"),
         ("charts/local.css", "text-box { color: #123456; }"),
@@ -1193,7 +1190,11 @@ async fn module_and_component_stylesheets_cascade_and_track_reachability() {
         .load_document_styles("charts/a.av.sql", &analysis)
         .await
         .unwrap();
-    assert!(checked.import_errors.is_empty(), "{:?}", checked.import_errors);
+    assert!(
+        checked.import_errors.is_empty(),
+        "{:?}",
+        checked.import_errors
+    );
     let stylesheet = checked.for_render().unwrap();
     assert_eq!(stylesheet.component_sheets.len(), 2);
 
@@ -1217,6 +1218,11 @@ async fn module_and_component_stylesheets_cascade_and_track_reachability() {
     );
     assert_eq!(
         computed[text].color(Property::Color),
-        Some([0x12 as f32 / 255.0, 0x34 as f32 / 255.0, 0x56 as f32 / 255.0, 1.0])
+        Some([
+            0x12 as f32 / 255.0,
+            0x34 as f32 / 255.0,
+            0x56 as f32 / 255.0,
+            1.0
+        ])
     );
 }

@@ -58,9 +58,7 @@ pub fn cascade(
     scheme: ColorScheme,
     transparent: bool,
 ) -> Arc<Cascade> {
-    let components = styles
-        .map(|s| s.components.as_slice())
-        .unwrap_or(&[]);
+    let components = styles.map(|s| s.components.as_slice()).unwrap_or(&[]);
     let author = styles.and_then(|s| s.author.as_ref());
     chart_cascade(scheme.background(), transparent, components, author)
 }
