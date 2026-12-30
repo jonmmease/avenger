@@ -1251,7 +1251,7 @@ impl Pass<'_> {
                 let (ids, body, out, _) = self.lambda_body(
                     f,
                     "STREAM_REDUCE",
-                    &[state_field.clone()],
+                    std::slice::from_ref(&state_field),
                     LambdaResult::Finish,
                     safe,
                     scope,

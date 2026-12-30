@@ -287,6 +287,7 @@ impl Pass<'_> {
         }
     }
 
+    #[allow(clippy::type_complexity)]
     fn with_tooltip_scope<R>(
         &mut self,
         params: Option<(Vec<(String, Expr)>, Vec<(String, Ty)>)>,

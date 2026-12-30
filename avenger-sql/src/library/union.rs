@@ -429,7 +429,7 @@ pub(crate) fn cast_expr(value: Expr, from: &Ty, to: &Ty, safe: bool) -> Option<E
         };
         // 1a. Tagged-struct union -> pure string-literal enum or STRING (e.g. Align | FLOAT64 -> Align or STRING)
         if to.is_string_enum()
-            || (*to == Ty::String && !from_vs.iter().any(|fv| *fv == Ty::String))
+            || (*to == Ty::String && !from_vs.contains(&Ty::String))
         {
             let matches: Vec<(usize, &str)> = from_vs
                 .iter()
@@ -724,7 +724,7 @@ pub(crate) fn type_test_expr(
     // 3. Dynamic STRING operand tested against STRING, StringLiteral, or union containing literals
     if *from_ty == Ty::String {
         let covers_all = *target_ty == Ty::String
-            || matches!(target_ty, Ty::Union(vs) if vs.iter().any(|v| *v == Ty::String));
+            || matches!(target_ty, Ty::Union(vs) if vs.contains(&Ty::String));
         if covers_all {
             return Ok(finish(lhs.is_not_null()));
         }

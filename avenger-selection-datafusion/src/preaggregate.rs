@@ -973,10 +973,7 @@ fn analyze(aggregate: &Aggregate, focus: &Focus) -> Result<Option<(Vec<LogicalPl
             let total_focus = direct_focus_count + proj_focus_count;
             if total_focus == 0 {
                 Some(condition.as_ref().clone())
-            } else if direct_liftable && total_focus == 1 {
-                agg_lifted = true;
-                conjunction(kept_conjuncts)
-            } else if proj_focus_count == 1 && total_focus == 1 {
+            } else if (direct_liftable || proj_focus_count == 1) && total_focus == 1 {
                 agg_lifted = true;
                 conjunction(kept_conjuncts)
             } else if direct_unaffected == total_focus {

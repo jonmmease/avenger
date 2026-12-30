@@ -227,6 +227,7 @@ impl Pass<'_> {
     /// returning the bound parameter, any extracted hidden `(name, expr)` columns, its return
     /// type, and any `(record_index, newly_made)` created from the caller's argument.
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::type_complexity)]
     pub(super) fn bind_measure_param(
         &mut self,
         function_name: &str,
@@ -558,9 +559,7 @@ impl Pass<'_> {
         if param.hidden_cols.is_empty() {
             return Some(expr);
         }
-        let Some(schema) = scope.schema else {
-            return None;
-        };
+        let schema = scope.schema?;
         // Find each captured hidden column in `scope.schema` by unqualified name.
         let mut mapping: Vec<(String, Column)> = Vec::with_capacity(param.hidden_cols.len());
         for hidden_name in &param.hidden_cols {

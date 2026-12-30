@@ -3806,6 +3806,7 @@ impl super::Pass<'_> {
         true
     }
 
+    #[allow(clippy::type_complexity)]
     fn instance_params(
         &mut self,
         component: &Component,
@@ -4583,7 +4584,7 @@ impl super::Pass<'_> {
             let mut bound_tools = Vec::new();
             for (param, arg) in definition.params.iter().zip(&args) {
                 if param.tools {
-                    let Some(bt) = self.bind_tools_param(
+                    let bt = self.bind_tools_param(
                         &definition,
                         param,
                         arg.as_ref().map(|(e, _)| e),
@@ -4592,9 +4593,7 @@ impl super::Pass<'_> {
                         scope,
                         None,
                         range,
-                    ) else {
-                        return None;
-                    };
+                    )?;
                     bound_tools.push((param.name.clone(), bt));
                 }
             }
@@ -5817,7 +5816,7 @@ impl super::Pass<'_> {
                                         call: elem_call.clone(),
                                         selection,
                                     };
-                                    if is_plot_select(&elem_call) {
+                                    if is_plot_select(elem_call) {
                                         bound.plot_builtin.push(expr);
                                         bound.plot_select_calls.push(forwarded);
                                     } else {

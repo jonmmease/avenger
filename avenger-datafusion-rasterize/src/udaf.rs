@@ -520,7 +520,7 @@ impl GroupsAccumulator for RasterGroups {
                         }
                     } else if lists
                         .iter()
-                        .any(|list| list.is_null(row) || list.value(row).len() != 0)
+                        .any(|list| list.is_null(row) || !list.value(row).is_empty())
                     {
                         return internal_err!("expected empty raster state for zero dimensions");
                     }

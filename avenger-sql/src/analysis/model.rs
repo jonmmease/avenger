@@ -156,7 +156,7 @@ impl Place {
         match (function.family, function.kind) {
             (Family::Mark, FunctionKind::Aggregate) => {
                 self.aggregates
-                    || (!matches!(self.kind, PlaceKind::Pivot | PlaceKind::Argument)
+                    || (!matches!(self.kind, PlaceKind::Pivot)
                         && avenger_chart::functions::mark(&function.name).is_some())
             }
             (Family::Mark, FunctionKind::Scalar) => !matches!(self.kind, PlaceKind::Pivot),

@@ -236,9 +236,12 @@ pub fn list_row(list_col: &ArrayRef, row: usize) -> Option<ArrayRef> {
     }
 }
 
+/// Per-row `(widths, heights)` extracted from a `Raster2D` struct column.
+pub type RasterDimensions = (Vec<Option<i64>>, Vec<Option<i64>>);
+
 /// Extracts `(widths, heights)` from a `Raster2D` struct column as `Option<i64>` per row,
 /// respecting outer struct nulls.
-pub fn dimensions(column: &ArrayRef) -> Option<(Vec<Option<i64>>, Vec<Option<i64>>)> {
+pub fn dimensions(column: &ArrayRef) -> Option<RasterDimensions> {
     if !is_raster_2d(column.data_type()) {
         return None;
     }

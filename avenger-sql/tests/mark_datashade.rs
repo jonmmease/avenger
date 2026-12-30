@@ -109,9 +109,9 @@ fn first_chart(batch: &RecordBatch, col: &str) -> avenger_chart::Chart {
     charts[0].as_ref().expect("chart").clone()
 }
 
-fn find_images<'a>(
-    scene: &'a avenger_scenegraph::scene_graph::SceneGraph,
-) -> Vec<&'a SceneImageMark> {
+fn find_images(
+    scene: &avenger_scenegraph::scene_graph::SceneGraph,
+) -> Vec<&SceneImageMark> {
     let mut out = Vec::new();
     fn walk<'a>(mark: &'a SceneMark, out: &mut Vec<&'a SceneImageMark>) {
         match mark {
@@ -130,9 +130,9 @@ fn find_images<'a>(
     out
 }
 
-fn find_symbols<'a>(
-    scene: &'a avenger_scenegraph::scene_graph::SceneGraph,
-) -> Vec<&'a SceneSymbolMark> {
+fn find_symbols(
+    scene: &avenger_scenegraph::scene_graph::SceneGraph,
+) -> Vec<&SceneSymbolMark> {
     let mut out = Vec::new();
     fn walk<'a>(mark: &'a SceneMark, out: &mut Vec<&'a SceneSymbolMark>) {
         match mark {
@@ -498,7 +498,7 @@ async fn run_with_viewport(
         ],
         ..Default::default()
     };
-    let input = pass::event_batch(&[event.clone()]);
+    let input = pass::event_batch(std::slice::from_ref(&event));
     let input_with_origin = pass::event_batch_with_origin(&[event]);
     for stmt in &mut updated.statements {
         let plan = match &mut stmt.plan {

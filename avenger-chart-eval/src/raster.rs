@@ -387,7 +387,7 @@ pub(crate) fn raster_dimensions(
     chart: &Chart,
     mark: &dyn MarkMessage,
     table: &RecordBatch,
-) -> Result<Option<(Vec<Option<i64>>, Vec<Option<i64>>)>> {
+) -> Result<Option<avenger_chart::raster::RasterDimensions>> {
     let len = table.num_rows();
     let explicit_dim = |channel: Channel| -> Result<Option<Vec<Option<i64>>>> {
         let Some(enc) = mark.encoding(channel) else {
@@ -506,7 +506,7 @@ pub(crate) fn rasters_cached(
     let y2 = rows.position(Channel::Y2)?;
 
     let fast_key = shading_fast_key(rows, spec);
-    if !cache.as_ref().is_some_and(|c| c.fast_key == fast_key) {
+    if cache.as_ref().is_none_or(|c| c.fast_key != fast_key) {
         let content_key = shading_content_key(fast_key.0, rows);
         let rasters = match carry.remove(&content_key) {
             Some(rasters) => rasters,
@@ -917,6 +917,7 @@ fn range_to_pixel_span(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn polygon_to_bitmap(
     x_arr: &ArrayRef,
     y_arr: &ArrayRef,
@@ -1748,7 +1749,9 @@ fn shade_categorical(
 
 /// Precomputes a 1025-entry LUT for continuous numeric color scales so per-pixel shading skips
 /// allocating a `4 * W * H` Arrow `ListArray` and interpolating every cell.
-fn build_color_lut(scale: &ConfiguredScale) -> Option<(ScaleConfig, Vec<([u8; 3], f32)>)> {
+type ColorLut = (ScaleConfig, Vec<([u8; 3], f32)>);
+
+fn build_color_lut(scale: &ConfiguredScale) -> Option<ColorLut> {
     if !matches!(
         scale.scale_impl.scale_type(),
         "linear" | "log" | "symlog" | "pow"

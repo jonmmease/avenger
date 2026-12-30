@@ -260,6 +260,7 @@ fn expand_struct_enum_atoms(fields: &[(String, Ty)], variant_idx: Option<usize>)
             struct_bool_fields: Vec::new(),
         }];
     }
+    #[allow(clippy::type_complexity)]
     let mut states: Vec<(Vec<(String, Ty)>, Vec<(String, bool)>)> =
         vec![(fields.to_vec(), Vec::new())];
     for (field_i, lits) in expandable {
@@ -787,6 +788,7 @@ fn subset_expr_and_pred(
 }
 
 impl Pass<'_> {
+    #[allow(clippy::type_complexity)]
     fn plan_scrutinees(
         &mut self,
         scrutinee_ast: &ast::Expr,
@@ -845,9 +847,7 @@ impl Pass<'_> {
         let mut seen_catch_all = false;
 
         for arm in m.match_arms() {
-            let Some(pattern_ast) = arm.pattern() else {
-                return None;
-            };
+            let pattern_ast = arm.pattern()?;
             let arm_range = arm.syntax().text_range();
             let active_tys = domain.active_types();
             let compiled = self.compile_top_pattern(&pattern_ast, &scrutinees, &active_tys, &domain)?;
@@ -1406,11 +1406,8 @@ impl Pass<'_> {
                     .iter()
                     .map(|exprs| exprs[col_idx].clone())
                     .collect();
-                let value = if has_else && col_values.iter().all(|e| e == &col_values[0]) {
-                    col_values[0].clone()
-                } else if !has_else
-                    && col_values.iter().all(|e| e == &col_values[0])
-                    && matches!(col_values[0], Expr::Column(_))
+                let value = if col_values.iter().all(|e| e == &col_values[0])
+                    && (has_else || matches!(col_values[0], Expr::Column(_)))
                 {
                     col_values[0].clone()
                 } else {
@@ -1767,11 +1764,14 @@ impl Pass<'_> {
                         } else if str_matches.len() == 1 {
                             Ok(str_matches[0])
                         } else if str_matches.is_empty() {
-                            Err(format!("Literal '{}' cannot match type {orig_ty}", str_opt.unwrap()))
+                            Err(format!(
+                                "Literal '{}' cannot match type {orig_ty}",
+                                str_opt.unwrap_or_default()
+                            ))
                         } else {
                             Err(format!(
                                 "Literal '{}' ambiguously matches multiple variants of {orig_ty}",
-                                str_opt.unwrap()
+                                str_opt.unwrap_or_default()
                             ))
                         }
                     } else {
@@ -2056,6 +2056,7 @@ impl Pass<'_> {
         }
 
         // Gather candidate (variant_idx, struct_fields) pairs.
+        #[allow(clippy::type_complexity)]
         let candidates: Vec<(Option<usize>, Vec<(String, Ty)>)> = match orig_ty {
             Ty::Union(orig_vs) => {
                 let allowed_vs: Vec<usize> = match &named_ty {
@@ -2094,6 +2095,7 @@ impl Pass<'_> {
         // Determine if named_ty is a single concrete struct alias (for implicit singleton literals).
         let named_concrete_struct = matches!(&named_ty, Some(Ty::Struct(_)));
 
+        #[allow(clippy::type_complexity)]
         let mut matching_variants: Vec<(Option<usize>, Vec<(String, Ty)>)> = Vec::new();
         let mut missing_field_hint: Option<Vec<String>> = None;
         let mut missing_by_field_lit: Vec<(usize, String, Vec<String>)> = Vec::new();

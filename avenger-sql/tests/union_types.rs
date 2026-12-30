@@ -186,7 +186,7 @@ fn bake_plan_and_proto_codec_preserve_extension_metadata_on_constants() {
     let DataType::List(item) = schema.field(3).data_type() else {
         panic!("expected List");
     };
-    assert!(types::is_union(&item));
+    assert!(types::is_union(item));
     let DataType::Struct(wrapper_fields) = schema.field(4).data_type() else {
         panic!("expected Struct");
     };

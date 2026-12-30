@@ -2745,7 +2745,7 @@ fn raster_member_values(
                             return Ok(raster::flatten_list(&list_col));
                         }
                         return numeric_list_values(&list_col, kind, |v| {
-                            !(zero_transparent && v == 0.0) && !(is_log && v <= 0.0)
+                            !(zero_transparent && v == 0.0 || is_log && v <= 0.0)
                         });
                     }
                 }
@@ -2810,7 +2810,8 @@ fn raster_categorical_totals(
         return Ok(Vec::new());
     };
 
-    let mut groups: std::collections::BTreeMap<(u64, u64, u64, u64, usize, usize), Vec<f64>> =
+    type RasterGridKey = (u64, u64, u64, u64, usize, usize);
+    let mut groups: std::collections::BTreeMap<RasterGridKey, Vec<f64>> =
         std::collections::BTreeMap::new();
     for row in 0..num_rows {
         let (Some(w), Some(h)) = (

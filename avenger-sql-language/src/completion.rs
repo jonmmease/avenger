@@ -4339,11 +4339,11 @@ fn filter_union_struct_variant_indices(
     }
 }
 
-fn union_field_doc<'a>(
-    defaults: &'a BracedDefaults,
+fn union_field_doc(
+    defaults: &BracedDefaults,
     variant_idx: usize,
     field_idx: usize,
-) -> Option<&'a BracedFieldDoc> {
+) -> Option<&BracedFieldDoc> {
     let vdef = match defaults {
         BracedDefaults::Union(vs) => vs.get(variant_idx)?,
         _ => return None,

@@ -680,9 +680,7 @@ impl Pass<'_> {
             None => None,
         };
 
-        let Some(schema) = scope.schema else {
-            return None;
-        };
+        let schema = scope.schema?;
         if self.raster_domains.is_none() {
             self.error(
                 range,

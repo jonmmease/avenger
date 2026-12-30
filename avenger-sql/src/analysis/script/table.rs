@@ -874,12 +874,8 @@ impl Pass<'_> {
                     );
                     return None;
                 };
-                let Some(path) = path_expr.path() else {
-                    return None;
-                };
-                let Some(names) = path.names() else {
-                    return None;
-                };
+                let path = path_expr.path()?;
+                let names = path.names()?;
                 if names.len() != 1 {
                     self.error(
                         at,
@@ -890,9 +886,7 @@ impl Pass<'_> {
                 requested.push(Requested::Literal(names[0].clone(), Some(path), at));
             }
         } else {
-            let Some(names) = default else {
-                return None;
-            };
+            let names = default?;
             for name in names {
                 requested.push(Requested::Literal(name.clone(), None, call_at));
             }
@@ -942,13 +936,8 @@ impl Pass<'_> {
                         }
                         Expr::Column(col.column.clone())
                     } else {
-                        let Some(path) = ast_path else {
-                            return None;
-                        };
-                        let Some(expr) = self.path(&path, arg_scope) else {
-                            return None;
-                        };
-                        expr
+                        let path = ast_path?;
+                        self.path(&path, arg_scope)?
                     };
                     let Expr::Column(column) = &expr else {
                         self.error(

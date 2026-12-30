@@ -398,21 +398,21 @@ pub(crate) fn override_scale(base: &mut proto::Scale, over: &proto::Scale) {
     }
     match (&mut base.pin, &over.pin) {
         (_, None) => {}
-        (slot @ None, Some(p)) => *slot = Some(p.clone()),
+        (slot @ None, Some(p)) => *slot = Some(*p),
         (Some(a), Some(b)) => a.override_fields(b),
     }
     if over.domain_empty.is_some() {
         base.domain_empty = over.domain_empty;
     }
     if over.sort.is_some() {
-        base.sort = over.sort.clone();
+        base.sort = over.sort;
     }
     if over.range.is_some() {
         base.range = over.range.clone();
     }
     base.reverse |= over.reverse;
     if over.navigation.is_some() {
-        base.navigation = over.navigation.clone();
+        base.navigation = over.navigation;
     }
 }
 

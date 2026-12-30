@@ -1118,7 +1118,7 @@ fn flatten_variants<'a>(ty: &'a Ty, out: &mut Vec<&'a Ty>) {
     }
 }
 
-fn literal_set<'a>(ty: &'a Ty) -> Option<Vec<&'a str>> {
+fn literal_set(ty: &Ty) -> Option<Vec<&str>> {
     match ty {
         Ty::StringLiteral(s) => Some(vec![s.as_str()]),
         Ty::Union(vs) if ty.is_string_enum() => Some(
@@ -1511,16 +1511,19 @@ impl<'a> Parser<'a> {
             let ty = self.ty()?;
             self.expect(">")?;
             Accept::Columns(Some(ty))
-        } else if {
-            self.skip_space();
-            self.rest().starts_with("COLUMNS")
-                && !self.rest()["COLUMNS".len()..]
-                    .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-        } {
-            self.position += "COLUMNS".len();
-            Accept::Columns(None)
         } else {
-            Accept::Value(self.ty()?)
+            let bare_columns = {
+                self.skip_space();
+                self.rest().starts_with("COLUMNS")
+                    && !self.rest()["COLUMNS".len()..]
+                        .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            };
+            if bare_columns {
+                self.position += "COLUMNS".len();
+                Accept::Columns(None)
+            } else {
+                Accept::Value(self.ty()?)
+            }
         };
         let arity = match self.eat("...") {
             true => Arity::Repeated,

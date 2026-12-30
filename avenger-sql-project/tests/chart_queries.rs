@@ -10703,7 +10703,7 @@ async fn popup_session_fencing_survives_reload_and_rejects_invalid_or_stale_batc
         END;
         FROM one_row |> SELECT counter(n, &n, id => 'c') AS chart";
     let query = project.run_chart(CHART, sql).await.unwrap();
-    let graph = ChartQuery::chart_graph_of(&[query.clone()]).unwrap();
+    let graph = ChartQuery::chart_graph_of(std::slice::from_ref(&query)).unwrap();
     first_chart(&graph).await;
 
     let row = |ty: &str, part: &str, session: &str, edit_revision: u64| Event {

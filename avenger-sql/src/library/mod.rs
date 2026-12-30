@@ -498,6 +498,7 @@ pub struct Having {
 
 /// What a mapping plans a call to.
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum Planned {
     Scalar(Expr),
     Aggregate {

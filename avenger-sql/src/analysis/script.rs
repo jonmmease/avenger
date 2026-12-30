@@ -4034,6 +4034,7 @@ impl Pass<'_> {
         let mut hidden_columns: Vec<(String, Expr)> = Vec::new();
         let mut bound_group_cols = Columns::default();
         let mut evidence = Evidence::default();
+        #[allow(clippy::type_complexity)]
         let mut bound_aggs: Vec<(
             usize,
             super::measure_params::BoundMeasureParam,
@@ -4046,7 +4047,7 @@ impl Pass<'_> {
         let mut ok = true;
         for (index, (arg, param)) in raw_bound.into_iter().zip(&function.params).enumerate() {
             if let ParamTy::GroupColumns { ty, default } = &param.ty {
-                let Some((binding, extracted)) = self.bind_group_columns_param(
+                let (binding, extracted) = self.bind_group_columns_param(
                     &param.name,
                     index,
                     ty.as_ref(),
@@ -4056,9 +4057,7 @@ impl Pass<'_> {
                     &mut evidence,
                     reads_rows,
                     range,
-                ) else {
-                    return None;
-                };
+                )?;
                 hidden_columns.extend(extracted);
                 bound_group_cols
                     .0
@@ -4069,7 +4068,7 @@ impl Pass<'_> {
             if let ParamTy::Measure(inner) = &param.ty {
                 let is_generic = inner.as_ref().is_some_and(generic::symbolic);
                 let given_at = arg.as_ref().map(|(_, at)| *at);
-                let Some((b, ext, f, arg_record)) = self.bind_measure_param(
+                let (b, ext, f, arg_record) = self.bind_measure_param(
                     &function.name,
                     &param.name,
                     index,
@@ -4079,9 +4078,7 @@ impl Pass<'_> {
                     inner.as_ref(),
                     is_generic,
                     reads_rows,
-                ) else {
-                    return None;
-                };
+                )?;
                 let agg_record = arg_record.map(|(record, is_new)| {
                     if is_new {
                         made.push(record);
