@@ -189,7 +189,7 @@ fn inline_size(img: &SceneImageMark, row_idx: usize) -> (u32, u32) {
     (rgba.width, rgba.height)
 }
 
-fn guide_groups<'a>(eval: &'a avenger_chart_eval::EvaluatedChart) -> Vec<&'a SceneGroup> {
+fn guide_groups(eval: &avenger_chart_eval::EvaluatedChart) -> Vec<&SceneGroup> {
     let plot_names: std::collections::HashSet<&str> =
         eval.plots.iter().map(|p| p.name.as_str()).collect();
     eval.scene
@@ -218,14 +218,14 @@ fn has_symbol(marks: &[SceneMark]) -> bool {
     })
 }
 
-fn colorbar_groups<'a>(eval: &'a avenger_chart_eval::EvaluatedChart) -> Vec<&'a SceneGroup> {
+fn colorbar_groups(eval: &avenger_chart_eval::EvaluatedChart) -> Vec<&SceneGroup> {
     guide_groups(eval)
         .into_iter()
         .filter(|g| has_gradient_rect(&g.marks))
         .collect()
 }
 
-fn symbol_legend_groups<'a>(eval: &'a avenger_chart_eval::EvaluatedChart) -> Vec<&'a SceneGroup> {
+fn symbol_legend_groups(eval: &avenger_chart_eval::EvaluatedChart) -> Vec<&SceneGroup> {
     guide_groups(eval)
         .into_iter()
         .filter(|g| has_symbol(&g.marks))

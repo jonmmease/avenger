@@ -99,7 +99,7 @@ pub enum Outcome {
     /// keeps the result before.
     Failed(Vec<String>),
     /// The project's stylesheets changed, with their new load.
-    Restyled(ProjectStylesheet),
+    Restyled(Box<ProjectStylesheet>),
     /// A stylesheet edit failed. Keep the last good cascade and SQL result.
     StyleFailed(String),
 }
@@ -1143,7 +1143,7 @@ impl Session {
                 vec![outcome]
             }
             Ok((session, outcome)) => {
-                let restyled = Outcome::Restyled(session.target.stylesheet.clone());
+                let restyled = Outcome::Restyled(Box::new(session.target.stylesheet.clone()));
                 *self = session;
                 vec![restyled, outcome]
             }
@@ -1313,7 +1313,7 @@ impl Session {
             match styles {
                 Ok(stylesheet) => {
                     self.target.stylesheet = stylesheet.clone();
-                    outcomes.push(Outcome::Restyled(stylesheet));
+                    outcomes.push(Outcome::Restyled(Box::new(stylesheet)));
                 }
                 Err(error) => outcomes.push(Outcome::StyleFailed(error.to_string())),
             }

@@ -331,7 +331,7 @@ impl<W: Write> Adapter<W> {
                 if let Ok(sink) = sinks.recv() {
                     sink.set_files(debuggee.files(), &[]);
                     let sheet = debuggee.stylesheet().clone();
-                    sink.send(Message::Opened(Ok(sheet)));
+                    sink.send(Message::Opened(Ok(Box::new(sheet))));
                     self.sink = Some(sink);
                 }
             }
