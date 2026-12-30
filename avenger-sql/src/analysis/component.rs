@@ -4919,6 +4919,15 @@ impl super::Pass<'_> {
                     .as_ref()
                     .map(|t| super::expr::Expected::new(t, &param.struct_defaults));
                 let planned = self.typed_child(value, expected, arg_scope)?;
+                let has_declared_struct = matches!(target_ty, Some(Ty::Struct(_)))
+                    || matches!(param.open_bound, Some(Ty::Struct(_)));
+                let planned = if definition.kind == ast::ComponentKind::Mark
+                    && !has_declared_struct
+                {
+                    self.name_channel_tuple(value, None, planned)
+                } else {
+                    planned
+                };
                 let source = if param.column {
                     Some(self.column_source(&param.name, value, &planned, arg_scope)?)
                 } else {

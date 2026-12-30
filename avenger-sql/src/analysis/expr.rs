@@ -5266,6 +5266,109 @@ impl Pass<'_> {
         Some(self.tagged_struct(Self::constructed_struct(args, declared), scope))
     }
 
+    /// Renames anonymous `_field_N` fields of a tuple struct expression passed to a mark channel
+    /// using each element's inferred column or field name, without altering explicitly declared
+    /// struct field names or general SQL tuple semantics.
+    pub(super) fn name_channel_tuple(
+        &self,
+        ast_node: &ast::Expr,
+        channel: Option<&str>,
+        planned: Expr,
+    ) -> Expr {
+        let ch = channel
+            .or_else(|| crate::functions::kind::channel_function(&planned).map(|f| f.name))
+            .unwrap_or("");
+        let Some(ast::Expr::TupleExpr(tuple)) = unparen(lifting::channel_node(ast_node, ch)) else {
+            return planned;
+        };
+        let names: Vec<Option<String>> = tuple
+            .exprs()
+            .map(|elem| {
+                let name = inferred_name(&elem);
+                (!name.is_empty()).then_some(name)
+            })
+            .collect();
+        if names.iter().all(Option::is_none) {
+            return planned;
+        }
+        self.rewrite_tuple_struct_names(planned, &names)
+    }
+
+    fn rewrite_tuple_struct_names(&self, expr: Expr, names: &[Option<String>]) -> Expr {
+        if crate::functions::kind::channel_function(&expr).is_some()
+            || crate::functions::kind::marker(&expr).is_some()
+        {
+            if let Expr::ScalarFunction(mut call) = expr {
+                if !call.args.is_empty() {
+                    let inner = std::mem::replace(
+                        &mut call.args[0],
+                        Expr::Literal(ScalarValue::Null, None),
+                    );
+                    call.args[0] = self.rewrite_tuple_struct_names(inner, names);
+                }
+                return Expr::ScalarFunction(call);
+            }
+            return expr;
+        }
+        match expr {
+            Expr::Cast(mut cast_expr) => {
+                if let DataType::Struct(fields) = cast_expr.field.data_type() {
+                    if fields.len() == names.len() {
+                        let mut changed = false;
+                        let renamed: Vec<Field> = fields
+                            .iter()
+                            .enumerate()
+                            .map(|(i, field)| {
+                                let anon = format!("_field_{}", i + 1);
+                                if field.name() == &anon {
+                                    if let Some(name) = &names[i] {
+                                        changed = true;
+                                        return field.as_ref().clone().with_name(name.clone());
+                                    }
+                                }
+                                field.as_ref().clone()
+                            })
+                            .collect();
+                        if changed {
+                            cast_expr.field = cast_expr
+                                .field
+                                .as_ref()
+                                .clone()
+                                .with_data_type(DataType::Struct(renamed.into()))
+                                .into();
+                        }
+                    }
+                }
+                let inner = *cast_expr.expr;
+                cast_expr.expr = Box::new(self.rewrite_tuple_struct_names(inner, names));
+                Expr::Cast(cast_expr)
+            }
+            Expr::ScalarFunction(mut call)
+                if call.name() == "named_struct" && call.args.len() == 2 * names.len() =>
+            {
+                for (i, name) in names.iter().enumerate() {
+                    let Some(name) = name else {
+                        continue;
+                    };
+                    let anon = format!("_field_{}", i + 1);
+                    let is_anon = matches!(
+                        &call.args[2 * i],
+                        Expr::Literal(
+                            ScalarValue::Utf8(Some(existing))
+                                | ScalarValue::Utf8View(Some(existing)),
+                            _,
+                        ) if existing == &anon
+                    );
+                    if is_anon {
+                        call.args[2 * i] = self.string_literal(name);
+                    }
+                }
+                Expr::ScalarFunction(call)
+            }
+            other => other,
+        }
+    }
+
     /// Resolves a forwarded selection-restyle `NOT AGGREGATE` parameter used directly on a mark
     /// channel (`opacity => opacity`) or wrapped in `COALESCE(opacity, fallback)`.
     fn resolve_restyle_channel_arg(
@@ -6971,6 +7074,14 @@ impl Pass<'_> {
                 }
             }
             let planned = self.expr(&value, arg_scope);
+            let planned = match (planned, mark) {
+                (Some(expr), true)
+                    if avenger_chart::functions::channel_function(&channel).is_some() =>
+                {
+                    Some(self.name_channel_tuple(&value, Some(&channel), expr))
+                }
+                (planned, _) => planned,
+            };
             // A mark's channel takes the title and the options of the record of its value, then
             // restyles by selections through a CASE or an IF of them.
             let mut worded = None;

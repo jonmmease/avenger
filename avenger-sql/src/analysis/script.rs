@@ -3978,6 +3978,7 @@ impl Pass<'_> {
             .iter()
             .any(|p| matches!(p.ty, ParamTy::GroupColumns { .. }));
         let reads_rows = (has_agg_params || has_group_columns) && self.reads_group_rows(&function);
+        let group_rows_agg = function.kind == Kind::Aggregate && self.reads_group_rows(&function);
         let arg_scope = match function.kind {
             Kind::Aggregate => scope.arguments(),
             // The arguments of a window function are values of each row of the call, as the
@@ -4110,6 +4111,13 @@ impl Pass<'_> {
             // function.
             let planned =
                 (self.typed_child(&expr, expected_param, arg_scope)).and_then(|planned| {
+                    let has_declared_struct = matches!(&param.ty, ParamTy::Value(Ty::Struct(_)));
+                    let planned = if group_rows_agg && !param.not_aggregate && !has_declared_struct
+                    {
+                        self.name_channel_tuple(&expr, None, planned)
+                    } else {
+                        planned
+                    };
                     let first = self.records.len();
                     let (value, record) =
                         self.argument_record(&function.name, &expr, planned, arg_scope)?;
