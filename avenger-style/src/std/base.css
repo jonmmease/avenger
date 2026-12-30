@@ -96,14 +96,16 @@ axis:not([kind=sequential], [kind=diverging]) > grid { display: none; }
 axis:is([channel=theta], [channel=radius]) > grid { display: block; }
 
 /* The labels of axes and colorbars keep apart, except those of discrete axes, which all show and
-   slant or turn where they do not fit, and the labels of the leaf of a nested band axis take the
-   angle of the axis's labels. */
+   slant or turn where they do not fit, and the innermost visible level of a nested band axis
+   takes the angle of the axis's labels. */
 axis > label, legend[type=colorbar] > label { overlap: parity; }
 axis:is([kind=categorical], [kind=ordinal]) > label { overlap: none; }
 /* The labels of a discrete x axis read across where each fits its band, and otherwise slant or
    turn, whichever is thinner and keeps them apart. */
-axis[channel=x]:is([scale=band], [scale=point]) > label { angle: auto; }
-axis > level:last-of-type > label { angle: auto; }
+axis[channel=x]:is([scale=band], [scale=point], [scale=nested_band]) > label { angle: auto; }
+axis > level > label { angle: auto; }
+/* Hide the leaf level's labels by default when a visible discrete legend encodes the same series. */
+axis > level:last-of-type > label { display: auto; }
 
 /* Set the accent on the tool so its marks can inherit an author color. */
 plot > mark, plot > tool { color: env(accent, #4c78a8); }

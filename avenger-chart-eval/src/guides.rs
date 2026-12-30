@@ -707,18 +707,28 @@ fn axis(
             "band" => Axis::band(fitting.clone(), &title, &config, engine)?,
             "point" => Axis::point(fitting.clone(), &title, &config, engine)?,
             "nested_band" => {
+                let leaf_position = nodes.levels.len().saturating_sub(1);
+                let auto_hide_leaf = leaf_position > 0
+                    && styles[nodes.levels[leaf_position].1].keyword(Property::Display)
+                        == Some("auto")
+                    && leaf_encoded_by_visible_legend(inputs, group, leaf_position);
                 let levels: Vec<NestedBandAxisLevelConfig> = (nodes.levels.iter())
                     .enumerate()
                     .map(|(position, (_, label))| {
                         let message = spec.levels.get(position);
                         let title = message.and_then(|level| level.title.clone());
+                        let is_visible = if position == leaf_position && auto_hide_leaf {
+                            false
+                        } else {
+                            visible(&styles[*label])
+                        };
                         NestedBandAxisLevelConfig {
-                            visible: visible(&styles[*label]),
+                            visible: is_visible,
                             // An empty title leaves the level out of the axis's title.
                             title_visible: title.as_deref() != Some(""),
                             title: title.filter(|title| !title.is_empty()),
-                            // `auto` takes the angle of the axis's labels at the leaf, and 0 at
-                            // the other levels.
+                            // `auto` takes the angle of the axis's labels at the innermost
+                            // visible level, and 0 at the levels outside it.
                             label_angle: styles[*label].number(Property::Angle),
                             tick_format: (message.and_then(|level| level.labels.as_ref()))
                                 .map(|labels| labels.format.clone())
@@ -749,6 +759,144 @@ fn axis(
             revision: 0,
         })
     }
+}
+
+/// Whether the leaf level of a nested band scale group is also encoded by a visible discrete
+/// symbol legend on the same layer, making the leaf's axis labels redundant.
+fn leaf_encoded_by_visible_legend(
+    inputs: &GuideInputs,
+    group: &ScaleGroup,
+    leaf_level: usize,
+) -> bool {
+    if leaf_level == 0 {
+        return false;
+    }
+    for member in &group.members {
+        if !member.fits || scale_channel(member.channel) != member.channel {
+            continue;
+        }
+        let layer = &inputs.resolved.tree.layers[member.layer];
+        let Some(encoding::Kind::ScaledField(struct_col_name)) = layer
+            .mark
+            .encoding(member.channel)
+            .and_then(|encoding| encoding.kind.as_ref())
+        else {
+            continue;
+        };
+        let Some(raw_col) = layer.table.column_by_name(struct_col_name) else {
+            continue;
+        };
+        let Some(struct_col) = unwrap_struct_column(raw_col) else {
+            continue;
+        };
+        let Some(struct_arr) = struct_col.as_struct_opt() else {
+            continue;
+        };
+        if struct_arr.num_columns() <= leaf_level {
+            continue;
+        }
+        let leaf_field_name = struct_arr.fields()[leaf_level].name();
+        let leaf_array = struct_arr.column(leaf_level);
+        for (other_index, other_group) in inputs.resolved.scales.iter().enumerate() {
+            if !matches!(
+                other_group.channel,
+                Channel::Color
+                    | Channel::Fill
+                    | Channel::Stroke
+                    | Channel::Pattern
+                    | Channel::Shape
+                    | Channel::StrokeDasharray
+            ) {
+                continue;
+            }
+            let visible_legend = matches!(
+                inputs.nodes.guides.get(other_index),
+                Some(Some(GuideNodes::Legend(legend_nodes)))
+                    if !inputs.styles[legend_nodes.legend].is_hidden()
+            );
+            if !visible_legend {
+                continue;
+            }
+            let discrete = inputs
+                .scales
+                .get(other_index)
+                .and_then(Option::as_ref)
+                .is_some_and(|scale| scale.scale_impl.summary_kind() == Some(SummaryKind::Categories));
+            if !discrete {
+                continue;
+            }
+            for other_member in &other_group.members {
+                if !other_member.fits || other_member.layer != member.layer {
+                    continue;
+                }
+                let Some(encoding::Kind::ScaledField(legend_col_name)) = layer
+                    .mark
+                    .encoding(other_member.channel)
+                    .and_then(|encoding| encoding.kind.as_ref())
+                else {
+                    continue;
+                };
+                let Some(legend_array) = layer.table.column_by_name(legend_col_name) else {
+                    continue;
+                };
+                let matched = if layer.table.num_rows() == 0 {
+                    leaf_field_name == legend_col_name
+                } else {
+                    same_leaf_values(leaf_array, legend_array)
+                };
+                if matched {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Unwraps a struct column, casting a dictionary-encoded struct column to its value type.
+fn unwrap_struct_column(column: &ArrayRef) -> Option<ArrayRef> {
+    if column.as_struct_opt().is_some() {
+        return Some(column.clone());
+    }
+    if let DataType::Dictionary(_, value_type) = column.data_type() {
+        if matches!(value_type.as_ref(), DataType::Struct(_)) {
+            return cast(column, value_type).ok();
+        }
+    }
+    None
+}
+
+/// Whether a nested path's leaf column matches a legend channel's column, supporting `{key, label}`
+/// labeled path components and dictionary-encoded arrays.
+fn same_leaf_values(leaf: &ArrayRef, legend: &ArrayRef) -> bool {
+    if leaf.as_ref() == legend.as_ref() {
+        return true;
+    }
+    if let Some(leaf_struct) = leaf.as_struct_opt() {
+        let fields = leaf_struct.fields();
+        if fields.len() == 2 && fields[0].name() == "key" && fields[1].name() == "label" {
+            let key = leaf_struct.column(0);
+            if key.as_ref() == legend.as_ref() {
+                return true;
+            }
+            return normalized_equal(key, legend);
+        }
+    }
+    normalized_equal(leaf, legend)
+}
+
+fn normalized_equal(a: &ArrayRef, b: &ArrayRef) -> bool {
+    let a = match a.data_type() {
+        DataType::Dictionary(_, value_type) => cast(a, value_type).ok(),
+        _ => None,
+    }
+    .unwrap_or_else(|| a.clone());
+    let b = match b.data_type() {
+        DataType::Dictionary(_, value_type) => cast(b, value_type).ok(),
+        _ => None,
+    }
+    .unwrap_or_else(|| b.clone());
+    a.as_ref() == b.as_ref()
 }
 
 // ---------------------------------------------------------------------------------------------

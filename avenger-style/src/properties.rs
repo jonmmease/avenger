@@ -368,7 +368,7 @@ properties! {
     OutlineColor = "outline-color", false, Syntax::Any(&[Syntax::Keywords(&["auto"]), Syntax::Color]), "auto", FOCUS;
     OutlineOffset = "outline-offset", false, LENGTH, "2", FOCUS;
     // Whether the node draws: `true` or `block` draws it, and `false` or `none` hides it.
-    Display = "display", false, Syntax::Any(&[Syntax::Boolean, Syntax::Keywords(&["block", "none", "flex", "grid"])]), "true", DISPLAYABLE;
+    Display = "display", false, Syntax::Any(&[Syntax::Boolean, Syntax::Keywords(&["auto", "block", "none", "flex", "grid"])]), "true", DISPLAYABLE;
     Cursor = "cursor", true, CURSOR, "auto", ADJUSTABLE;
     ForcedColorAdjust = "forced-color-adjust", true, Syntax::Keywords(&["auto", "none"]), "auto", ADJUSTABLE;
 

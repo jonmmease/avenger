@@ -716,8 +716,8 @@ fn style_text_that_is_not_a_value_warns() {
     );
 }
 
-/// The labels of the leaf of a nested band axis take the angle of the axis's labels, and the labels
-/// of an outer level stay level.
+/// The labels of the innermost visible level of a nested band axis take the angle of the axis's
+/// labels, and the labels of an outer level stay level.
 #[test]
 fn the_leaf_of_a_nested_band_axis_takes_the_axis_label_angle() {
     // Bars over a nested band scale of regions and channels.
@@ -732,14 +732,14 @@ fn the_leaf_of_a_nested_band_axis_takes_the_axis_label_angle() {
         ),
     ]);
     let sales = RecordBatch::try_from_iter([
-        ("key", Arc::new(keys) as ArrayRef),
+        ("key", Arc::new(keys.clone()) as ArrayRef),
         ("sales", Arc::new(Float64Array::from(vec![3.0, 5.0, 2.0]))),
     ])
     .unwrap();
-    let bars = CartesianLayer::bar(sales, BarMark::builder().x("key").y("sales"));
+    let bars = CartesianLayer::bar(sales.clone(), BarMark::builder().x("key").y("sales"));
     let chart = Chart::builder(Plot::cartesian([bars])).build().unwrap();
-    let mut evaluator = evaluator(chart, cascade("axis[channel=x] > label { angle: 30deg; }"));
-    let tree = evaluator.style_tree();
+    let mut eval = evaluator(chart, cascade("axis[channel=x] > label { angle: 30deg; }"));
+    let tree = eval.style_tree();
     let axis = (nodes_of(tree, Element::Axis).into_iter())
         .find(|axis| attribute(tree, *axis, "channel") == "x")
         .unwrap();
@@ -748,14 +748,38 @@ fn the_leaf_of_a_nested_band_axis_takes_the_axis_label_angle() {
         .map(|level| part(tree, level, Element::Label))
         .collect();
     let host = HostInputs::sized(400.0, 300.0);
-    let styles = evaluator.styles(&host);
-    assert_eq!(styles[labels[0]].number(Property::Angle), Some(0.0));
-    // `auto` on the leaf's labels takes the angle of the axis's labels where the axis draws them.
+    let styles = eval.styles(&host);
+    // `auto` lets the innermost visible level inherit the axis's label angle while levels outside
+    // it stay level.
+    assert_eq!(styles[labels[0]].keyword(Property::Angle), Some("auto"));
     assert_eq!(styles[labels[1]].keyword(Property::Angle), Some("auto"));
-    let angles = text_angles(&evaluator.evaluate(&host).unwrap());
+    let angles = text_angles(&eval.evaluate(&host).unwrap());
     // The labels of the 3 channels turn, and those of the regions stay level.
     let turned = angles.iter().filter(|angle| **angle == 30.0).count();
     assert_eq!(turned, 3, "{angles:?}");
+
+    // When the leaf level is hidden, the outer level becomes innermost visible and takes 30deg.
+    let hidden_bars = CartesianLayer::bar(
+        sales,
+        BarMark::builder()
+            .x(Encoding::scaled_field("key").axis(
+                Axis::builder().levels([
+                    NestedAxisLevel::builder(),
+                    NestedAxisLevel::builder().labels(false),
+                ]),
+            ))
+            .y("sales"),
+    );
+    let hidden_chart = Chart::builder(Plot::cartesian([hidden_bars]))
+        .build()
+        .unwrap();
+    let mut hidden_eval = evaluator(
+        hidden_chart,
+        cascade("axis[channel=x] > label { angle: 30deg; }"),
+    );
+    let hidden_angles = text_angles(&hidden_eval.evaluate(&host).unwrap());
+    let hidden_turned = hidden_angles.iter().filter(|angle| **angle == 30.0).count();
+    assert_eq!(hidden_turned, 2, "{hidden_angles:?}");
 }
 
 /// A select without a form is an interval, so its store has the `mark` of a box, as an interval
