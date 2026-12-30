@@ -1010,6 +1010,9 @@ fn an_aggregate_completes_widgets_and_a_widget_its_options() {
         input.kind,
         CompletionKind::Function(FunctionRole::Component)
     );
+    // Optional-row controls also complete in SELECT.
+    assert!(item(&completions, "slider").is_some());
+    assert!(item(&completions, "range_slider").is_some());
     // A component's options complete by name, after its arguments.
     let completions = complete_project(&mut project, &script("text_input(f, &f, $0) AS chart"));
     let parameters = labels(&completions, CompletionKind::Parameter);
@@ -1898,4 +1901,14 @@ fn struct_expand_aliases_complete_expanded_constructor_fields() {
         "{header} FROM one_row |> SELECT STRUCT<Body.x, z FLOAT64> {{ $0"
     ));
     assert_eq!(labels(&items, CompletionKind::Field), ["x", "z"]);
+}
+
+#[test]
+fn select_offers_builtin_marks_but_not_required_row_marks_or_facets() {
+    let (items, _) = complete("FROM penguins |> SELECT $0");
+    assert!(item(&items, "mark_rule").is_some());
+    assert!(item(&items, "facet_column").is_none());
+    let (items, _) = complete("IMPORT MODULE avenger.raster.mark_datashade;\nFROM penguins |> SELECT $0");
+    assert!(item(&items, "mark_rule").is_some());
+    assert!(item(&items, "mark_datashade").is_none());
 }

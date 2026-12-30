@@ -6371,6 +6371,7 @@ impl Pass<'_> {
         let mut tools_printed: Option<super::print::PrintedTools> = None;
         let mut seen_tools = false;
         let mut seen_controls = false;
+        let mut has_detail = false;
         let mut layer_positional = 0usize;
         let mut pending_tooltips: Vec<(ast::CallExpr, TextRange)> = Vec::new();
         let mut pending_tools_arg: Option<(Option<String>, TextRange, TextRange, Vec<Expr>)> = None;
@@ -6613,8 +6614,8 @@ impl Pass<'_> {
                             if let Some(call) = tool {
                                 needs_rows |= self
                                     .call_instance(call)
-                                    .and_then(|i| self.instances[i].definition.as_ref())
-                                    .is_some_and(|d| d.params.iter().any(|p| p.row));
+                                    .and_then(|i| self.bindings[i].as_ref())
+                                    .is_some_and(|b| b.uses_rows);
                                 sql_ranges.push(elem_range);
                                 match self.expr(&elem, scope) {
                                     Some(expr) => attached.push((expr, elem_range)),
@@ -6974,6 +6975,7 @@ impl Pass<'_> {
             {
                 match self.resolve_mark_detail(&value, arg_scope) {
                     Some(carrier) => {
+                        has_detail = true;
                         args.push((named, Arg::Value(carrier)));
                         ranges.push(arg_range);
                         strings.push(None);
@@ -7021,7 +7023,7 @@ impl Pass<'_> {
             };
             match planned {
                 Some(mut expr) => {
-                    if marked {
+                    if mark && over.is_none() {
                         let channel = channel.clone();
                         written.push(lifting::Written {
                             node: lifting::channel_node(&value, &channel),
@@ -7680,13 +7682,75 @@ impl Pass<'_> {
                     Some(typed(window, result))
                 }
                 None => {
+                    let builtin_mark = function.family == library::Family::Mark
+                        && avenger_chart::functions::mark(fname).is_some();
                     if !scope.aggregates {
-                        let message = match scope.clause {
-                            ARGUMENT => "Aggregations of aggregations are not allowed".to_string(),
-                            clause => format!("Aggregate function {fname} not allowed in {clause}"),
+                        let has_keys = super::selection::named(list.as_ref(), "keys")
+                            .is_some_and(|expr| {
+                                !matches!(expr, ast::Expr::Literal(lit) if lit.kind() == Some(LiteralKind::Null))
+                            });
+                        let mark_uses_rows = !builtin_mark
+                            || condition.is_some()
+                            || !order_by.is_empty()
+                            || has_detail
+                            || has_keys
+                            || !tooltip_extras.is_empty()
+                            || args.iter().any(expr_reads_rows);
+                        if mark_uses_rows {
+                            match scope.clause {
+                                ARGUMENT => {
+                                    self.error(range, "Aggregations of aggregations are not allowed");
+                                }
+                                clause => {
+                                    let diag = self.report(
+                                        range,
+                                        format!("Aggregate function {fname} not allowed in {clause}"),
+                                    );
+                                    if builtin_mark {
+                                        diag.help("row expressions, WHERE, ORDER BY, detail, keys, and tooltip captures on marks require |> AGGREGATE");
+                                    }
+                                }
+                            }
+                            return None;
+                        }
+                        let mut args = args;
+                        if !self.selections.is_empty() {
+                            let count = func
+                                .signature()
+                                .parameter_names
+                                .as_ref()
+                                .map_or(function.forms[0].signature.args.len(), Vec::len);
+                            args.resize(count, Expr::Literal(ScalarValue::Null, None));
+                            args.push(crate::functions::declaration::selections_argument(
+                                &self.selections,
+                            ));
+                        }
+                        let aggregate = Expr::AggregateFunction(AggregateFunction::new_udf(
+                            func,
+                            args,
+                            false,
+                            None,
+                            Vec::new(),
+                            None,
+                        ));
+                        let plan = match LogicalPlanBuilder::empty(true)
+                            .aggregate(Vec::<Expr>::new(), vec![aggregate])
+                            .and_then(|b| b.build())
+                        {
+                            Ok(plan) => plan,
+                            Err(error) => {
+                                self.datafusion_error(range, error);
+                                return None;
+                            }
                         };
-                        self.error(range, message);
-                        return None;
+                        let chart = library::subquery::chart(Expr::ScalarSubquery(subquery(plan)));
+                        return if !attached.is_empty() {
+                            let overlays: Vec<Expr> =
+                                attached.into_iter().map(|(expr, _)| expr).collect();
+                            Some(library::avenger::layer_call(chart, overlays))
+                        } else {
+                            Some(chart)
+                        };
                     }
                     let having = match (implicit, having) {
                         (Some(having), None) => Some(having),
@@ -9068,6 +9132,35 @@ fn strip_list_item_metadata(dt: &DataType) -> DataType {
         ),
         other => other.clone(),
     }
+}
+
+/// Whether `expr` reads any row of the caller's input (columns or correlated subqueries).
+/// `DECLARE` variables are `Expr::Placeholder` and do not read rows.
+fn expr_reads_rows(expr: &Expr) -> bool {
+    use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
+    let mut reads = false;
+    let _ = expr.apply(|node| match node {
+        Expr::Column(_) | Expr::OuterReferenceColumn(_, _) => {
+            reads = true;
+            Ok(TreeNodeRecursion::Stop)
+        }
+        Expr::ScalarSubquery(sub) | Expr::Exists(Exists { subquery: sub, .. }) => {
+            if !sub.subquery.all_out_ref_exprs().is_empty() {
+                reads = true;
+                return Ok(TreeNodeRecursion::Stop);
+            }
+            Ok(TreeNodeRecursion::Continue)
+        }
+        Expr::InSubquery(in_sub) => {
+            if !in_sub.subquery.subquery.all_out_ref_exprs().is_empty() {
+                reads = true;
+                return Ok(TreeNodeRecursion::Stop);
+            }
+            Ok(TreeNodeRecursion::Continue)
+        }
+        _ => Ok(TreeNodeRecursion::Continue),
+    });
+    reads
 }
 
 #[cfg(test)]

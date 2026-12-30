@@ -279,7 +279,7 @@ FROM penguins |> WHERE brush |> AGGREGATE COUNTIF(selected(brush, empty => 'none
 fn the_target_of_a_widget_is_a_use_of_its_variable() {
     let text = "DECLARE bins INT64 DEFAULT 20 WITH STREAM;
 IMPORT MODULE avenger.controls.*;
-FROM penguins |> AGGREGATE slider(bins, &bins, domain => [5, 50]) AS controls;
+FROM one_row |> SELECT slider(bins, &bins, domain => [5, 50]) AS controls;
 FROM penguins |> AGGREGATE mark_bar(x => bin(body_mass_g, maxbins => bins), y => COUNT(*)) AS chart";
     let document = document(text);
     assert!(

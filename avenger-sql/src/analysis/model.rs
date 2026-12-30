@@ -154,7 +154,12 @@ impl Place {
             return false;
         }
         match (function.family, function.kind) {
-            (Family::Mark, _) => self.aggregates,
+            (Family::Mark, FunctionKind::Aggregate) => {
+                self.aggregates
+                    || (!matches!(self.kind, PlaceKind::Pivot | PlaceKind::Argument)
+                        && avenger_chart::functions::mark(&function.name).is_some())
+            }
+            (Family::Mark, FunctionKind::Scalar) => !matches!(self.kind, PlaceKind::Pivot),
             (_, FunctionKind::Aggregate) => {
                 self.aggregates || (self.windows && function.clauses.over != Over::Forbidden)
             }

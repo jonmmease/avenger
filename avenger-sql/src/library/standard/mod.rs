@@ -683,17 +683,29 @@ fn component_reference(create: &ast::CreateComponentStmt, name: &str) -> Option<
         Some(end) => (&text[..=end], text[end + 2..].trim()),
         None => (text.trim_end(), ""),
     };
-    let reads_rows = create
+    let requires_rows = create
         .param_list()
         .iter()
         .flat_map(|list| list.parameters())
-        .any(|param| param.reads_rows() || param.is_measure_param() || param.is_columns_param());
+        .any(|param| {
+            (param.reads_rows() && param.expr().is_none())
+                || (param.is_measure_param()
+                    && !matches!(
+                        param.expr(),
+                        Some(ast::Expr::Literal(lit)) if lit.null_kw().is_some()
+                    ))
+                || (param.is_columns_param()
+                    && !matches!(
+                        param.expr(),
+                        Some(ast::Expr::ArrayExpr(arr)) if arr.exprs().next().is_none()
+                    ))
+        });
     let family = match create.kind() {
         ast::ComponentKind::Tool => Family::Tool,
         ast::ComponentKind::Mark => Family::Mark,
         ast::ComponentKind::Component => Family::Component,
     };
-    let function = match reads_rows {
+    let function = match requires_rows {
         true => {
             let mut function = Function::aggregate(&name, summary).without_where();
             function.clauses.having = false;

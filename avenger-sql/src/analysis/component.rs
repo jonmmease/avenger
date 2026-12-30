@@ -186,7 +186,7 @@ fn is_plot_select(call: &ast::CallExpr) -> bool {
 #[derive(Clone, Debug)]
 pub(crate) struct ComponentParam {
     excludes: Vec<(String, TextRange)>,
-    pattern: Option<Ty>,
+    pub(super) pattern: Option<Ty>,
     /// Open-struct bound on an `IN` parameter (`STRUCT<field TYPE, ...>`), enforced on field
     /// reads/updates without truncating the caller's struct type.
     pub open_bound: Option<Ty>,
@@ -224,7 +224,7 @@ pub(crate) struct ComponentParam {
 }
 
 impl ComponentParam {
-    fn is_row_like(&self) -> bool {
+    pub(super) fn is_row_like(&self) -> bool {
         self.row || self.measure || self.columns.is_some()
     }
 
@@ -280,7 +280,7 @@ pub(super) struct Target {
 #[derive(Clone, Debug)]
 pub(crate) struct Component {
     generics: Generics,
-    types: Types,
+    pub(super) types: Types,
     /// The name as its `CREATE` writes it.
     pub name: String,
     /// Whether this definition is a component (`CREATE ... COMPONENT`), a tool (`CREATE ... TOOL`),
@@ -998,6 +998,8 @@ pub(crate) struct Bindings {
     /// The value of each `NOT AGGREGATE` parameter, by its name, which the body and the view
     /// read: the argument of the instance's call, or the parameter's `DEFAULT`.
     pub params: Vec<(String, datafusion::logical_expr::Expr)>,
+    /// Whether the call supplies at least one row parameter argument.
+    pub(super) uses_rows: bool,
     /// Open-struct bounds for `IN` parameters (both `NOT AGGREGATE` and row parameters).
     pub param_bounds: Vec<(String, Ty)>,
     /// Start-of-tick (`avenger.previous.<param>`) expression for each `NOT AGGREGATE` parameter.
@@ -1022,7 +1024,7 @@ pub(crate) struct Bindings {
 #[derive(Clone, Debug)]
 pub(super) struct RowField {
     pub param: String,
-    record: usize,
+    pub record: usize,
     pub source: Option<(String, DataType)>,
 }
 
@@ -1033,6 +1035,29 @@ pub(super) struct BoundRestyle {
     pub expr: datafusion::logical_expr::Expr,
     pub caller_range: TextRange,
     pub caller_instance: Option<usize>,
+}
+
+/// Whether a component or tool call requires an aggregate row context.
+fn uses_rows(definition: &Component, args: &[Option<Argument>]) -> bool {
+    definition
+        .params
+        .iter()
+        .zip(args)
+        .any(|(param, arg)| match arg {
+            Some(_) => param.is_row_like(),
+            None => {
+                (param.row && param.default.is_none())
+                    || (param.measure
+                        && !matches!(
+                            param.measure_default,
+                            Some(super::measure_params::MeasureDefault::Null)
+                        ))
+                    || param
+                        .columns
+                        .as_ref()
+                        .is_some_and(|c| !matches!(&c.default, Some(cols) if cols.is_empty()))
+            }
+        })
 }
 
 /// The name of the instance's own variable or table for the name `local` of its body.
@@ -2229,6 +2254,11 @@ impl super::Pass<'_> {
     }
 
     pub(super) fn is_aggregate_component(&self, call: &ast::CallExpr) -> bool {
+        if let Some(instance) = self.call_instance(call) {
+            if let Some(bindings) = self.bindings[instance].as_ref() {
+                return bindings.uses_rows;
+            }
+        }
         self.resolved_component(call)
             .is_some_and(|component| component.params.iter().any(ComponentParam::is_row_like))
     }
@@ -2718,13 +2748,14 @@ impl super::Pass<'_> {
         values: &mut [(String, datafusion::logical_expr::Expr)],
         at: TextRange,
     ) -> Option<()> {
+        let uses_rows = uses_rows(component, args);
         let empty = datafusion::common::DFSchema::empty();
         let scope = super::expr::Scope::constant(&empty, "a component argument");
         let mut early = component.generics.needed(
             component
                 .params
                 .iter()
-                .filter(|p| !p.is_row_like())
+                .filter(|p| !uses_rows || !p.is_row_like())
                 .flat_map(|p| {
                     p.pattern.iter().chain(
                         p.stream
@@ -2839,8 +2870,9 @@ impl super::Pass<'_> {
             component
                 .params
                 .iter()
-                .filter(|p| p.is_row_like())
-                .flat_map(|p| {
+                .zip(args.iter())
+                .filter(|(p, arg)| p.is_row_like() && arg.is_some())
+                .flat_map(|(p, _)| {
                     p.pattern
                         .iter()
                         .chain(p.columns.iter().filter_map(|c| c.pattern.as_ref()))
@@ -2991,6 +3023,7 @@ impl super::Pass<'_> {
                 }
             }
         }
+        let uses_rows = uses_rows(&component, &args);
         let early = if component.generics.is_empty() {
             None
         } else {
@@ -3020,7 +3053,7 @@ impl super::Pass<'_> {
             {
                 return Vec::new();
             }
-            let complete = !component.params.iter().any(ComponentParam::is_row_like);
+            let complete = !uses_rows;
             if self
                 .specialized_inputs(&mut component, complete, range)
                 .is_none()
@@ -3683,6 +3716,7 @@ impl super::Pass<'_> {
             tables: Vec::new(),
             fields: Vec::new(),
             params,
+            uses_rows,
             param_bounds,
             param_previous,
             in_streams,
@@ -4492,6 +4526,7 @@ impl super::Pass<'_> {
             return None;
         }
         let bindings = self.bindings[instance].as_ref()?;
+        let uses_rows = bindings.uses_rows;
         let options = bindings.options.clone();
         let args = bindings.args.clone();
         let placement = guide.then(|| {
@@ -4514,8 +4549,9 @@ impl super::Pass<'_> {
                 }
             }
         }
-        if !definition.conditional_types()
-            || !definition.params.iter().any(ComponentParam::is_row_like)
+        if uses_rows
+            && (!definition.conditional_types()
+                || !definition.params.iter().any(ComponentParam::is_row_like))
         {
             self.check_self_filter(&definition, &args, call);
         }
@@ -4533,9 +4569,17 @@ impl super::Pass<'_> {
         self.owner_id(call.arg_list().as_ref(), Some(&local), owner, range);
         let saved_guide = self.in_guide;
         self.in_guide |= guide;
-        let value = if definition.params.iter().any(ComponentParam::is_row_like) {
+        let value = if uses_rows {
             self.row_view(&definition, &args, instance, bound, scope, range)
         } else {
+            if scope.aggregates
+                && scope.clause == super::expr::AGGREGATE_ITEMS
+                && !definition.is_tool()
+            {
+                if let Some(frame) = self.group_rows.last_mut() {
+                    frame.field_only_calls.push(range);
+                }
+            }
             let mut bound_tools = Vec::new();
             for (param, arg) in definition.params.iter().zip(&args) {
                 if param.tools {
