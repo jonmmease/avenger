@@ -114,8 +114,9 @@ fn completion_leaves_out_the_forms_that_avenger_sql_rejects() {
             );
         }
     };
-    none("", &["SELECT", "WITH"]);
-    none("FROM t |> UNION ALL (", &["SELECT", "WITH"]);
+    none("", &["WITH"]);
+    none("FROM t |> UNION ALL (", &["WITH"]);
+    assert!(words("FROM t |> UNION ALL (").contains(&"SELECT".to_owned()));
     none("CREATE ", &["CONSTANT"]);
     none("CREATE ", &["PUBLIC", "PRIVATE"]);
     none("FROM t |> AGGREGATE COUNT(x ", &["GROUP"]);

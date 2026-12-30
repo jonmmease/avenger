@@ -263,9 +263,17 @@ fn keywords_complete_operators_and_statements() {
     let (completions, _) = complete("$0");
     let keywords = labels(&completions, CompletionKind::Keyword);
     assert!(
-        keywords.contains(&"FROM") && keywords.contains(&"DECLARE"),
+        keywords.contains(&"FROM") && keywords.contains(&"SELECT") && keywords.contains(&"DECLARE"),
         "{keywords:?}"
     );
+    // Bare SELECT completes scalar expressions, optional-row controls, and built-in marks, not required-row components or facet aggregates.
+    let (completions, _) = complete(
+        "CREATE COMPONENT fitted(col INT64) BEGIN FROM GROUP ROWS |> AGGREGATE mark_symbol(x => col) AS chart; END;\nSELECT $0",
+    );
+    assert!(item(&completions, "fitted").is_none(), "{:?}", completions.items);
+    assert!(item(&completions, "facet_column").is_none(), "{:?}", completions.items);
+    assert!(item(&completions, "mark_rule").is_some(), "{:?}", completions.items);
+    assert!(item(&completions, "ABS").is_some(), "{:?}", completions.items);
 }
 
 #[test]

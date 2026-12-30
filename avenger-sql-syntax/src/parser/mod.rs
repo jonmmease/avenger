@@ -301,6 +301,7 @@ impl<'a> Parser<'a> {
         // A query can start where the text ends, as after `IN (`.
         if self.nth(n) == EOF {
             self.record_at_end(Expected::Keyword(FROM_KW));
+            self.record_at_end(Expected::Keyword(SELECT_KW));
         }
         // `WITH(` is GoogleSQL's WITH expression, and `SELECT(` the call of avenger's selection
         // tool, not queries.

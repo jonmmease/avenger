@@ -462,3 +462,18 @@ CREATE TABLE FUNCTION step(
     assert!(parsed.ok(), "{:?}", parsed.diagnostics());
     assert_eq!(format(sql, Role::Script), sql);
 }
+
+#[test]
+fn bare_select_formats_without_leading_pipe() {
+    for (input, expected) in [
+        ("SELECT 1", "SELECT 1"),
+        ("SELECT 1 AS a, 2 AS b", "SELECT 1 AS a, 2 AS b"),
+        (
+            "SELECT 1 AS a |> EXTEND a + 1 AS b |> WHERE b > 1",
+            "SELECT 1 AS a\n|> EXTEND a + 1 AS b\n|> WHERE b > 1",
+        ),
+    ] {
+        check(input, Role::Script);
+        assert_eq!(format(input, Role::Script), expected, "{input}");
+    }
+}

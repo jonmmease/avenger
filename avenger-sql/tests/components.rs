@@ -5720,3 +5720,22 @@ async fn row_free_builtin_marks_run_in_select_and_reject_row_inputs() {
         );
     }
 }
+
+#[tokio::test]
+async fn bare_select_runs_controls_layout_and_component_views() {
+    let script = "IMPORT MODULE avenger.controls.*;
+        DECLARE bins INT64 DEFAULT 10 WITH STREAM;
+        DECLARE flag BOOL DEFAULT FALSE WITH STREAM;
+        CREATE COMPONENT badge() BEGIN
+            SELECT text_box('ok') AS chart;
+        END;
+        SELECT layout(
+            slider(bins, &bins, domain => [2, 40]),
+            checkbox(flag, &flag),
+            badge()
+        ) AS chart";
+    let batches = pass::run(script)
+        .await
+        .unwrap_or_else(|errors| panic!("{errors:?}"));
+    assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 1);
+}

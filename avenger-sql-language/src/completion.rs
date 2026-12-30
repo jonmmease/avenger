@@ -115,6 +115,7 @@ mod rank {
 /// The keywords that start a statement of a chart script.
 const STATEMENTS: &[&str] = &[
     "FROM",
+    "SELECT",
     "DECLARE",
     "SET",
     "INSERT INTO",

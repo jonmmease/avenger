@@ -188,7 +188,7 @@ FROM heavy
 
 ## Queries
 
-A query starts with `FROM` and continues with pipe operators. `SELECT ... FROM` and a standard `WITH` are errors that suggest the pipe form. The built-in table `one_row` has one row and no columns, for a query that needs a row and no data, as in `FROM one_row |> SELECT slider(bins, &bins, domain => [2, 40]) AS controls`. A table of the same name takes its place.
+A query starts with `FROM`, or with bare `SELECT` as shorthand for `FROM one_row |> SELECT` (limited strictly to pipe `SELECT` syntax, pipeable into further `|> ...` operators, and never shadowed by a user table named `one_row`). `SELECT ... FROM` and a standard `WITH` are errors that suggest the pipe form. The built-in table `one_row` has one row and no columns, for a query that needs a row and no data such as a single-row `AGGREGATE`, as in `FROM one_row |> AGGREGATE mark_text(text => 'Hello') AS chart`. A table of the same name takes its place for `FROM one_row`.
 
 ```sql
 IMPORT MODULE fixture.*;

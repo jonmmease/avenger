@@ -1275,11 +1275,11 @@ impl Parser<'_> {
         self.expect_keyword("END");
     }
 
-    fn match_expr_ahead(&self) -> bool {
+    pub(super) fn match_expr_ahead_at(&self, start: usize) -> bool {
         // Scan forward at nesting depth 0 for `WHEN` before expression/clause terminators so
         // unary operators (`MATCH -1`, `MATCH NOT x`) and postfix expressions (`MATCH (a).f`)
         // parse as `MATCH_EXPR`, while `SELECT match m FROM t` remains a column alias.
-        let mut i = 1;
+        let mut i = start + 1;
         let mut delim_depth: usize = 0;
         let mut block_depth: usize = 0;
         loop {
@@ -1299,7 +1299,7 @@ impl Parser<'_> {
                 WORD if delim_depth == 0 => {
                     let kw = self.nth_text(i).to_ascii_uppercase();
                     match kw.as_str() {
-                        "WHEN" if block_depth == 0 => return i > 1,
+                        "WHEN" if block_depth == 0 => return i > start + 1,
                         "CASE" | "MATCH" => block_depth += 1,
                         "END" if block_depth > 0 => block_depth -= 1,
                         "END" | "THEN" | "ELSE" | "FROM" | "WHERE" | "GROUP" | "ORDER"
@@ -1315,6 +1315,10 @@ impl Parser<'_> {
             }
             i += 1;
         }
+    }
+
+    fn match_expr_ahead(&self) -> bool {
+        self.match_expr_ahead_at(0)
     }
 
     fn match_expr(&mut self) {
