@@ -567,6 +567,7 @@ pub(crate) fn prepare_shaded_rasters<'a>(
     Ok((cached, base_opacity, arm_values))
 }
 
+#[cfg(feature = "geo")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_geo_raster_opacity(
     entry: &mut CachedRaster,
