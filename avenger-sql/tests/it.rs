@@ -110,6 +110,9 @@ mod mark_datashade;
 #[path = "it/mark_detail.rs"]
 mod mark_detail;
 
+#[path = "it/mark_geo_datashade.rs"]
+mod mark_geo_datashade;
+
 #[path = "it/mark_raster.rs"]
 mod mark_raster;
 
