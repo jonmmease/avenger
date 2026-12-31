@@ -235,6 +235,7 @@ impl SymbolShader {
             device,
             texture_format,
             sample_count,
+            wgpu::BlendState::ALPHA_BLENDING,
             include_str!("symbol.wgsl"),
             "vs_main",
             "fs_main",

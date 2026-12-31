@@ -8,7 +8,10 @@ use std::{
 use wgpu::{Device, TextureFormat};
 
 use crate::marks::{
-    instanced_mark::InstancedMarkPipeline, multi::MultiMarkRenderResources, symbol::SymbolShader,
+    instanced_mark::InstancedMarkPipeline,
+    multi::MultiMarkRenderResources,
+    sdf_symbol::{SdfCompositePipeline, SdfSymbolShader},
+    symbol::SymbolShader,
 };
 
 /// The render pipelines of one device, which every renderer that draws into the same texture
@@ -25,6 +28,8 @@ pub struct AvengerGpuContext {
 pub(crate) struct RendererPipelines {
     pub multi: MultiMarkRenderResources,
     pub symbol: Arc<InstancedMarkPipeline>,
+    pub sdf_symbol: Arc<InstancedMarkPipeline>,
+    pub sdf_composite: Arc<SdfCompositePipeline>,
 }
 
 impl AvengerGpuContext {
@@ -50,6 +55,12 @@ impl AvengerGpuContext {
             .or_insert_with(|| RendererPipelines {
                 multi: MultiMarkRenderResources::new(&self.device, format, sample_count),
                 symbol: Arc::new(SymbolShader::pipeline(&self.device, format, sample_count)),
+                sdf_symbol: Arc::new(SdfSymbolShader::pipeline(&self.device, format)),
+                sdf_composite: Arc::new(SdfCompositePipeline::new(
+                    &self.device,
+                    format,
+                    sample_count,
+                )),
             })
             .clone()
     }

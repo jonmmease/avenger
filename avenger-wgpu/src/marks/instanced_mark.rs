@@ -64,6 +64,7 @@ pub struct InstancedMarkRenderer {
     pub texture_size: wgpu::Extent3d,
     pub texture_bind_group: wgpu::BindGroup,
     pub scale: f32,
+    pub(crate) sample_count: u32,
     pub mark_uniform_buffer: wgpu::Buffer,
 }
 
@@ -186,6 +187,7 @@ impl InstancedMarkRenderer {
             texture_size: mark_shader.texture_size(),
             texture_bind_group,
             scale,
+            sample_count: pipeline.sample_count,
             mark_uniform_buffer,
         }
     }
@@ -195,6 +197,7 @@ impl InstancedMarkRenderer {
         device: &Device,
         mark_encoder: &mut wgpu::CommandEncoder,
         target: PassTarget<'_>,
+        load: wgpu::LoadOp<wgpu::Color>,
         params: &InstancedMarkParams,
     ) {
         // Update mark uniforms
@@ -227,6 +230,7 @@ impl InstancedMarkRenderer {
             std::mem::size_of::<MarkUniform>() as u64,
         );
 
+        let mut next_load = load;
         for instance_buffer in &self.instance_buffers {
             for batch in &instance_buffer.batches {
                 if let Some(img) = &batch.image {
@@ -256,10 +260,11 @@ impl InstancedMarkRenderer {
                 }
 
                 {
+                    let pass_load = std::mem::replace(&mut next_load, wgpu::LoadOp::Load);
                     let mut render_pass =
                         mark_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                             label: Some("Mark Render Pass"),
-                            color_attachments: &[Some(target.load_attachment())],
+                            color_attachments: &[Some(target.color_attachment(pass_load))],
                             depth_stencil_attachment: None,
                             occlusion_query_set: None,
                             timestamp_writes: None,
@@ -309,6 +314,7 @@ pub struct InstancedMarkPipeline {
     uniform_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
     render_pipeline: wgpu::RenderPipeline,
+    pub(crate) sample_count: u32,
 }
 
 impl InstancedMarkPipeline {
@@ -317,6 +323,7 @@ impl InstancedMarkPipeline {
         device: &Device,
         texture_format: TextureFormat,
         sample_count: u32,
+        blend: wgpu::BlendState,
         shader_source: &str,
         vertex_entry_point: &str,
         fragment_entry_point: &str,
@@ -408,7 +415,7 @@ impl InstancedMarkPipeline {
                 },
                 targets: &[Some(wgpu::ColorTargetState {
                     format: texture_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    blend: Some(blend),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
@@ -435,6 +442,7 @@ impl InstancedMarkPipeline {
             uniform_layout,
             texture_layout,
             render_pipeline,
+            sample_count,
         }
     }
 }

@@ -319,4 +319,8 @@ impl Canvas for WindowCanvas<'_> {
     fn symbol_pipeline(&self) -> Arc<InstancedMarkPipeline> {
         self.layers.bottom().symbol_pipeline()
     }
+
+    fn sdf_symbol_pipeline(&self) -> Arc<InstancedMarkPipeline> {
+        self.layers.bottom().sdf_symbol_pipeline()
+    }
 }

@@ -33,6 +33,7 @@ use crate::{
             InstancedMarkRenderer,
         },
         multi::{is_axis_aligned_angle, MultiMarkRenderer},
+        sdf_symbol::SdfSymbolShader,
         symbol::SymbolShader,
         text::{TextAtlasBuilder, TextInstance},
     },
@@ -55,6 +56,7 @@ pub struct CanvasResizeFrame {
 fn instanced_symbol_renderer_cache_key(
     mark: &SceneSymbolMark,
     dimensions: CanvasDimensions,
+    is_sdf: bool,
 ) -> u64 {
     let mut hasher = DefaultHasher::new();
 
@@ -62,6 +64,7 @@ fn instanced_symbol_renderer_cache_key(
     // baked into immutable renderer uniforms; `origin`, `clip`, and scale adjustments are
     // supplied dynamically per-frame.
     "symbol".hash(&mut hasher);
+    is_sdf.hash(&mut hasher);
     mark.instanced_fingerprint().hash(&mut hasher);
     dimensions.size.map(f32::to_bits).hash(&mut hasher);
     dimensions.scale.to_bits().hash(&mut hasher);
@@ -120,6 +123,9 @@ pub trait Canvas {
 
     /// The pipeline that the canvas's instanced symbol marks share.
     fn symbol_pipeline(&self) -> Arc<InstancedMarkPipeline>;
+
+    /// The single-sample SDF pipeline that circle and unit-square instanced symbols share.
+    fn sdf_symbol_pipeline(&self) -> Arc<InstancedMarkPipeline>;
 
     fn get_multi_renderer(&mut self) -> &mut MultiMarkRenderer;
 
@@ -184,9 +190,19 @@ pub trait Canvas {
         let (origin, group_clip) = (context.origin, context.clip);
         if symbol_mark_is_instanced_eligible(mark, group_clip) {
             let effective_clip = group_clip.maybe_clip(mark.clip);
-            let fingerprint = instanced_symbol_renderer_cache_key(mark, self.dimensions());
+            let is_sdf = symbol_mark_is_sdf_eligible(mark);
+            let fingerprint = instanced_symbol_renderer_cache_key(mark, self.dimensions(), is_sdf);
             let renderer = if let Some(renderer) = self.get_instanced_renderer(fingerprint) {
                 renderer
+            } else if is_sdf {
+                let shader = Box::new(SdfSymbolShader::from_symbol_mark(mark, self.dimensions())?);
+
+                Arc::new(InstancedMarkRenderer::new(
+                    self.device(),
+                    &self.sdf_symbol_pipeline(),
+                    shader,
+                    self.dimensions().scale,
+                ))
             } else {
                 let shader = Box::new(SymbolShader::from_symbol_mark(mark, self.dimensions())?);
 
@@ -340,6 +356,13 @@ fn symbol_mark_is_instanced_eligible(mark: &SceneSymbolMark, group_clip: &Clip) 
         && mark.gradients.is_empty()
         && mark.fill_pattern.is_none()
         && matches!(group_clip, Clip::None | Clip::Rect { .. })
+}
+
+fn symbol_mark_is_sdf_eligible(mark: &SceneSymbolMark) -> bool {
+    !mark.shapes.is_empty()
+        && mark.shapes.iter().all(|shape| {
+            matches!(shape, avenger_common::types::SymbolShape::Circle) || shape.is_square()
+        })
 }
 
 pub(crate) fn make_wgpu_instance() -> wgpu::Instance {
@@ -815,6 +838,10 @@ impl Canvas for PngCanvas {
 
     fn symbol_pipeline(&self) -> Arc<InstancedMarkPipeline> {
         self.layers.bottom().symbol_pipeline()
+    }
+
+    fn sdf_symbol_pipeline(&self) -> Arc<InstancedMarkPipeline> {
+        self.layers.bottom().sdf_symbol_pipeline()
     }
 }
 

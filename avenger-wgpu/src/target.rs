@@ -121,17 +121,22 @@ pub(crate) struct PassTarget<'a> {
 }
 
 impl PassTarget<'_> {
-    /// The color attachment, keeping what the attachment already holds.
-    pub fn load_attachment(&self) -> RenderPassColorAttachment<'_> {
+    /// The color attachment with the given load operation.
+    pub fn color_attachment(&self, load: LoadOp<wgpu::Color>) -> RenderPassColorAttachment<'_> {
         RenderPassColorAttachment {
             view: self.view,
             resolve_target: self.resolve_target,
             depth_slice: None,
             ops: wgpu::Operations {
-                load: LoadOp::Load,
+                load,
                 store: wgpu::StoreOp::Store,
             },
         }
+    }
+
+    /// The color attachment, keeping what the attachment already holds.
+    pub fn load_attachment(&self) -> RenderPassColorAttachment<'_> {
+        self.color_attachment(LoadOp::Load)
     }
 
     /// Restrict a pass to the scene's rectangle.
