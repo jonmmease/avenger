@@ -98,7 +98,7 @@ impl Parser<'_> {
                 WILDCARD_PATTERN
             }
             WORD if matches!(self.nth(1), STRING | BYTES)
-                && super::expr::is_typed_literal_keyword(&self.nth_text(0)) =>
+                && super::expr::is_typed_literal_keyword(self.nth_text(0)) =>
             {
                 let tl = self.start();
                 self.bump_keyword();

@@ -277,7 +277,7 @@ fn the_model_resolves_each_name_to_its_definition() {
     // Each operator records its input, its range variables and its output, with their types.
     let select = analysis.model.operators.last().unwrap();
     let output: Vec<(&str, Option<&DataType>)> = (select.output.iter())
-        .map(|column| (column.name.as_str(), column.ty.as_ref()))
+        .map(|column| (column.name.as_str(), column.ty.as_ref().map(Field::data_type)))
         .collect();
     assert_eq!(
         output,
@@ -349,7 +349,7 @@ fn an_operator_with_an_error_keeps_the_names_after_it() {
     // The operators after the error see `z` and `x`, without types.
     let last = analysis.model.operators.last().unwrap();
     let output: Vec<(&str, Option<&DataType>)> = (last.output.iter())
-        .map(|column| (column.name.as_str(), column.ty.as_ref()))
+        .map(|column| (column.name.as_str(), column.ty.as_ref().map(Field::data_type)))
         .collect();
     assert_eq!(output, [("z", None), ("x", None), ("w", None)]);
     let resolved: Vec<&str> = (analysis.model.names.iter())
@@ -488,7 +488,7 @@ fn a_function_body_is_a_scope_of_its_parameters() {
     let offset = text.find("a + 1").unwrap() as u32;
     let scope = analysis.model.operator_at(offset.into()).unwrap();
     let input: Vec<(&str, Option<&DataType>)> = (scope.input.iter())
-        .map(|column| (column.name.as_str(), column.ty.as_ref()))
+        .map(|column| (column.name.as_str(), column.ty.as_ref().map(Field::data_type)))
         .collect();
     assert_eq!(input, [("a", Some(&DataType::Int64))]);
 }
