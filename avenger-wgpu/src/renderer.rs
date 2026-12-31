@@ -536,7 +536,7 @@ impl AvengerRendererCore {
             self.multi_render_resources.text_layout(),
             extent,
             &images,
-            &[wgpu::FilterMode::Linear, wgpu::FilterMode::Nearest],
+            &[wgpu::FilterMode::Linear],
         ));
         self.text_bind_groups = Some(TextBindings {
             groups: groups.clone(),
