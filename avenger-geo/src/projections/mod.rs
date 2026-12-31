@@ -46,7 +46,7 @@ pub use transverse_mercator::TransverseMercator;
 pub use winkel_tripel::WinkelTripel;
 
 use crate::error::AvengerGeoError;
-use crate::math::EPSILON2;
+use crate::math::{asin, DEGREES, EPSILON2, HALF_PI, PI, QUARTER_PI, RADIANS};
 use crate::projector::SphericalClip;
 use serde::{Deserialize, Serialize};
 use std::fmt::Debug;
@@ -59,6 +59,56 @@ pub enum OrthogonalProjectionKind {
     Mercator,
     Miller,
     CylindricalEqualArea { cos_phi0: f64 },
+}
+
+impl OrthogonalProjectionKind {
+    /// Horizontal scale factor multiplying longitude in radians.
+    pub fn x_scale_factor(self) -> f64 {
+        match self {
+            Self::CylindricalEqualArea { cos_phi0 } => cos_phi0,
+            _ => 1.0,
+        }
+    }
+
+    /// Maximum finite projected `|y|` in unit-scale coordinates.
+    pub fn max_y(self) -> f64 {
+        match self {
+            Self::Equirectangular => HALF_PI,
+            Self::Mercator => PI,
+            Self::Miller => 1.25 * (QUARTER_PI + 0.4 * HALF_PI).tan().ln(),
+            Self::CylindricalEqualArea { cos_phi0 } => 1.0 / cos_phi0,
+        }
+    }
+
+    /// Maximum valid latitude magnitude in degrees.
+    pub fn max_lat_deg(self) -> f64 {
+        match self {
+            Self::Mercator => self.inverse_y(PI),
+            _ => 90.0,
+        }
+    }
+
+    /// Forward latitude transform from degrees to unit-scale projected `y`.
+    pub fn forward_y(self, lat_deg: f64) -> f64 {
+        let phi = lat_deg * RADIANS;
+        match self {
+            Self::Equirectangular => phi,
+            Self::Mercator => (QUARTER_PI + 0.5 * phi).tan().ln(),
+            Self::Miller => 1.25 * (QUARTER_PI + 0.4 * phi).tan().ln(),
+            Self::CylindricalEqualArea { cos_phi0 } => phi.sin() / cos_phi0,
+        }
+    }
+
+    /// Inverse latitude transform from unit-scale projected `y` to degrees.
+    pub fn inverse_y(self, proj_y: f64) -> f64 {
+        let phi = match self {
+            Self::Equirectangular => proj_y,
+            Self::Mercator => 2.0 * proj_y.exp().atan() - HALF_PI,
+            Self::Miller => 2.5 * (0.8 * proj_y).exp().atan() - 0.625 * PI,
+            Self::CylindricalEqualArea { cos_phi0 } => asin(proj_y * cos_phi0),
+        };
+        phi * DEGREES
+    }
 }
 
 /// A kind of projection: maps longitude and latitude in radians to unit-scale,

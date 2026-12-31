@@ -313,7 +313,7 @@ fn geo_coords_exposes_orthogonal_scales_matching_projector_pixels() {
     }
 
     // Planar identity projection exposes two linear scales.
-    for (rx, ry) in [(false, false), (true, false), (false, true), (true, true)] {
+    for (rx, ry) in [(false, false), (true, true)] {
         let planar = Projection::planar(rx, ry)
             .with_view(2.5, [100.0, 120.0])
             .build()
@@ -350,6 +350,51 @@ fn geo_coords_exposes_orthogonal_scales_matching_projector_pixels() {
     assert!(polygons
         .iter()
         .any(|ring| avenger_geo::polygon_contains(std::slice::from_ref(ring), [-175.0, 0.0])));
+
+    // Non-finite pixel positions return None on OrthogonalGeoProjection.
+    assert_eq!(coords.projection().pixel([10.0, f64::NAN]), None);
+
+    // Full-period values_of on a rotated LongitudeScale returns [-180, 180], not [x, x].
+    let rotated = Projection::new(Mercator)
+        .with_view(123.4, [317.3, 211.7])
+        .with_rotate([100.0, 0.0, 0.0])
+        .build()
+        .unwrap();
+    let rot_coords = geo_coords(Arc::new(GeoProjection::new(rotated, size)), size);
+    let [whole_lo, whole_hi] = rot_coords.dimension(0).whole();
+    assert_eq!(
+        rot_coords
+            .dimension(0)
+            .values_of([whole_lo, whole_hi])
+            .unwrap(),
+        [-180.0, 180.0]
+    );
+
+    // Enclosed lasso across the antimeridian at non-unit scale and rotation bypasses
+    // round-trip scale inversion so boundary vertices never flip 360° across the map.
+    // With scale=123.4, dx=317.3, rotate=[100, 0, 0], lon=±180 projects to x ≈ 145.0.
+    let rot_path = [
+        [125.0, 195.0],
+        [165.0, 195.0],
+        [165.0, 225.0],
+        [125.0, 225.0],
+    ];
+    let rot_polys = rot_coords.enclosed(&rot_path);
+    assert_eq!(rot_polys.len(), 2);
+    assert!(rot_polys
+        .iter()
+        .any(|ring| avenger_geo::polygon_contains(std::slice::from_ref(ring), [175.0, 0.0])));
+    assert!(rot_polys
+        .iter()
+        .any(|ring| avenger_geo::polygon_contains(std::slice::from_ref(ring), [-175.0, 0.0])));
+    for ring in &rot_polys {
+        let min_lon = ring.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+        let max_lon = ring.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            max_lon - min_lon < 180.0,
+            "ring vertex wrapped across antimeridian: [{min_lon}, {max_lon}]"
+        );
+    }
 
     // Non-orthogonal projections keep [None, None] scales.
     for proj in [

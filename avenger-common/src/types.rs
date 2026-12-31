@@ -237,7 +237,7 @@ pub struct WrapAdjustment {
 }
 
 impl WrapAdjustment {
-    /// Wrap `x` into `(center - period / 2, center + period / 2]`.
+    /// Wrap `x` into `[center - period / 2, center + period / 2)`.
     /// Returns `x` unchanged when `period` is not finite and positive.
     pub fn apply(self, x: f32) -> f32 {
         if !(self.period > 0.0 && self.period.is_finite()) {

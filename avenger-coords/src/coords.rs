@@ -151,6 +151,9 @@ impl PlotCoords {
     /// [`enclosed`](PlotProjection::enclosed) cuts them. A polygon with a vertex whose data does
     /// not map is left out.
     pub fn enclosed(&self, path: &[[f32; 2]]) -> Vec<Vec<[f64; 2]>> {
+        if let Some(rings) = self.projection.enclosed_data(path) {
+            return rings;
+        }
         (self.projection.enclosed(path).into_iter())
             .filter_map(|ring| {
                 (ring.into_iter())
@@ -246,14 +249,10 @@ impl Dimension<'_> {
         let Some(scale) = self.scale() else {
             return Some(period);
         };
-        if !matches!(
-            scale.scale_impl.scale_type(),
-            "linear" | "time" | "longitude"
-        ) {
-            return None;
-        }
-        if scale.scale_impl.scale_type() == "longitude" {
-            return Some(360.0);
+        match scale.scale_impl.scale_type() {
+            "longitude" => return Some(360.0),
+            "linear" | "time" => {}
+            _ => return None,
         }
         let [low, _] = self.extent();
         let [a, b] = [low, low + period].map(|position| self.value(position).ok());
@@ -317,6 +316,12 @@ impl Dimension<'_> {
         match self.period() {
             None => Ok(sorted([self.value(low)?, self.value(high)?])),
             Some(period) if high - low >= period => {
+                if self
+                    .scale()
+                    .is_some_and(|s| s.scale_impl.scale_type() == "longitude")
+                {
+                    return Ok([-180.0, 180.0]);
+                }
                 let [start, end] = self.whole();
                 Ok(sorted([self.value(start)?, self.value(end)?]))
             }

@@ -1,14 +1,13 @@
 //! Geographic projections, whose positions are the places that a geo plot's projector draws: the
 //! longitudes and latitudes of a spherical projector, or the planar coordinates of a planar one.
 
-use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+use std::f64::consts::PI;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
 use arrow::array::Float32Array;
-use arrow::buffer::{NullBuffer, ScalarBuffer};
 use avenger_scales::scales::{
-    geo::{LongitudeScale, MercatorLatScale, MillerLatScale, SinLatScale, MERCATOR_MAX_LAT},
+    geo::{LongitudeScale, MercatorLatScale, MillerLatScale, SinLatScale},
     linear::LinearScale,
     ConfiguredScale,
 };
@@ -419,48 +418,6 @@ impl PlotProjection for Planar {
     }
 }
 
-/// Parameters for converting between projected-y values and degrees for a separable cylindrical
-/// projection family.
-fn spherical_y_params(kind: OrthogonalProjectionKind) -> (f64, f64, f64) {
-    match kind {
-        OrthogonalProjectionKind::Equirectangular => (FRAC_PI_2, 1.0, 90.0),
-        OrthogonalProjectionKind::Mercator => (PI, 1.0, MERCATOR_MAX_LAT),
-        OrthogonalProjectionKind::Miller => {
-            let max_y = 1.25 * (FRAC_PI_4 + 0.4 * FRAC_PI_2).tan().ln();
-            (max_y, 1.0, 90.0)
-        }
-        OrthogonalProjectionKind::CylindricalEqualArea { cos_phi0 } => {
-            (1.0 / cos_phi0, cos_phi0, 90.0)
-        }
-    }
-}
-
-fn forward_proj_y(kind: OrthogonalProjectionKind, lat_deg: f64) -> f64 {
-    match kind {
-        OrthogonalProjectionKind::Equirectangular => lat_deg.to_radians(),
-        OrthogonalProjectionKind::Mercator => (FRAC_PI_4 + 0.5 * lat_deg.to_radians()).tan().ln(),
-        OrthogonalProjectionKind::Miller => {
-            1.25 * (FRAC_PI_4 + 0.4 * lat_deg.to_radians()).tan().ln()
-        }
-        OrthogonalProjectionKind::CylindricalEqualArea { cos_phi0 } => {
-            lat_deg.to_radians().sin() / cos_phi0
-        }
-    }
-}
-
-fn inverse_proj_y(kind: OrthogonalProjectionKind, proj_y: f64) -> f64 {
-    match kind {
-        OrthogonalProjectionKind::Equirectangular => proj_y.to_degrees(),
-        OrthogonalProjectionKind::Mercator => (2.0 * proj_y.exp().atan() - FRAC_PI_2).to_degrees(),
-        OrthogonalProjectionKind::Miller => {
-            (2.5 * (0.8 * proj_y).exp().atan() - 0.625 * PI).to_degrees()
-        }
-        OrthogonalProjectionKind::CylindricalEqualArea { cos_phi0 } => {
-            (proj_y * cos_phi0).clamp(-1.0, 1.0).asin().to_degrees()
-        }
-    }
-}
-
 fn make_lat_scale(
     kind: OrthogonalProjectionKind,
     domain: (f64, f64),
@@ -503,26 +460,24 @@ pub fn orthogonal_geo_scales(ortho: &OrthogonalGeo, size: [f32; 2]) -> [Configur
             kind,
             rotate_lon_deg,
         } => {
-            let (_, cx, max_lat) = spherical_y_params(kind);
-            let px_per_deg_x = k * cx * PI / 180.0;
+            let px_per_deg_x = k * kind.x_scale_factor() * PI / 180.0;
             let wrap_center = -rotate_lon_deg;
             let lon_left = wrap_center + (0.0 - ortho.dx) / px_per_deg_x;
             let lon_right = wrap_center + (w - ortho.dx) / px_per_deg_x;
             let x_scale =
                 LongitudeScale::configured_wrapped((lon_left, lon_right), (0.0, w), wrap_center);
 
-            let (max_proj_y, _, _) = spherical_y_params(kind);
-            let y_top_proj = (ortho.dy - 0.0) / k;
-            let y_bot_proj = (ortho.dy - h) / k;
-            let c_top = y_top_proj.clamp(-max_proj_y, max_proj_y);
-            let c_bot = y_bot_proj.clamp(-max_proj_y, max_proj_y);
+            let max_proj_y = kind.max_y();
+            let c_top = ((ortho.dy - 0.0) / k).clamp(-max_proj_y, max_proj_y);
+            let c_bot = ((ortho.dy - h) / k).clamp(-max_proj_y, max_proj_y);
             let y_scale = if (c_top - c_bot).abs() > 1e-12 {
-                let lat_top = inverse_proj_y(kind, c_top);
-                let lat_bot = inverse_proj_y(kind, c_bot);
+                let lat_top = kind.inverse_y(c_top);
+                let lat_bot = kind.inverse_y(c_bot);
                 let r_top = ortho.dy - k * c_top;
                 let r_bot = ortho.dy - k * c_bot;
                 make_lat_scale(kind, (lat_top, lat_bot), (r_top, r_bot))
             } else {
+                let max_lat = kind.max_lat_deg();
                 let r_top = ortho.dy - k * max_proj_y;
                 let r_bot = ortho.dy + k * max_proj_y;
                 make_lat_scale(kind, (max_lat, -max_lat), (r_top, r_bot))
@@ -553,12 +508,12 @@ impl OrthogonalGeoProjection {
         let (extent, period_x) = match ortho.surface {
             OrthogonalSurface::Planar { .. } => ([[0.0, w], [0.0, h]], None),
             OrthogonalSurface::Spherical { kind, .. } => {
-                let (max_proj_y, cx, _) = spherical_y_params(kind);
-                let half_w = PI * ortho.scale * cx;
+                let half_w = PI * ortho.scale * kind.x_scale_factor();
+                let max_y = kind.max_y();
                 let x_ext = [ortho.dx - half_w, ortho.dx + half_w];
                 let y_ext = [
-                    ortho.dy - ortho.scale * max_proj_y,
-                    ortho.dy + ortho.scale * max_proj_y,
+                    ortho.dy - ortho.scale * max_y,
+                    ortho.dy + ortho.scale * max_y,
                 ];
                 ([x_ext, y_ext], Some(2.0 * half_w))
             }
@@ -569,16 +524,6 @@ impl OrthogonalGeoProjection {
             extent,
             period_x,
         }
-    }
-
-    /// Underlying geographic projection.
-    pub fn inner(&self) -> &Arc<GeoProjection> {
-        &self.inner
-    }
-
-    /// Orthogonal parameters of the built projector.
-    pub fn orthogonal(&self) -> &OrthogonalGeo {
-        &self.ortho
     }
 
     /// Convert a pixel position to `(lon, lat)` degrees (or planar coordinates), without wrapping
@@ -597,10 +542,9 @@ impl OrthogonalGeoProjection {
                 kind,
                 rotate_lon_deg,
             } => {
-                let (_, cx, _) = spherical_y_params(kind);
-                let lon = -rotate_lon_deg + (px - self.ortho.dx) / (k * cx * PI / 180.0);
-                let proj_y = (self.ortho.dy - py) / k;
-                let lat = inverse_proj_y(kind, proj_y);
+                let lon = -rotate_lon_deg
+                    + (px - self.ortho.dx) / (k * kind.x_scale_factor() * PI / 180.0);
+                let lat = kind.inverse_y((self.ortho.dy - py) / k);
                 [lon, lat]
             }
         }
@@ -621,9 +565,9 @@ impl OrthogonalGeoProjection {
                 kind,
                 rotate_lon_deg,
             } => {
-                let (_, cx, _) = spherical_y_params(kind);
-                let px = self.ortho.dx + k * cx * (x + rotate_lon_deg) * PI / 180.0;
-                let py = self.ortho.dy - k * forward_proj_y(kind, y);
+                let px =
+                    self.ortho.dx + k * kind.x_scale_factor() * (x + rotate_lon_deg) * PI / 180.0;
+                let py = self.ortho.dy - k * kind.forward_y(y);
                 [px, py]
             }
         }
@@ -637,24 +581,11 @@ impl PlotProjection for OrthogonalGeoProjection {
     }
 
     fn pixel(&self, position: [f64; 2]) -> Option<[f32; 2]> {
-        Some(position.map(|v| v as f32))
+        (position[0].is_finite() && position[1].is_finite()).then(|| position.map(|v| v as f32))
     }
 
     fn pixels(&self, positions: [Positions<'_>; 2]) -> [Float32Array; 2] {
-        let [x, y] = positions;
-        assert_eq!(
-            x.len(),
-            y.len(),
-            "the dimensions of positions have one length"
-        );
-        let nulls = NullBuffer::union(x.nulls(), y.nulls());
-        [x, y].map(|positions| {
-            let values: ScalarBuffer<f32> = match positions {
-                Positions::F32(array) => array.values().clone(),
-                Positions::F64(array) => array.values().iter().map(|v| *v as f32).collect(),
-            };
-            Float32Array::new(values, nulls.clone())
-        })
+        crate::cartesian::identity_pixels(positions)
     }
 
     fn extent(&self) -> [[f64; 2]; 2] {
@@ -720,6 +651,10 @@ impl PlotProjection for OrthogonalGeoProjection {
             .into_iter()
             .map(|ring| ring.into_iter().map(|d| self.data_to_pos(d)).collect())
             .collect()
+    }
+
+    fn enclosed_data(&self, path: &[[f32; 2]]) -> Option<Vec<Vec<[f64; 2]>>> {
+        Some(self.inner.enclosed(path))
     }
 }
 

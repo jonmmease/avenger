@@ -255,6 +255,12 @@ pub trait PlotProjection: std::fmt::Debug + Send + Sync {
     /// vertex, after it resamples the path when the projection is not linear, gives no polygon
     /// when a vertex has no position, and lays the polygon within one period with
     /// [`within_period`].
+    /// Polygons directly in data coordinates enclosed by `path`, bypassing per-vertex
+    /// scale inversion in `PlotCoords::enclosed` when the projection computes data-space rings.
+    fn enclosed_data(&self, _path: &[[f32; 2]]) -> Option<Vec<Vec<[f64; 2]>>> {
+        None
+    }
+
     fn enclosed(&self, path: &[[f32; 2]]) -> Vec<Vec<[f64; 2]>> {
         let ring: Option<Vec<[f64; 2]>> = if !self.is_linear() {
             densified(path).map(|pixel| self.position(pixel)).collect()

@@ -72,20 +72,7 @@ impl PlotProjection for CartesianProjection {
     /// The positions themselves, which reuse the buffer of a Float32 dimension, null where either
     /// dimension is null.
     fn pixels(&self, positions: [Positions<'_>; 2]) -> [Float32Array; 2] {
-        let [x, y] = positions;
-        assert_eq!(
-            x.len(),
-            y.len(),
-            "the dimensions of positions have one length"
-        );
-        let nulls = NullBuffer::union(x.nulls(), y.nulls());
-        [x, y].map(|positions| {
-            let values: ScalarBuffer<f32> = match positions {
-                Positions::F32(array) => array.values().clone(),
-                Positions::F64(array) => array.values().iter().map(|v| *v as f32).collect(),
-            };
-            Float32Array::new(values, nulls.clone())
-        })
+        identity_pixels(positions)
     }
 
     fn extent(&self) -> [[f64; 2]; 2] {
@@ -100,4 +87,23 @@ impl PlotProjection for CartesianProjection {
     fn tangents(&self, _position: [f64; 2]) -> Option<[[f32; 2]; 2]> {
         Some([[1.0, 0.0], [0.0, 1.0]])
     }
+}
+
+/// Convert positions directly to pixel `Float32Array`s, reusing `Float32` buffers and unioning
+/// null bitmaps across both dimensions.
+pub(crate) fn identity_pixels(positions: [Positions<'_>; 2]) -> [Float32Array; 2] {
+    let [x, y] = positions;
+    assert_eq!(
+        x.len(),
+        y.len(),
+        "the dimensions of positions have one length"
+    );
+    let nulls = NullBuffer::union(x.nulls(), y.nulls());
+    [x, y].map(|positions| {
+        let values: ScalarBuffer<f32> = match positions {
+            Positions::F32(array) => array.values().clone(),
+            Positions::F64(array) => array.values().iter().map(|v| *v as f32).collect(),
+        };
+        Float32Array::new(values, nulls.clone())
+    })
 }

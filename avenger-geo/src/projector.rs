@@ -593,7 +593,6 @@ impl Projection {
             transform,
             delta2: self.precision * self.precision,
             clip_extent,
-            world_bounds: bounds,
             view_center,
             rotate_lon_deg,
             is_unrotated_horizontal,
@@ -810,9 +809,6 @@ pub struct OrthogonalGeo {
     pub scale: f64,
     pub dx: f64,
     pub dy: f64,
-    /// Projection's own rectangular bounds in output pixels (for example Mercator's world
-    /// square), before any viewport `clip_extent`.
-    pub world_bounds: Option<[[f64; 2]; 2]>,
 }
 
 /// A built projection pipeline: point projection/inversion plus geometry
@@ -827,8 +823,6 @@ pub struct Projector {
     transform: ViewTransform,
     delta2: f64,
     clip_extent: Option<[[f64; 2]; 2]>,
-    /// The projection's own rectangular bounds in output pixels, before `clip_extent`.
-    world_bounds: Option<[[f64; 2]; 2]>,
     /// The middle of the caller's clip extent, or the view's translation without one.
     view_center: [f64; 2],
     rotate_lon_deg: f64,
@@ -863,7 +857,6 @@ impl Projector {
             scale: self.transform.k,
             dx: self.transform.dx,
             dy: self.transform.dy,
-            world_bounds: self.world_bounds,
         })
     }
     /// Project a point, without clipping. Input is degrees (or input units for
