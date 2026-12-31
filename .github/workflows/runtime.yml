@@ -45,6 +45,7 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
 
 concurrency:
   group: quarto2-runtime-main
@@ -97,17 +98,29 @@ jobs:
           "$wasm_pack_dir/wasm-pack" --version
       - name: Rebuild quarto2 Wasm runtime
         run: avenger-cli/quarto2/scripts/build-runtime.sh
-      - name: Commit updated runtime to main
+      - name: Update rolling runtime PR
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [[ -z "$(git status --porcelain -- avenger-cli/quarto2/runtime)" ]]; then
             echo "Runtime is already up to date."
             exit 0
           fi
+          branch="automation/quarto2-runtime"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add avenger-cli/quarto2/runtime
-          git commit -m "chore(quarto2): rebuild wasm runtime [skip ci]"
-          git push origin HEAD:main
+          git commit -m "chore(quarto2): rebuild wasm runtime"
+          git push --force origin "HEAD:refs/heads/$branch"
+          existing=$(gh pr list --base main --head "$branch" --state open --json number --jq '.[0].number // empty')
+          if [[ -n "$existing" ]]; then
+            echo "Updated existing runtime PR #$existing."
+          else
+            body=$(printf 'Automated rebuild of `avenger-cli/quarto2/runtime/` from `main` commit `%s`.\n\nThis rolling PR is force-updated whenever runtime crates or `Cargo.lock` change on `main`. Merge whenever you want `main`'\''s embedded runtime refreshed.' "$GITHUB_SHA")
+            gh pr create --base main --head "$branch" \
+              --title "chore(quarto2): rebuild wasm runtime" \
+              --body "$body"
+          fi
       - name: Show sccache stats
         if: always()
         run: sccache --show-stats
