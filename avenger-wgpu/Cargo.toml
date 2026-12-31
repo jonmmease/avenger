@@ -32,6 +32,7 @@ avenger-image = { path = "../avenger-image", default-features = false }
 avenger-render-fixtures = { path = "../avenger-render-fixtures" }
 dssim = "3.3.4"
 rstest = "0.25.0"
+naga = { version = "27.0.3", default-features = false, features = ["wgsl-in", "glsl-out"] }
 avenger-typst-label = { path = "../avenger-typst-label", features = ["bundled-fonts"] }
 avenger-annotation = { path = "../avenger-annotation" }
 avenger-guides = { path = "../avenger-guides" }

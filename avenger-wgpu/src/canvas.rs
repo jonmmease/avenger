@@ -396,11 +396,10 @@ pub(crate) async fn request_wgpu_device(
         .request_device(&DeviceDescriptor {
             label: None,
             required_features: wgpu::Features::empty(),
-            // WebGL supports fewer of wgpu's limits than WebGPU and native backends do.
-            required_limits: if adapter.get_info().backend == wgpu::Backend::Gl
-                && cfg!(target_arch = "wasm32")
-            {
-                wgpu::Limits::downlevel_webgl2_defaults()
+            // OpenGL/GLES and WebGL2 may omit compute/storage limits required by
+            // `Limits::default()`, while keeping the adapter's full texture dimensions.
+            required_limits: if adapter.get_info().backend == wgpu::Backend::Gl {
+                wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits())
             } else {
                 wgpu::Limits::default()
             },

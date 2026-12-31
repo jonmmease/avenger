@@ -1,7 +1,7 @@
 use avenger_color::{ColorOrGradient, LinearGradient};
 use avenger_common::{
     canvas::CanvasDimensions,
-    pattern::{PatternFill, StripeLayer},
+    pattern::{PatternFill, PatternInk, StripeLayer},
     types::{SymbolShape, TextAlign, TextBaseline},
     value::ScalarOrArray,
 };
@@ -22,12 +22,14 @@ use avenger_wgpu::{
     renderer::{AvengerRendererConfig, AvengerWgpuRenderer},
     wgpu,
 };
+use lyon::{geom::point, path::Path as LyonPath};
 
 #[test]
 fn shaders_compile_to_glsl_for_gles_and_webgl2() {
-    use wgpu::naga::{
-        back::glsl,
+    use naga::{
+        back::{glsl, pipeline_constants, PipelineConstants},
         front::wgsl,
+        proc::BoundsCheckPolicies,
         valid::{Capabilities, ValidationFlags, Validator},
         ShaderStage,
     };
@@ -87,14 +89,14 @@ fn shaders_compile_to_glsl_for_gles_and_webgl2() {
                     &[false]
                 };
                 for &srgb_target in srgb_values {
-                    let mut constants = wgpu::naga::back::PipelineConstants::default();
+                    let mut constants = PipelineConstants::default();
                     if entry_point == "fs_main" {
                         constants.insert(
                             "srgb_target".to_string(),
                             if srgb_target { 1.0 } else { 0.0 },
                         );
                     }
-                    let (module, info) = wgpu::naga::back::pipeline_constants::process_overrides(
+                    let (module, info) = pipeline_constants::process_overrides(
                         &raw_module,
                         &raw_info,
                         Some((stage, entry_point)),
@@ -123,7 +125,7 @@ fn shaders_compile_to_glsl_for_gles_and_webgl2() {
                         &info,
                         &options,
                         &pipeline_options,
-                        wgpu::naga::proc::BoundsCheckPolicies::default(),
+                        BoundsCheckPolicies::default(),
                     )
                     .unwrap_or_else(|e| {
                         panic!(
@@ -228,6 +230,7 @@ fn gl_smoke_scene() -> SceneGraph {
         height: Some(ScalarOrArray::new_scalar(20.0)),
         fill: ScalarOrArray::new_scalar(ColorOrGradient::Color([0.9, 0.9, 0.9, 1.0])),
         fill_pattern: PatternFill {
+            ink: PatternInk::AutoContrast { opacity: 1.0 },
             layers: vec![StripeLayer::new(45.0, 8.0, 2.0).into()],
             ..Default::default()
         }
@@ -236,6 +239,7 @@ fn gl_smoke_scene() -> SceneGraph {
     };
     let image_mark = SceneImageMark {
         len: 1,
+        aspect: false,
         x: ScalarOrArray::new_scalar(110.0),
         y: ScalarOrArray::new_scalar(10.0),
         width: ScalarOrArray::new_scalar(30.0),
@@ -253,9 +257,9 @@ fn gl_smoke_scene() -> SceneGraph {
     };
     let axis_aligned_text = SceneTextMark {
         text: "HI".to_string().into(),
-        x: 20.0.into(),
-        y: 55.0.into(),
-        font_size: 16.0.into(),
+        x: 12.0.into(),
+        y: 40.0.into(),
+        font_size: 18.0.into(),
         align: TextAlign::Left.into(),
         baseline: TextBaseline::Top.into(),
         color: [1.0, 1.0, 1.0, 1.0].into(),
@@ -263,13 +267,33 @@ fn gl_smoke_scene() -> SceneGraph {
     };
     let rotated_text = SceneTextMark {
         text: "ROT".to_string().into(),
-        x: 80.0.into(),
-        y: 55.0.into(),
+        x: 60.0.into(),
+        y: 40.0.into(),
         angle: 25.0.into(),
-        font_size: 14.0.into(),
+        font_size: 16.0.into(),
         align: TextAlign::Left.into(),
         baseline: TextBaseline::Top.into(),
         color: [1.0, 1.0, 1.0, 1.0].into(),
+        ..Default::default()
+    };
+    let mut diamond_builder = LyonPath::builder();
+    diamond_builder.begin(point(130.0, 40.0));
+    diamond_builder.line_to(point(145.0, 54.0));
+    diamond_builder.line_to(point(130.0, 68.0));
+    diamond_builder.line_to(point(115.0, 54.0));
+    diamond_builder.close();
+    let path_clipped_group = SceneGroup {
+        clip: Clip::Path(diamond_builder.build()),
+        marks: vec![SceneRectMark {
+            x: ScalarOrArray::new_scalar(110.0),
+            y: ScalarOrArray::new_scalar(38.0),
+            width: Some(ScalarOrArray::new_scalar(40.0)),
+            height: Some(ScalarOrArray::new_scalar(32.0)),
+            fill: ScalarOrArray::new_scalar(ColorOrGradient::Color([1.0, 1.0, 0.0, 1.0])),
+            clip: true,
+            ..Default::default()
+        }
+        .into()],
         ..Default::default()
     };
     // Clipped group ending the multi-mark pass checks that MSAA resolve on GLES
@@ -326,6 +350,7 @@ fn gl_smoke_scene() -> SceneGraph {
             image_mark.into(),
             axis_aligned_text.into(),
             rotated_text.into(),
+            path_clipped_group.into(),
             clipped_group.into(),
             clipped_symbols.into(),
         ],
@@ -384,6 +409,15 @@ fn pipelines_build_and_render_on_gl_backend_if_available() {
             (wgpu::TextureFormat::Rgba8Unorm, 4),
             (wgpu::TextureFormat::Rgba8UnormSrgb, 1),
         ] {
+            if samples == 4
+                && !adapter
+                    .get_texture_format_features(format)
+                    .flags
+                    .contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4)
+            {
+                eprintln!("skipping {format:?} 4x MSAA (unsupported by adapter)");
+                continue;
+            }
             let config = AvengerRendererConfig::new(dimensions, format).with_sample_count(samples);
             let mut renderer = AvengerWgpuRenderer::new(&context, config);
             let desc = OffscreenTargetDescriptor::new(dimensions, format)
@@ -416,6 +450,95 @@ fn pipelines_build_and_render_on_gl_backend_if_available() {
                 assert!(
                     outside_clip[2] > 180 && outside_clip[0] < 30,
                     "samples={samples}: clip rect leaked: {outside_clip:?}"
+                );
+                // Gradient rect (10..50, 10..30): red on the left, green on the right.
+                let grad_left = image.get_pixel(14, 20).0;
+                assert!(
+                    grad_left[0] > 180 && grad_left[1] < 80 && grad_left[2] < 30,
+                    "samples={samples}: gradient left pixel wrong: {grad_left:?}"
+                );
+                let grad_right = image.get_pixel(46, 20).0;
+                assert!(
+                    grad_right[1] > 180 && grad_right[0] < 80 && grad_right[2] < 30,
+                    "samples={samples}: gradient right pixel wrong: {grad_right:?}"
+                );
+                // Pattern rect (60..100, 10..30): contains both light background and dark stripes.
+                let mut saw_light = false;
+                let mut saw_dark = false;
+                for y in 12..28 {
+                    for x in 62..98 {
+                        let p = image.get_pixel(x, y).0;
+                        if p[0] > 200 && p[1] > 200 && p[2] > 200 {
+                            saw_light = true;
+                        }
+                        if p[0] < 80 && p[1] < 80 && p[2] < 80 {
+                            saw_dark = true;
+                        }
+                    }
+                }
+                assert!(
+                    saw_light && saw_dark,
+                    "samples={samples}: pattern rect missing light ({saw_light}) or dark ({saw_dark}) pixels"
+                );
+                // Image mark (110..140, 10..30): yellow top-left, cyan top-right.
+                let img_left = image.get_pixel(114, 14).0;
+                assert!(
+                    img_left[0] > 200 && img_left[1] > 200 && img_left[2] < 60,
+                    "samples={samples}: image left pixel wrong: {img_left:?}"
+                );
+                let img_right = image.get_pixel(136, 14).0;
+                assert!(
+                    img_right[0] < 60 && img_right[1] > 200 && img_right[2] > 200,
+                    "samples={samples}: image right pixel wrong: {img_right:?}"
+                );
+                // Axis-aligned text (TEXT_TEXTURE_NEAREST_CODE / textureLoad).
+                let saw_aligned_text = (38..66).any(|y| {
+                    (10..48).any(|x| {
+                        let p = image.get_pixel(x, y).0;
+                        p[0] > 180 && p[1] > 180 && p[2] > 180
+                    })
+                });
+                assert!(
+                    saw_aligned_text,
+                    "samples={samples}: axis-aligned text ink missing"
+                );
+                // Rotated text (TEXT_TEXTURE_CODE / textureSampleLevel).
+                let saw_rotated_text = (36..76).any(|y| {
+                    (52..108).any(|x| {
+                        let p = image.get_pixel(x, y).0;
+                        p[0] > 160 && p[1] > 160 && p[2] > 160
+                    })
+                });
+                assert!(
+                    saw_rotated_text,
+                    "samples={samples}: rotated text ink missing"
+                );
+                // Path clip (fs_stencil + Stencil8): yellow inside diamond, blue outside.
+                let path_inside = image.get_pixel(130, 54).0;
+                assert!(
+                    path_inside[0] > 200 && path_inside[1] > 200 && path_inside[2] < 30,
+                    "samples={samples}: path-clipped diamond center wrong: {path_inside:?}"
+                );
+                let path_outside = image.get_pixel(116, 41).0;
+                assert!(
+                    path_outside[2] > 180 && path_outside[0] < 30,
+                    "samples={samples}: path clip leaked outside diamond: {path_outside:?}"
+                );
+                // Clipped instanced symbols: green inside clip rect, blue outside.
+                let saw_symbol = (82..98).any(|y| {
+                    (92..128).any(|x| {
+                        let p = image.get_pixel(x, y).0;
+                        p[1] > 180 && p[0] < 40 && p[2] < 60
+                    })
+                });
+                assert!(
+                    saw_symbol,
+                    "samples={samples}: clipped instanced symbols missing"
+                );
+                let symbol_outside = image.get_pixel(80, 75).0;
+                assert!(
+                    symbol_outside[2] > 180 && symbol_outside[1] < 80,
+                    "samples={samples}: instanced symbol clip leaked: {symbol_outside:?}"
                 );
             }
         }
