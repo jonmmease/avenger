@@ -423,7 +423,9 @@ fn clipped_points() -> SceneGraphRTree {
     SceneGraphRTree::from_scene_graph(&scene, &bundled_label_engine())
 }
 
-fn indices<'t>(instances: impl IntoIterator<Item = &'t GeometryInstance>) -> Vec<usize> {
+fn indices<'t>(
+    instances: impl IntoIterator<Item = std::borrow::Cow<'t, GeometryInstance>>,
+) -> Vec<usize> {
     (instances.into_iter())
         .filter_map(|instance| instance.mark_instance.instance_index)
         .collect()
@@ -438,7 +440,7 @@ fn clips_hide_the_instances_that_they_show_none_of() {
     let found: Vec<_> = tree
         .nearest(Nearest::new([62.0, 20.0], f32::INFINITY))
         .collect();
-    assert_eq!(indices(found.iter().map(|near| near.instance)), [1]);
+    assert_eq!(indices(found.iter().map(|near| near.instance.clone())), [1]);
     assert_eq!(found[0].distance, 7.0);
     let around_both = QueryShape::Rect {
         min: [40.0, 10.0],
@@ -515,7 +517,10 @@ fn clip_paths_show_or_hide_whole_instances() {
     let near: Vec<_> = tree
         .nearest(Nearest::new([70.0, 70.0], f32::INFINITY))
         .collect();
-    assert_eq!(indices(near.iter().map(|near| near.instance)), [1, 0]);
+    assert_eq!(
+        indices(near.iter().map(|near| near.instance.clone())),
+        [1, 0]
+    );
     assert!(
         (near[0].distance - (1025.0f32.sqrt() - 5.0)).abs() < 1e-3,
         "{}",

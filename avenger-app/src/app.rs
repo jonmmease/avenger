@@ -759,7 +759,7 @@ impl Scenes<'_> {
         if self.requested[index] == Some(Level::Scene) {
             self.trees[index].mark_stale();
         } else {
-            self.trees[index] = tree(&built, self.text_engine, name);
+            self.trees[index] = tree(&built, self.text_engine, name, Some(&self.trees[index]));
         }
         self.graphs[index] = Arc::new(built.scene);
         self.changed[index] = true;
@@ -812,7 +812,12 @@ impl Scenes<'_> {
 
     /// Build a current hit tree without replacing one held by a gesture.
     pub fn visual_tree(&self, name: &str) -> SceneGraphRTree {
-        SceneGraphRTree::from_scene_graph(&self.graphs[self.index(name)], self.text_engine)
+        let index = self.index(name);
+        SceneGraphRTree::from_scene_graph_reusing(
+            &self.graphs[index],
+            self.text_engine,
+            Some(&self.trees[index]),
+        )
     }
 
     /// Return whether the hit-testing tree for `name` matches its latest graph.
@@ -1367,10 +1372,20 @@ fn empty_scene(size: [f32; 2]) -> SceneGraph {
 
 /// Build a hit-testing tree with the rows in `built`.
 /// If the rows do not match the marks, log the error and build the tree without rows.
-fn tree(built: &BuiltScene, text_engine: &LabelEngine, name: &str) -> SceneGraphRTree {
-    SceneGraphRTree::from_scene_graph_with_data(&built.scene, &built.data, text_engine)
-        .unwrap_or_else(|e| {
-            eprintln!("Rows of the scene {name:?} don't match its graph: {e}");
-            SceneGraphRTree::from_scene_graph(&built.scene, text_engine)
-        })
+fn tree(
+    built: &BuiltScene,
+    text_engine: &LabelEngine,
+    name: &str,
+    previous: Option<&SceneGraphRTree>,
+) -> SceneGraphRTree {
+    SceneGraphRTree::from_scene_graph_with_data_reusing(
+        &built.scene,
+        &built.data,
+        text_engine,
+        previous,
+    )
+    .unwrap_or_else(|e| {
+        eprintln!("Rows of the scene {name:?} don't match its graph: {e}");
+        SceneGraphRTree::from_scene_graph_reusing(&built.scene, text_engine, previous)
+    })
 }

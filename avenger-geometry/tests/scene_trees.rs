@@ -18,7 +18,7 @@ fn tree(marks: Vec<avenger_scenegraph::marks::mark::SceneMark>) -> SceneGraphRTr
 }
 
 fn indices<'t>(
-    instances: impl Iterator<Item = &'t avenger_geometry::GeometryInstance>,
+    instances: impl Iterator<Item = std::borrow::Cow<'t, avenger_geometry::GeometryInstance>>,
 ) -> Vec<Option<usize>> {
     instances
         .map(|instance| instance.mark_instance.instance_index)

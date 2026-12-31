@@ -1,16 +1,22 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use avenger_scenegraph::{
-    marks::{group::Clip, mark::MarkInstance},
+    marks::{group::Clip, mark::MarkInstance, mark::SceneMark},
     render::order::{SceneDisplayList, SceneDisplayMark},
     scene_graph::SceneGraph,
 };
+use avenger_typst_label::LabelEngine;
 use geo::BoundingRect;
 use geo_svg::{Color, CombineToSVG};
 use geo_types::Geometry;
 use rstar::{Envelope, RTree, RTreeObject, AABB};
 
 use crate::data::{instance_count, Datum, SceneData, SceneDataError};
+use crate::symbol_tree::{
+    symbol_tree_cache_key, symbol_tree_eligible, AdjustedSymbolLayer, CachedSymbolTree,
+};
 use crate::{marks::TextGeometryUtils, shape::ClipArea};
 
 /// One mark instance's hit geometry: every point within its reach of `geometry`.
@@ -48,13 +54,15 @@ impl GeometryInstance {
     }
 }
 
-/// An instance's place in the tree: its index in the tree's draw order, which is its index among
-/// the tree's instances, and its envelope, found once, since the tree asks for it throughout every
-/// build and search.
+/// An instance's place in the tree: its global draw order index, its position in
+/// `SceneGraphRTree::instances`, and its envelope, found once since the tree asks for it
+/// throughout every build and search.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Node {
-    /// Where the instance draws among the tree's instances, bottom first. No two nodes share one.
+    /// Where the instance draws among all instances in the tree, bottom first. No two share one.
     pub(crate) draw_index: usize,
+    /// Position of the instance inside `SceneGraphRTree::instances`.
+    pub(crate) instance_idx: usize,
     pub(crate) envelope: AABB<[f32; 2]>,
 }
 
@@ -66,27 +74,35 @@ impl RTreeObject for Node {
     }
 }
 
-/// Instances' draw indices, by mark path and then instance index.
+/// Instances' positions in `SceneGraphRTree::instances`, by mark path and then instance index.
 type Identities = HashMap<Vec<usize>, HashMap<Option<usize>, usize>>;
 
 #[derive(Debug, Clone)]
 pub struct SceneGraphRTree {
-    /// The R-tree of the instances' places, relative to the scene graph origin
+    /// The R-tree of non-cached instances, relative to the scene graph origin.
     pub(crate) rtree: RTree<Node>,
-    /// The instances, in draw order, bottom first
+    /// Non-cached instances, in draw order, bottom first.
     pub(crate) instances: Vec<GeometryInstance>,
-    /// The envelope of the scene graph, relative to the scene graph origin
-    envelope: AABB<[f32; 2]>,
-    /// Absolute origin of each group
+    /// Global draw index of each entry in `instances`.
+    pub(crate) instance_draw_indices: Vec<usize>,
+    /// Cached, transform-aware symbol layers, in ascending `draw_index_start` order.
+    pub(crate) adjusted_symbols: Vec<AdjustedSymbolLayer>,
+    /// Next global draw index for future `insert()` calls.
+    next_draw_index: usize,
+    /// The envelope of the scene graph, relative to the scene graph origin.
+    pub(crate) envelope: AABB<[f32; 2]>,
+    /// Absolute origin of each group.
     group_origins: HashMap<Vec<usize>, [f32; 2]>,
-    /// Names of each named group
+    /// Names of each named group.
     group_names: HashMap<String, Vec<usize>>,
     /// The clip, in scene coordinates, of each clipped mark, by mark path.
     pub(crate) clips: HashMap<Vec<usize>, Clip>,
     /// Each clip with its path's area resolved, for queries, by mark path.
-    clip_areas: HashMap<Vec<usize>, ClipArea>,
-    /// Each instance's draw index by its identity.
+    pub(crate) clip_areas: HashMap<Vec<usize>, ClipArea>,
+    /// Each regular instance's index in `instances` by its identity.
     identities: Identities,
+    /// Each adjusted symbol layer's index in `adjusted_symbols` by its mark path.
+    symbol_paths: HashMap<Vec<usize>, usize>,
     /// The rows behind the marks' instances, from the build that made the tree.
     data: SceneData,
     /// Whether the tree's scene has drawn a newer graph since the tree was made.
@@ -94,39 +110,54 @@ pub struct SceneGraphRTree {
 }
 
 impl SceneGraphRTree {
+    #[cfg(test)]
     fn new(
         geometries: Vec<GeometryInstance>,
         group_origins: HashMap<Vec<usize>, [f32; 2]>,
         group_names: HashMap<String, Vec<usize>>,
     ) -> Self {
-        // The instances come in draw order, bottom first.
-        let nodes: Vec<Node> = (geometries.iter().enumerate())
-            .map(|(draw_index, instance)| Node {
-                draw_index,
+        let len = geometries.len();
+        let instance_draw_indices: Vec<usize> = (0..len).collect();
+        let nodes: Vec<Node> = geometries
+            .iter()
+            .enumerate()
+            .map(|(idx, instance)| Node {
+                draw_index: idx,
+                instance_idx: idx,
                 envelope: instance.envelope(),
             })
             .collect();
-        let envelope = (nodes.iter())
+        let envelope = nodes
+            .iter()
             .map(|node| node.envelope)
             .reduce(|a, b| a.merged(&b))
             .unwrap_or_else(|| AABB::from_corners([0.0, 0.0], [0.0, 0.0]));
         let mut identities = HashMap::new();
-        for (draw_index, instance) in geometries.iter().enumerate() {
-            identify(&mut identities, instance, draw_index);
+        for (idx, instance) in geometries.iter().enumerate() {
+            identify(&mut identities, instance, idx);
         }
-
         Self {
             rtree: RTree::bulk_load(nodes),
             instances: geometries,
+            instance_draw_indices,
+            adjusted_symbols: Vec::new(),
+            next_draw_index: len,
             envelope,
             group_origins,
             group_names,
             clips: HashMap::new(),
             clip_areas: HashMap::new(),
             identities,
+            symbol_paths: HashMap::new(),
             data: SceneData::new(),
             stale: false,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn symbol_tree_ptr(&self, mark_path: &[usize]) -> Option<*const CachedSymbolTree> {
+        let &layer_idx = self.symbol_paths.get(mark_path)?;
+        Some(Arc::as_ptr(&self.adjusted_symbols[layer_idx].base))
     }
 
     /// Mark the tree stale, as an app does when its scene draws a newer graph and keeps the tree,
@@ -143,10 +174,19 @@ impl SceneGraphRTree {
 
     pub fn from_scene_graph(
         scene_graph: &SceneGraph,
-        text_engine: &avenger_typst_label::LabelEngine,
+        text_engine: &LabelEngine,
+    ) -> SceneGraphRTree {
+        Self::from_scene_graph_reusing(scene_graph, text_engine, None)
+    }
+
+    /// Build a tree for `scene_graph`, reusing cached base symbol trees from `previous`.
+    pub fn from_scene_graph_reusing(
+        scene_graph: &SceneGraph,
+        text_engine: &LabelEngine,
+        previous: Option<&SceneGraphRTree>,
     ) -> SceneGraphRTree {
         let display_list = SceneDisplayList::from_scene_graph(scene_graph);
-        Self::from_display_list(scene_graph, &display_list, text_engine)
+        Self::from_display_list(scene_graph, &display_list, text_engine, previous)
     }
 
     /// The tree of `scene_graph`'s interactive instances, each paired with its row in `data`,
@@ -156,7 +196,17 @@ impl SceneGraphRTree {
     pub fn from_scene_graph_with_data(
         scene_graph: &SceneGraph,
         data: &SceneData,
-        text_engine: &avenger_typst_label::LabelEngine,
+        text_engine: &LabelEngine,
+    ) -> Result<SceneGraphRTree, SceneDataError> {
+        Self::from_scene_graph_with_data_reusing(scene_graph, data, text_engine, None)
+    }
+
+    /// Build a tree with rows from `data`, reusing cached base symbol trees from `previous`.
+    pub fn from_scene_graph_with_data_reusing(
+        scene_graph: &SceneGraph,
+        data: &SceneData,
+        text_engine: &LabelEngine,
+        previous: Option<&SceneGraphRTree>,
     ) -> Result<SceneGraphRTree, SceneDataError> {
         let display_list = SceneDisplayList::from_scene_graph(scene_graph);
         for (name, rows) in data.iter() {
@@ -179,7 +229,7 @@ impl SceneGraphRTree {
                 });
             }
         }
-        let mut tree = Self::from_display_list(scene_graph, &display_list, text_engine);
+        let mut tree = Self::from_display_list(scene_graph, &display_list, text_engine, previous);
         tree.data = data.clone();
         Ok(tree)
     }
@@ -202,45 +252,116 @@ impl SceneGraphRTree {
 
     fn from_display_list(
         scene_graph: &SceneGraph,
-        display_list: &SceneDisplayList,
-        text_engine: &avenger_typst_label::LabelEngine,
-    ) -> SceneGraphRTree {
-        let mut geometry_instances: Vec<GeometryInstance> = vec![];
+        display_list: &SceneDisplayList<'_>,
+        text_engine: &LabelEngine,
+        previous: Option<&SceneGraphRTree>,
+    ) -> Self {
+        let mut instances: Vec<GeometryInstance> = Vec::new();
+        let mut instance_draw_indices: Vec<usize> = Vec::new();
+        let mut nodes: Vec<Node> = Vec::new();
+        let mut adjusted_symbols: Vec<AdjustedSymbolLayer> = Vec::new();
+        let mut symbol_paths: HashMap<Vec<usize>, usize> = HashMap::new();
+        let mut next_draw_index = 0usize;
 
-        // Build geometry in the same global bottom-to-top order used by the
-        // renderer. Z-index is global across the chart; a hierarchy path does
-        // not imply that one mark is visually above another.
+        // Build geometry in the same global bottom-to-top order used by the renderer.
         for item in display_list.ordered_items() {
             let SceneDisplayMark::Borrowed(mark) = &item.mark else {
-                // Group fill/stroke paths were not part of the historical
-                // interaction geometry contract. Keep that behavior while
-                // ordering ordinary primitive marks consistently with render.
                 continue;
             };
-            if item.interactive {
-                geometry_instances.extend(mark.geometry_iter(
-                    item.mark_path.clone(),
-                    item.origin,
-                    text_engine,
-                ));
+            if !item.interactive {
+                continue;
+            }
+            if let SceneMark::Symbol(sym) = mark {
+                if let Some((scale, offset)) = symbol_tree_eligible(sym) {
+                    let key = symbol_tree_cache_key(sym);
+                    let base = adjusted_symbols
+                        .iter()
+                        .find(|layer| layer.cache_key == key)
+                        .or_else(|| {
+                            previous.and_then(|prev| {
+                                prev.adjusted_symbols
+                                    .iter()
+                                    .find(|layer| layer.cache_key == key)
+                            })
+                        })
+                        .map(|layer| layer.base.clone())
+                        .unwrap_or_else(|| Arc::new(CachedSymbolTree::new(sym)));
+                    let layer_idx = adjusted_symbols.len();
+                    let layer_len = base.len;
+                    symbol_paths.insert(item.mark_path.clone(), layer_idx);
+                    adjusted_symbols.push(AdjustedSymbolLayer {
+                        cache_key: key,
+                        base,
+                        name: sym.name.clone(),
+                        mark_path: item.mark_path.clone(),
+                        draw_index_start: next_draw_index,
+                        scale,
+                        translate: [offset[0] + item.origin[0], offset[1] + item.origin[1]],
+                    });
+                    next_draw_index += layer_len;
+                    continue;
+                }
+            }
+            for geometry in mark.geometry_iter(item.mark_path.clone(), item.origin, text_engine) {
+                let instance_idx = instances.len();
+                let draw_index = next_draw_index;
+                next_draw_index += 1;
+                nodes.push(Node {
+                    draw_index,
+                    instance_idx,
+                    envelope: geometry.envelope(),
+                });
+                instance_draw_indices.push(draw_index);
+                instances.push(geometry);
             }
         }
 
-        let mut tree = SceneGraphRTree::new(
-            geometry_instances,
-            scene_graph.group_origins(),
-            scene_graph.group_names(),
-        );
-        tree.clips = display_list
+        let mut envelope = nodes
+            .iter()
+            .map(|node| node.envelope)
+            .reduce(|a, b| a.merged(&b));
+        for layer in &adjusted_symbols {
+            if let Some(layer_env) = layer.screen_envelope() {
+                envelope = Some(match envelope {
+                    Some(cur) => cur.merged(&layer_env),
+                    None => layer_env,
+                });
+            }
+        }
+        let envelope = envelope.unwrap_or_else(|| AABB::from_corners([0.0, 0.0], [0.0, 0.0]));
+
+        let mut identities = HashMap::new();
+        for (idx, instance) in instances.iter().enumerate() {
+            identify(&mut identities, instance, idx);
+        }
+
+        let clips: HashMap<Vec<usize>, Clip> = display_list
             .items
             .iter()
             .filter(|item| !matches!(item.clip, Clip::None))
             .map(|item| (item.mark_path.clone(), item.clip.clone()))
             .collect();
-        tree.clip_areas = (tree.clips.iter())
+        let clip_areas = clips
+            .iter()
             .map(|(path, clip)| (path.clone(), ClipArea::new(clip)))
             .collect();
-        tree
+
+        Self {
+            rtree: RTree::bulk_load(nodes),
+            instances,
+            instance_draw_indices,
+            adjusted_symbols,
+            next_draw_index,
+            envelope,
+            group_origins: scene_graph.group_origins(),
+            group_names: scene_graph.group_names(),
+            clips,
+            clip_areas,
+            identities,
+            symbol_paths,
+            data: SceneData::new(),
+            stale: false,
+        }
     }
 
     /// Returns the envelope of the entire tree
@@ -264,11 +385,21 @@ impl SceneGraphRTree {
     /// Returns the number of objects in the r-tree
     pub fn size(&self) -> usize {
         self.instances.len()
+            + self
+                .adjusted_symbols
+                .iter()
+                .map(|layer| layer.base.len)
+                .sum::<usize>()
     }
 
     /// The tree's instances, in draw order, bottom first.
-    pub fn iter(&self) -> impl Iterator<Item = &GeometryInstance> + '_ {
-        self.instances.iter()
+    pub fn iter(&self) -> impl Iterator<Item = Cow<'_, GeometryInstance>> + '_ {
+        TreeIter {
+            tree: self,
+            regular_pos: 0,
+            layer_idx: 0,
+            local_idx: 0,
+        }
     }
 
     /// The clip of the mark at `mark_path`, with its path's area resolved.
@@ -279,23 +410,33 @@ impl SceneGraphRTree {
 
     /// The tree's instance with `mark`'s mark path and instance index, or `None` when the tree
     /// holds no such instance.
-    pub fn instance(&self, mark: &MarkInstance) -> Option<&GeometryInstance> {
-        let draw_index = self
+    pub fn instance(&self, mark: &MarkInstance) -> Option<Cow<'_, GeometryInstance>> {
+        if let Some(instance_idx) = self
             .identities
-            .get(mark.mark_path.as_slice())?
-            .get(&mark.instance_index)?;
-        self.instances.get(*draw_index)
+            .get(mark.mark_path.as_slice())
+            .and_then(|by_index| by_index.get(&mark.instance_index))
+        {
+            return self.instances.get(*instance_idx).map(Cow::Borrowed);
+        }
+        let &layer_idx = self.symbol_paths.get(mark.mark_path.as_slice())?;
+        self.adjusted_symbols[layer_idx]
+            .instance_by_index(mark.instance_index)
+            .map(Cow::Owned)
     }
 
     /// Insert a new geometry instance into the tree, above the instances it holds
     pub fn insert(&mut self, geometry: GeometryInstance) {
+        let draw_index = self.next_draw_index;
+        self.next_draw_index += 1;
+        let instance_idx = self.instances.len();
         let node = Node {
-            draw_index: self.instances.len(),
+            draw_index,
+            instance_idx,
             envelope: geometry.envelope(),
         };
-        // Update the envelope to include the new geometry
         self.envelope = self.envelope.merged(&node.envelope);
-        identify(&mut self.identities, &geometry, node.draw_index);
+        identify(&mut self.identities, &geometry, instance_idx);
+        self.instance_draw_indices.push(draw_index);
         self.instances.push(geometry);
         self.rtree.insert(node);
     }
@@ -322,11 +463,61 @@ impl SceneGraphRTree {
     }
 }
 
-/// Record `instance`'s draw index in `identities`, by its mark path and instance index. A later
-/// instance with the same identity replaces it.
-fn identify(identities: &mut Identities, instance: &GeometryInstance, draw_index: usize) {
+struct TreeIter<'a> {
+    tree: &'a SceneGraphRTree,
+    regular_pos: usize,
+    layer_idx: usize,
+    local_idx: usize,
+}
+
+impl<'a> Iterator for TreeIter<'a> {
+    type Item = Cow<'a, GeometryInstance>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let next_reg = self
+            .tree
+            .instance_draw_indices
+            .get(self.regular_pos)
+            .copied();
+        let next_sym = self
+            .tree
+            .adjusted_symbols
+            .get(self.layer_idx)
+            .map(|layer| layer.draw_index_start + self.local_idx);
+        match (next_reg, next_sym) {
+            (Some(r), Some(s)) if r <= s => {
+                let pos = self.regular_pos;
+                self.regular_pos += 1;
+                Some(Cow::Borrowed(&self.tree.instances[pos]))
+            }
+            (Some(_), Some(_)) | (None, Some(_)) => {
+                let layer_idx = self.layer_idx;
+                let local_idx = self.local_idx;
+                self.local_idx += 1;
+                if self.local_idx >= self.tree.adjusted_symbols[layer_idx].base.len {
+                    self.layer_idx += 1;
+                    self.local_idx = 0;
+                }
+                Some(Cow::Owned(
+                    self.tree.adjusted_symbols[layer_idx].materialize(local_idx),
+                ))
+            }
+            (Some(_), None) => {
+                let pos = self.regular_pos;
+                self.regular_pos += 1;
+                Some(Cow::Borrowed(&self.tree.instances[pos]))
+            }
+            (None, None) => None,
+        }
+    }
+}
+
+/// Record `instance`'s index in `SceneGraphRTree::instances`, by its mark path and instance index.
+/// A later instance with the same identity replaces it.
+fn identify(identities: &mut Identities, instance: &GeometryInstance, instance_idx: usize) {
     let mark = &instance.mark_instance;
-    (identities.entry(mark.mark_path.clone()).or_default()).insert(mark.instance_index, draw_index);
+    (identities.entry(mark.mark_path.clone()).or_default())
+        .insert(mark.instance_index, instance_idx);
 }
 
 pub trait EnvelopeUtils {
@@ -752,5 +943,342 @@ mod tests {
             Relation::Intersects,
         );
         assert_eq!(indices(&tree, &query), [Some(0)]);
+    }
+
+    #[test]
+    fn adjusted_symbol_tree_matches_direct_scene_and_reuses_base_cache() {
+        use avenger_common::types::{LinearScaleAdjustment, SymbolShape};
+        use avenger_scenegraph::marks::symbol::SceneSymbolMark;
+
+        let count = 120usize;
+        let base_xs: Vec<f32> = (0..count).map(|i| 10.0 + (i % 12) as f32 * 8.0).collect();
+        let base_ys: Vec<f32> = (0..count).map(|i| 10.0 + (i / 12) as f32 * 8.0).collect();
+        let sizes: Vec<f32> = (0..count)
+            .map(|i| if i % 3 == 0 { 100.0 } else { 36.0 })
+            .collect();
+        let angles: Vec<f32> = (0..count).map(|i| (i % 4) as f32 * 22.5).collect();
+        let shape_idx: Vec<usize> = (0..count).map(|i| i % 2).collect();
+        let stroke_w: Vec<f32> = (0..count)
+            .map(|i| if i % 5 == 0 { 2.0 } else { 0.0 })
+            .collect();
+        let shapes = vec![
+            SymbolShape::Circle,
+            SymbolShape::from_vega_str("square").unwrap(),
+        ];
+
+        let x_adj = LinearScaleAdjustment {
+            scale: 1.5,
+            offset: -10.0,
+        };
+        let y_adj = LinearScaleAdjustment {
+            scale: -0.8,
+            offset: 120.0,
+        };
+        let origin = [15.0, 12.0];
+        let clip = Clip::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 140.0,
+            height: 110.0,
+        };
+
+        let make_scene = |xs: Vec<f32>,
+                          ys: Vec<f32>,
+                          x_adjustment: Option<LinearScaleAdjustment>,
+                          y_adjustment: Option<LinearScaleAdjustment>,
+                          orig: [f32; 2],
+                          group_clip: Clip| {
+            let under = SceneRectMark {
+                name: "under".into(),
+                x: 20.0.into(),
+                y: 20.0.into(),
+                width: Some(80.0.into()),
+                height: Some(80.0.into()),
+                ..Default::default()
+            };
+            let sym = SceneSymbolMark {
+                name: "pts".into(),
+                len: count as u32,
+                shapes: shapes.clone(),
+                shape_index: shape_idx.clone().into(),
+                x: xs.into(),
+                y: ys.into(),
+                size: sizes.clone().into(),
+                angle: angles.clone().into(),
+                stroke_width: stroke_w.clone().into(),
+                clip: true,
+                x_adjustment,
+                y_adjustment,
+                ..Default::default()
+            };
+            let over = SceneRectMark {
+                name: "over".into(),
+                x: 110.0.into(),
+                y: 40.0.into(),
+                width: Some(25.0.into()),
+                height: Some(25.0.into()),
+                ..Default::default()
+            };
+            SceneGraph {
+                marks: vec![
+                    under.into(),
+                    SceneGroup {
+                        origin: orig,
+                        clip: group_clip,
+                        marks: vec![sym.into()],
+                        ..Default::default()
+                    }
+                    .into(),
+                    over.into(),
+                ],
+                width: 200.0,
+                height: 200.0,
+                origin: [0.0, 0.0],
+            }
+        };
+
+        let engine = bundled_label_engine();
+        let base_scene = make_scene(
+            base_xs.clone(),
+            base_ys.clone(),
+            None,
+            None,
+            [5.0, 5.0],
+            clip.clone(),
+        );
+        let base_tree = SceneGraphRTree::from_scene_graph_reusing(&base_scene, &engine, None);
+        let p0 = base_tree.symbol_tree_ptr(&[1, 0]).unwrap();
+
+        let adj_scene = make_scene(
+            base_xs.clone(),
+            base_ys.clone(),
+            Some(x_adj),
+            Some(y_adj),
+            origin,
+            clip.clone(),
+        );
+        let adj_tree =
+            SceneGraphRTree::from_scene_graph_reusing(&adj_scene, &engine, Some(&base_tree));
+
+        // Base symbol tree is reused across adjustment/origin/clip changes.
+        let p1 = adj_tree.symbol_tree_ptr(&[1, 0]).unwrap();
+        assert_eq!(p0, p1);
+
+        // Changing base data invalidates the cached symbol tree.
+        let mut modified_xs = base_xs.clone();
+        modified_xs[0] += 1.0;
+        let mod_scene = make_scene(
+            modified_xs,
+            base_ys.clone(),
+            Some(x_adj),
+            Some(y_adj),
+            origin,
+            clip.clone(),
+        );
+        let mod_tree =
+            SceneGraphRTree::from_scene_graph_reusing(&mod_scene, &engine, Some(&adj_tree));
+        assert_ne!(mod_tree.symbol_tree_ptr(&[1, 0]).unwrap(), p1);
+
+        // Build an uncached ground-truth reference directly from `geometry_iter` (no
+        // `AdjustedSymbolLayer`) so parity is verified against the regular `RTree<Node>` path.
+        let direct_xs: Vec<f32> = base_xs
+            .iter()
+            .map(|x| x * x_adj.scale + x_adj.offset)
+            .collect();
+        let direct_ys: Vec<f32> = base_ys
+            .iter()
+            .map(|y| y * y_adj.scale + y_adj.offset)
+            .collect();
+        let expected_scene = make_scene(direct_xs, direct_ys, None, None, origin, clip);
+        let expected_tree = {
+            let dl = SceneDisplayList::from_scene_graph(&expected_scene);
+            let mut geoms = Vec::new();
+            for item in dl.ordered_items() {
+                if let SceneDisplayMark::Borrowed(mark) = &item.mark {
+                    if item.interactive {
+                        geoms.extend(mark.geometry_iter(
+                            item.mark_path.clone(),
+                            item.origin,
+                            &engine,
+                        ));
+                    }
+                }
+            }
+            let mut tree = SceneGraphRTree::new(
+                geoms,
+                expected_scene.group_origins(),
+                expected_scene.group_names(),
+            );
+            tree.clips = dl
+                .items
+                .iter()
+                .filter(|item| !matches!(item.clip, Clip::None))
+                .map(|item| (item.mark_path.clone(), item.clip.clone()))
+                .collect();
+            tree.clip_areas = tree
+                .clips
+                .iter()
+                .map(|(path, clip)| (path.clone(), ClipArea::new(clip)))
+                .collect();
+            tree
+        };
+
+        assert_eq!(adj_tree.size(), expected_tree.size());
+        let env_a = adj_tree.envelope();
+        let env_b = expected_tree.envelope();
+        // `adj_tree.envelope()` uses `max_half_ext` conservatively, so it encloses `expected_tree`.
+        for i in 0..2 {
+            assert!(
+                env_a.lower()[i] <= env_b.lower()[i] + 1e-3,
+                "axis {i} lower: {} > {}",
+                env_a.lower()[i],
+                env_b.lower()[i]
+            );
+            assert!(
+                env_a.upper()[i] + 1e-3 >= env_b.upper()[i],
+                "axis {i} upper: {} < {}",
+                env_a.upper()[i],
+                env_b.upper()[i]
+            );
+        }
+
+        // Compare `instance()` lookup across mark paths and symbol indices.
+        for idx in [0usize, 1, 37, 119] {
+            let mark = MarkInstance {
+                name: "pts".into(),
+                mark_path: vec![1, 0],
+                instance_index: Some(idx),
+            };
+            let a = adj_tree.instance(&mark).unwrap();
+            let b = expected_tree.instance(&mark).unwrap();
+            assert_eq!(a.radius, b.radius);
+            assert_eq!(a.margin, b.margin);
+            assert_eq!(a.geometry.bounding_rect(), b.geometry.bounding_rect());
+        }
+
+        // Compare representative queries (including z-order interleaving, Disjoint, Point limit(1),
+        // and Nearest across all three metrics).
+        let id_list = |t: &SceneGraphRTree, q: &Query| -> Vec<(Vec<usize>, Option<usize>)> {
+            t.query(q)
+                .into_iter()
+                .map(|g| {
+                    (
+                        g.mark_instance.mark_path.clone(),
+                        g.mark_instance.instance_index,
+                    )
+                })
+                .collect()
+        };
+        let q_rect = Query::new(
+            QueryShape::Rect {
+                min: [25.0, 30.0],
+                max: [130.0, 100.0],
+            },
+            Relation::Intersects,
+        )
+        .extent(Extent::Drawn);
+        assert_eq!(
+            id_list(&adj_tree, &q_rect),
+            id_list(&expected_tree, &q_rect)
+        );
+        let q_poly = Query::new(
+            QueryShape::Polygon {
+                contours: vec![vec![[30.0, 30.0], [120.0, 40.0], [80.0, 110.0]]],
+                fill_rule: FillRule::NonZero,
+            },
+            Relation::CoveredBy,
+        )
+        .extent(Extent::Drawn);
+        assert_eq!(
+            id_list(&adj_tree, &q_poly),
+            id_list(&expected_tree, &q_poly)
+        );
+
+        let q_disjoint = Query::new(
+            QueryShape::Rect {
+                min: [60.0, 60.0],
+                max: [90.0, 90.0],
+            },
+            Relation::Disjoint,
+        );
+        assert_eq!(
+            id_list(&adj_tree, &q_disjoint),
+            id_list(&expected_tree, &q_disjoint)
+        );
+
+        for pt in [[120.0, 50.0], [60.0, 60.0], [160.0, 60.0], [25.0, 25.0]] {
+            let q_pt = Query::new(QueryShape::Point(pt), Relation::Intersects).limit(1);
+            assert_eq!(id_list(&adj_tree, &q_pt), id_list(&expected_tree, &q_pt));
+        }
+
+        for metric in [
+            crate::query::Metric::Euclidean,
+            crate::query::Metric::AlongX,
+            crate::query::Metric::AlongY,
+        ] {
+            let a: Vec<_> = adj_tree
+                .nearest(Nearest::new([70.0, 65.0], 50.0).metric(metric))
+                .take(5)
+                .map(|n| {
+                    (
+                        n.instance.mark_instance.mark_path.clone(),
+                        n.instance.mark_instance.instance_index,
+                    )
+                })
+                .collect();
+            let b: Vec<_> = expected_tree
+                .nearest(Nearest::new([70.0, 65.0], 50.0).metric(metric))
+                .take(5)
+                .map(|n| {
+                    (
+                        n.instance.mark_instance.mark_path.clone(),
+                        n.instance.mark_instance.instance_index,
+                    )
+                })
+                .collect();
+            assert_eq!(a, b);
+        }
+
+        // Edge case: NaN coordinate and shorter `indices` slice never panic or leak into Disjoint.
+        let mut nan_xs = base_xs.clone();
+        nan_xs[0] = f32::NAN;
+        let sub_indices: Vec<usize> = (0..105).collect();
+        let edge_scene = SceneGraph {
+            width: 200.0,
+            height: 200.0,
+            origin: [0.0, 0.0],
+            marks: vec![SceneSymbolMark {
+                name: "edge".into(),
+                len: count as u32,
+                shapes,
+                shape_index: shape_idx.into(),
+                x: nan_xs.into(),
+                y: base_ys.into(),
+                size: sizes.into(),
+                angle: angles.into(),
+                stroke_width: stroke_w.into(),
+                indices: Some(Arc::new(sub_indices)),
+                ..Default::default()
+            }
+            .into()],
+        };
+        let edge_tree = SceneGraphRTree::from_scene_graph(&edge_scene, &engine);
+        assert_eq!(edge_tree.size(), 105);
+        assert!(!id_list(&edge_tree, &q_disjoint)
+            .iter()
+            .any(|(_, idx)| *idx == Some(0)));
+        assert!(!id_list(&edge_tree, &q_rect)
+            .iter()
+            .any(|(_, idx)| *idx == Some(0)));
+        assert!(edge_tree
+            .nearest(Nearest::new([20.0, 20.0], 200.0))
+            .all(|n| n.instance.mark_instance.instance_index != Some(0)));
+        assert!(edge_tree
+            .instance(&MarkInstance {
+                name: "edge".into(),
+                mark_path: vec![0],
+                instance_index: Some(110),
+            })
+            .is_none());
     }
 }

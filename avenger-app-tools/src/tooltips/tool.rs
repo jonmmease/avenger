@@ -295,7 +295,7 @@ impl<State: 'static> Tooltips<State> {
                         TooltipAnchor::Pointer => Placement::AtPointer(pointer),
                     };
                     let mut marks: Vec<SceneMark> = Vec::new();
-                    if let Some(outline) = highlight(instance, tree.clip(&mark.mark_path), style) {
+                    if let Some(outline) = highlight(&instance, tree.clip(&mark.mark_path), style) {
                         marks.push(outline.into());
                     }
                     let pointer_offset = card.surface.pointer_offset;
