@@ -1201,7 +1201,7 @@ fn point_reach(rows: &LayerRows) -> Result<Option<Reach>> {
     }
     let sizes = rows.alternatives(Channel::Size, &numbers)?;
     let size = match sizes.is_empty() {
-        true => style_number(rows.style, Property::Size),
+        true => rows.style.number(Property::Size).unwrap_or(30.0),
         false => (sizes.iter())
             .flat_map(|sizes| sizes.as_vec(rows.len(), None))
             .fold(0.0, f32::max),

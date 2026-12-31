@@ -514,3 +514,287 @@ fn same_leaf_values_and_unwrap_struct_column_edge_cases() {
     let unwrapped = super::unwrap_struct_column(&dict_struct).expect("unwrapped struct");
     assert_eq!(unwrapped.as_struct_opt().unwrap().num_columns(), 2);
 }
+
+fn bar_data() -> RecordBatch {
+    RecordBatch::try_from_iter([
+        (
+            "cat",
+            Arc::new(StringArray::from(vec!["A", "B", "C", "D", "E"])) as ArrayRef,
+        ),
+        (
+            "series",
+            Arc::new(StringArray::from(vec!["S1", "S2", "S1", "S2", "S1"])),
+        ),
+        (
+            "val",
+            Arc::new(Float64Array::from(vec![10.0, 20.0, 15.0, 25.0, 12.0])),
+        ),
+    ])
+    .unwrap()
+}
+
+fn legend_symbols(guide: &LegendGuide) -> Vec<avenger_scenegraph::marks::symbol::SceneSymbolMark> {
+    use avenger_scenegraph::marks::mark::SceneMark;
+    fn walk(
+        group: &avenger_scenegraph::marks::group::SceneGroup,
+        out: &mut Vec<avenger_scenegraph::marks::symbol::SceneSymbolMark>,
+    ) {
+        for mark in &group.marks {
+            match mark {
+                SceneMark::Group(group) => walk(group, out),
+                SceneMark::Symbol(symbol) => out.push(symbol.clone()),
+                _ => {}
+            }
+        }
+    }
+    let LegendGuide::Legend(legend) = guide else {
+        panic!("expected symbol legend");
+    };
+    let mut out = Vec::new();
+    walk(&legend.marks(400.0).group, &mut out);
+    out
+}
+
+fn to_hex(color: &avenger_color::ColorOrGradient) -> String {
+    let avenger_color::ColorOrGradient::Color([r, g, b, _]) = color else {
+        panic!("expected solid color, got {color:?}");
+    };
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        (r.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (g.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (b.clamp(0.0, 1.0) * 255.0).round() as u8,
+    )
+}
+
+#[test]
+fn pattern_legend_swatch_styling() {
+    let fill_hex = |s: &avenger_scenegraph::marks::symbol::SceneSymbolMark| {
+        to_hex(&s.fill.as_vec(1, s.indices.as_ref())[0])
+    };
+    let stroke_hex = |s: &avenger_scenegraph::marks::symbol::SceneSymbolMark| {
+        to_hex(&s.stroke.as_vec(1, s.indices.as_ref())[0])
+    };
+    let stroke_width = |s: &avenger_scenegraph::marks::symbol::SceneSymbolMark| {
+        s.stroke_width.as_vec(1, s.indices.as_ref())[0]
+    };
+    let size = |s: &avenger_scenegraph::marks::symbol::SceneSymbolMark| {
+        s.size.as_vec(1, s.indices.as_ref())[0]
+    };
+    let alpha = |s: &avenger_scenegraph::marks::symbol::SceneSymbolMark| {
+        let avenger_color::ColorOrGradient::Color([_, _, _, a]) =
+            s.fill.as_vec(1, s.indices.as_ref())[0]
+        else {
+            panic!("expected solid color");
+        };
+        a
+    };
+    let legends_of = |chart: &Chart| {
+        with_guides(chart, |guides, _| {
+            guides
+                .legends
+                .iter()
+                .map(|slot| legend_symbols(&slot.guide))
+                .collect::<Vec<_>>()
+        })
+    };
+
+    // 1. Bare `pattern`: keeps default mark fill (#4c78a8) and pattern swatch size (196).
+    let bare = Chart::builder(Plot::cartesian([CartesianLayer::bar(
+        bar_data(),
+        BarMark::builder().x("cat").y("val").pattern("cat"),
+    )]))
+    .build()
+    .unwrap();
+    let legends = legends_of(&bare);
+    assert_eq!(legends.len(), 1);
+    for s in &legends[0] {
+        assert_eq!(fill_hex(s), "#4c78a8");
+        assert_eq!(size(s), 196.0);
+    }
+
+    // 2. Constant `color` + `pattern`: keeps constant red fill and size 196.
+    let constant_color = Chart::builder(Plot::cartesian([CartesianLayer::bar(
+        bar_data(),
+        BarMark::builder()
+            .x("cat")
+            .y("val")
+            .color(Encoding::direct_value("#e45756"))
+            .pattern("series"),
+    )]))
+    .build()
+    .unwrap();
+    let legends = legends_of(&constant_color);
+    assert_eq!(legends.len(), 1);
+    for s in &legends[0] {
+        assert_eq!(fill_hex(s), "#e45756");
+        assert_eq!(size(s), 196.0);
+    }
+
+    // 3. Separate `color` & `pattern`: color keeps tableau10 / size 30; pattern gets neutral swatch.
+    let separate = Chart::builder(Plot::cartesian([CartesianLayer::bar(
+        bar_data(),
+        BarMark::builder()
+            .x("cat")
+            .y("val")
+            .color("cat")
+            .pattern("series"),
+    )]))
+    .build()
+    .unwrap();
+    let legends = legends_of(&separate);
+    assert_eq!(legends.len(), 2);
+    assert_eq!(fill_hex(&legends[0][0]), "#4c78a8");
+    assert_eq!(size(&legends[0][0]), 30.0);
+    for s in &legends[1] {
+        assert_eq!(fill_hex(s), "#d9d9d9");
+        assert_eq!(stroke_hex(s), "#888888");
+        assert_eq!(stroke_width(s), 1.0);
+        assert_eq!(size(s), 196.0);
+    }
+
+    // 4. Merged `color` + `pattern` on same field: keeps series colors and size 196.
+    let merged = Chart::builder(Plot::cartesian([CartesianLayer::bar(
+        bar_data(),
+        BarMark::builder()
+            .x("cat")
+            .y("val")
+            .color("series")
+            .pattern("series"),
+    )]))
+    .build()
+    .unwrap();
+    let legends = legends_of(&merged);
+    assert_eq!(legends.len(), 1);
+    assert_eq!(fill_hex(&legends[0][0]), "#4c78a8");
+    assert_eq!(fill_hex(&legends[0][1]), "#f58518");
+    for s in &legends[0] {
+        assert_eq!(size(s), 196.0);
+    }
+
+    // 5. Merged non-color (`shape`) + `pattern` with separate `color`: neutral swatch from pattern node.
+    let merged_shape = Chart::builder(Plot::cartesian([CartesianLayer::symbol(
+        bar_data(),
+        SymbolMark::builder()
+            .x("cat")
+            .y("val")
+            .color("cat")
+            .shape("series")
+            .pattern("series"),
+    )]))
+    .build()
+    .unwrap();
+    let legends = legends_of(&merged_shape);
+    assert_eq!(legends.len(), 2);
+    for s in &legends[1] {
+        assert_eq!(fill_hex(s), "#d9d9d9");
+        assert_eq!(stroke_hex(s), "#888888");
+        assert_eq!(stroke_width(s), 1.0);
+        assert_eq!(size(s), 196.0);
+    }
+
+    // 6. Constant `fill` overriding data-encoded `color`: pattern legend keeps constant fill.
+    let constant_fill = Chart::builder(Plot::cartesian([CartesianLayer::bar(
+        bar_data(),
+        BarMark::builder()
+            .x("cat")
+            .y("val")
+            .color("cat")
+            .fill(Encoding::direct_value("#e45756"))
+            .pattern("series"),
+    )]))
+    .build()
+    .unwrap();
+    let legends = legends_of(&constant_fill);
+    assert_eq!(legends.len(), 2);
+    for s in &legends[1] {
+        assert_eq!(fill_hex(s), "#e45756");
+    }
+
+    // 7. Unfilled symbol: transparent with `color`, neutral with explicit `fill`.
+    let unfilled_color = Chart::builder(Plot::cartesian([CartesianLayer::symbol(
+        bar_data(),
+        SymbolMark::builder()
+            .x("cat")
+            .y("val")
+            .filled(false)
+            .color("cat")
+            .pattern("series"),
+    )]))
+    .build()
+    .unwrap();
+    let legends = legends_of(&unfilled_color);
+    assert_eq!(legends.len(), 2);
+    for s in &legends[1] {
+        assert_eq!(alpha(s), 0.0);
+    }
+
+    let unfilled_fill = Chart::builder(Plot::cartesian([CartesianLayer::symbol(
+        bar_data(),
+        SymbolMark::builder()
+            .x("cat")
+            .y("val")
+            .filled(false)
+            .fill("cat")
+            .pattern("series"),
+    )]))
+    .build()
+    .unwrap();
+    let legends = legends_of(&unfilled_fill);
+    assert_eq!(legends.len(), 2);
+    for s in &legends[1] {
+        assert_eq!(fill_hex(s), "#d9d9d9");
+        assert_eq!(stroke_hex(s), "#888888");
+    }
+
+    // 8. Constant `size` uses max(swatch_size, mark_size).
+    for (mark_size, expected) in [(400.0, 400.0), (16.0, 196.0)] {
+        let sized = Chart::builder(Plot::cartesian([CartesianLayer::symbol(
+            bar_data(),
+            SymbolMark::builder()
+                .x("cat")
+                .y("val")
+                .size(Encoding::direct_value(mark_size))
+                .pattern("series"),
+        )]))
+        .build()
+        .unwrap();
+        let legends = legends_of(&sized);
+        assert_eq!(legends.len(), 1);
+        for s in &legends[0] {
+            assert_eq!(size(s), expected);
+        }
+    }
+
+    // 9. NULL category variant keeps neutral swatch fill and stroke instead of default mark color.
+    let null_data = RecordBatch::try_from_iter([
+        (
+            "cat",
+            Arc::new(StringArray::from(vec![Some("A"), None, Some("B")])) as ArrayRef,
+        ),
+        (
+            "series",
+            Arc::new(StringArray::from(vec!["S1", "S2", "S1"])),
+        ),
+        ("val", Arc::new(Float64Array::from(vec![10.0, 20.0, 15.0]))),
+    ])
+    .unwrap();
+    let with_null = Chart::builder(Plot::cartesian([CartesianLayer::bar(
+        null_data,
+        BarMark::builder()
+            .x("cat")
+            .y("val")
+            .color("series")
+            .pattern("cat"),
+    )]))
+    .build()
+    .unwrap();
+    let legends = legends_of(&with_null);
+    assert_eq!(legends.len(), 2);
+    assert_eq!(legends[1].len(), 3);
+    for s in &legends[1] {
+        assert_eq!(fill_hex(s), "#d9d9d9");
+        assert_eq!(stroke_hex(s), "#888888");
+        assert_eq!(stroke_width(s), 1.0);
+    }
+}

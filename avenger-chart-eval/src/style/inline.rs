@@ -350,18 +350,43 @@ pub const STYLE_FIELDS: &[(&str, &[Element], &[&str])] = &[
     ),
 ];
 
-/// The values of a range as CSS text: strings as they are, such as colors and shape names,
-/// numbers as numbers, and lists, such as dashes, as their numbers apart by spaces.
-fn css_items(values: &arrow::array::ArrayRef) -> Vec<String> {
+/// The values of a range as a style `Value::List`: colors parsed as `Value::Color`, numbers as
+/// `Value::Numeric`, lists such as dashes as `Value::Sequence`, and other strings preserved
+/// verbatim as `Value::String`.
+fn range_value(values: &arrow::array::ArrayRef) -> Option<avenger_style::Value> {
     use arrow::{
         array::{Array, AsArray},
-        datatypes::DataType,
+        datatypes::{DataType, Float64Type},
     };
+    use avenger_style::{
+        values::{Calc, Unit},
+        Value,
+    };
+
+    if values.is_empty() {
+        return None;
+    }
+    fn leaf(mut dt: &DataType) -> &DataType {
+        while let DataType::Dictionary(_, value) = dt {
+            dt = value;
+        }
+        dt
+    }
     let text = |values: &arrow::array::ArrayRef| -> Vec<String> {
         let values = arrow::compute::cast(values, &DataType::Utf8).expect("a range casts to text");
         let strings = values.as_string::<i32>();
         (0..strings.len())
             .map(|index| strings.value(index).to_string())
+            .collect()
+    };
+    let numeric_values = |values: &arrow::array::ArrayRef| -> Vec<Value> {
+        let values =
+            arrow::compute::cast(values, &DataType::Float64).expect("a numeric range casts to f64");
+        values
+            .as_primitive::<Float64Type>()
+            .iter()
+            .flatten()
+            .map(|value| Value::Numeric(Calc::Leaf(value as f32, Unit::Number)))
             .collect()
     };
     let list = |index: usize| -> arrow::array::ArrayRef {
@@ -371,13 +396,31 @@ fn css_items(values: &arrow::array::ArrayRef) -> Vec<String> {
             _ => values.as_fixed_size_list().value(index),
         }
     };
-    match values.data_type() {
+    let items = match values.data_type() {
         DataType::List(_) | DataType::LargeList(_) | DataType::FixedSizeList(..) => (0..values
             .len())
-            .map(|index| text(&list(index)).join(" "))
+            .map(|index| {
+                let inner = list(index);
+                let parts = if leaf(inner.data_type()).is_numeric() {
+                    numeric_values(&inner)
+                } else {
+                    text(&inner).into_iter().map(Value::String).collect()
+                };
+                Value::Sequence(parts)
+            })
             .collect(),
-        _ => text(values),
-    }
+        dt if leaf(dt).is_numeric() => numeric_values(values),
+        dt if leaf(dt).is_string() => text(values)
+            .into_iter()
+            .map(|item| {
+                Property::Color
+                    .parse_value(&item)
+                    .unwrap_or(Value::String(item))
+            })
+            .collect(),
+        _ => text(values).into_iter().map(Value::String).collect(),
+    };
+    Some(Value::List(items))
 }
 
 /// A style tree under construction, with a warning for each style field whose text is not a value
@@ -1250,8 +1293,9 @@ pub(crate) fn scale(
     match &spec.range {
         Some(proto::scale::Range::Scheme(palette)) => set(tree, node, Property::Scheme, palette),
         Some(proto::scale::Range::Values(values)) => {
-            let items = css_items(&chart.list_elements(values));
-            set(tree, node, Property::Range, &items.join(", "));
+            if let Some(value) = range_value(&chart.list_elements(values)) {
+                tree.set_inline(node, Property::Range, value);
+            }
         }
         None => {}
     }
@@ -1561,4 +1605,79 @@ pub(crate) fn text_box(tree: &mut Styled, node: NodeId, p: &proto::TextBox) {
         },
     );
     keyword(tree, node, Property::TextAlign, text_align(p.text_align));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use arrow::{
+        array::{ArrayRef, Float64Array, ListArray, StringArray},
+        datatypes::Float64Type,
+    };
+    use avenger_style::{
+        values::{Calc, Unit},
+        Value,
+    };
+
+    use super::range_value;
+
+    #[test]
+    fn range_value_preserves_patterns_colors_numbers_and_dash_lists() {
+        let patterns: ArrayRef = Arc::new(StringArray::from(vec![
+            "none",
+            "dots 2",
+            "diagonal-down; ink auto 0.35",
+            "stripes 45 8 1.5 + stripes -45 8 1.5; ink rgba(26, 51, 153, 0.5) 1; anchor mark",
+        ]));
+        assert_eq!(
+            range_value(&patterns),
+            Some(Value::List(vec![
+                Value::String("none".into()),
+                Value::String("dots 2".into()),
+                Value::String("diagonal-down; ink auto 0.35".into()),
+                Value::String(
+                    "stripes 45 8 1.5 + stripes -45 8 1.5; ink rgba(26, 51, 153, 0.5) 1; anchor mark"
+                        .into()
+                ),
+            ]))
+        );
+
+        let colors: ArrayRef =
+            Arc::new(StringArray::from(vec!["#4c78a8", "rgb(255, 0, 0)", "navy"]));
+        let Some(Value::List(items)) = range_value(&colors) else {
+            panic!("expected color list");
+        };
+        assert_eq!(items.len(), 3);
+        assert!(items.iter().all(|item| matches!(item, Value::Color(_))));
+
+        let numbers: ArrayRef = Arc::new(Float64Array::from(vec![0.3, 0.8]));
+        assert_eq!(
+            range_value(&numbers),
+            Some(Value::List(vec![
+                Value::Numeric(Calc::Leaf(0.3, Unit::Number)),
+                Value::Numeric(Calc::Leaf(0.8, Unit::Number)),
+            ]))
+        );
+
+        let dashes: ArrayRef = Arc::new(ListArray::from_iter_primitive::<Float64Type, _, _>([
+            Some(vec![]),
+            Some(vec![Some(1.0), Some(0.0)]),
+            Some(vec![Some(4.0), Some(2.0)]),
+        ]));
+        assert_eq!(
+            range_value(&dashes),
+            Some(Value::List(vec![
+                Value::Sequence(vec![]),
+                Value::Sequence(vec![
+                    Value::Numeric(Calc::Leaf(1.0, Unit::Number)),
+                    Value::Numeric(Calc::Leaf(0.0, Unit::Number)),
+                ]),
+                Value::Sequence(vec![
+                    Value::Numeric(Calc::Leaf(4.0, Unit::Number)),
+                    Value::Numeric(Calc::Leaf(2.0, Unit::Number)),
+                ]),
+            ]))
+        );
+    }
 }

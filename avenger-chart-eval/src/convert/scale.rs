@@ -416,8 +416,8 @@ pub(crate) fn range(
     Some(ScaleRange::Colors { colors, space })
 }
 
-/// The items of a computed `range` as a range: colors, numbers, names such as shapes, or dashes,
-/// by the kind of the first item.
+/// The items of a computed `range` as a range: colors, dashes, numbers, or strings such as
+/// shapes and patterns, by the kind of the items.
 fn range_values(items: &[Computed]) -> Option<ScaleRange> {
     let color = |item: &Computed| match item {
         Computed::Color(color) | Computed::CurrentColor { color, .. } => Some(*color),
@@ -430,6 +430,17 @@ fn range_values(items: &[Computed]) -> Option<ScaleRange> {
         Computed::Integer(value) => Some(*value as f64),
         _ => None,
     };
+    let is_numeric_sequence = |item: &Computed| match item {
+        Computed::Sequence(parts) => parts.iter().all(|p| number(p).is_some()),
+        _ => false,
+    };
+    let text_part = |part: &Computed| match part {
+        Computed::String(name) => Some(name.to_string()),
+        Computed::Keyword(name) => Some(name.to_string()),
+        Computed::Number(value) => Some(value.to_string()),
+        Computed::Integer(value) => Some(value.to_string()),
+        _ => None,
+    };
     let first = items.first()?;
     if color(first).is_some() {
         let colors = items.iter().filter_map(color).collect();
@@ -438,11 +449,9 @@ fn range_values(items: &[Computed]) -> Option<ScaleRange> {
             space: None,
         });
     }
-    if number(first).is_some() {
-        let values: Vec<f64> = items.iter().filter_map(number).collect();
-        return Some(ScaleRange::Values(Arc::new(Float64Array::from(values))));
-    }
-    if matches!(first, Computed::Sequence(_)) {
+    if is_numeric_sequence(first)
+        || (number(first).is_some() && items.iter().any(is_numeric_sequence))
+    {
         let dashes = items.iter().map(|item| match item {
             Computed::Sequence(parts) => Some(parts.iter().map(number).collect::<Vec<_>>()),
             other => Some(vec![number(other)]),
@@ -450,12 +459,18 @@ fn range_values(items: &[Computed]) -> Option<ScaleRange> {
         let list: ListArray = ListArray::from_iter_primitive::<Float64Type, _, _>(dashes);
         return Some(ScaleRange::Values(Arc::new(list) as ArrayRef));
     }
+    if number(first).is_some() {
+        let values: Vec<f64> = items.iter().filter_map(number).collect();
+        return Some(ScaleRange::Values(Arc::new(Float64Array::from(values))));
+    }
     let names: Vec<String> = items
         .iter()
         .filter_map(|item| match item {
-            Computed::String(name) => Some(name.to_string()),
-            Computed::Keyword(name) => Some(name.to_string()),
-            _ => None,
+            Computed::Sequence(parts) => {
+                let joined: Option<Vec<String>> = parts.iter().map(text_part).collect();
+                joined.map(|parts| parts.join(" "))
+            }
+            other => text_part(other),
         })
         .collect();
     Some(ScaleRange::Values(Arc::new(StringArray::from(names))))
