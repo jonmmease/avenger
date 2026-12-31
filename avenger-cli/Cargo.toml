@@ -15,6 +15,7 @@ path = "src/main.rs"
 [features]
 component-publisher = ["dep:oxc_allocator","dep:oxc_codegen","dep:oxc_minifier","dep:oxc_parser","dep:oxc_span","dep:heck","dep:js-component-bindgen","dep:wasmparser"]
 default = ["javascript","npm","wasm", "component-publisher"]
+embed-runtime = []
 wasm = ["dep:avenger-sql-wasm-functions-wasmtime"]
 npm = ["javascript","dep:avenger-sql-js-functions-npm"]
 javascript = ["dep:avenger-sql-js-functions-quickjs"]

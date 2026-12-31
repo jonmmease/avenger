@@ -6,21 +6,61 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
+use flate2::{write::GzEncoder, Compression};
 use serde_json::{json, Value};
 
 use crate::common;
 use common::project;
 
+/// Tiny valid stub runtime files so `quarto2_engine` tests do not need a built Wasm runtime.
+fn stub_runtime_dir() -> &'static Path {
+    static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let gzip = |bytes: &[u8]| {
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+            encoder.write_all(bytes).unwrap();
+            encoder.finish().unwrap()
+        };
+        std::fs::write(
+            dir.path().join("avenger_chart_web.js"),
+            b"export default async function () {};\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("avenger_chart_web_bg.wasm.gz"),
+            gzip(b"avenger-chart-web-stub"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("avenger_query_web.js"),
+            b"export default async function () {};\n// query\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("avenger_query_web_bg.wasm.gz"),
+            gzip(b"avenger-query-web-stub"),
+        )
+        .unwrap();
+        dir
+    })
+    .path()
+}
+
 /// The exit status and the response of `avenger quarto2-engine` to `request`.
 fn engine(request: &Value) -> (i32, Value) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_avenger"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_avenger"));
+    command
         .arg("quarto2-engine")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::piped());
+    if std::env::var_os("AVENGER_QUARTO2_RUNTIME_DIR").is_none() {
+        command.env("AVENGER_QUARTO2_RUNTIME_DIR", stub_runtime_dir());
+    }
+    let mut child = command.spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     stdin.write_all(request.to_string().as_bytes()).unwrap();
     drop(stdin);

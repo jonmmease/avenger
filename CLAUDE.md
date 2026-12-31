@@ -76,11 +76,14 @@ cd avenger-wgpu && cargo test
 
 ## Quarto 2 Wasm Runtime
 
-**Do not rebuild or commit `avenger-cli/quarto2/runtime/` on feature PRs.** Run the **Quarto 2 Runtime** GitHub Actions workflow (`.github/workflows/runtime.yml`) manually via `workflow_dispatch` when you want to refresh the embedded Wasm runtime (e.g., before a release or after interactive chart/query changes); it opens/updates a rolling PR from `automation/quarto2-runtime`.
+The compiled Quarto 2 Wasm runtime (`avenger_chart_web.{js,_bg.wasm.gz}` and `avenger_query_web.{js,_bg.wasm.gz}`) is **not stored in Git or LFS**.
 
-- PR checks still verify the JS glue files, `datafusion` version, chart `FORMAT_VERSION`, and gzip magic bytes.
-- The strict 33-crate `HEAD:<crate>` tree-hash check (`the_runtime_matches_the_crate_trees_of_this_checkout`) is marked `#[ignore]` so PRs touching unrelated files inside those crates are not blocked waiting on a 20 MB LFS rebuild. Run it with `-- --ignored` if you need to check exact tree parity locally.
-- Only run `avenger-cli/quarto2/scripts/build-runtime.sh` locally when actively changing and testing browser/Wasm runtime behavior before merge (requires `wasm-pack`, Binaryen `version_134.a`, and `brotli`).
+- The 4 plain JavaScript files (`avenger-chart.js`, `avenger-views.js`, `avenger-query.js`, `avenger-query-worker.js`) are embedded directly by `avenger-cli` from `avenger-chart-web/element/` and `avenger-query-web/runtime/`.
+- **Default dev/test builds** (without `--features embed-runtime`) resolve the 4 compiled files at runtime from `AVENGER_QUARTO2_RUNTIME_DIR`, then `<exe_dir>/quarto2-runtime` / `<exe_dir>/../quarto2-runtime` (matching `target/quarto2-runtime/`), then `target/quarto2-runtime/`, then the user cache (`~/.cache/avenger/quarto2-runtime` or `%LOCALAPPDATA%\avenger\quarto2-runtime`).
+- **Release / self-contained builds** pass `--features embed-runtime` to embed the compiled files from `AVENGER_QUARTO2_RUNTIME_DIR` (or `target/quarto2-runtime/`) at compile time via `avenger-cli/build.rs`.
+- **Tests** (`quarto2_engine.rs` and `quarto2/tests/e2e.mjs`) automatically use a tiny stub runtime directory when no real runtime is configured.
+- To preview interactive `.av.qmd` documents locally: run `avenger-cli/quarto2/scripts/fetch-runtime.sh` to download the latest nightly build from the `quarto2-runtime-nightly` GitHub prerelease (no Wasm toolchain needed), or `avenger-cli/quarto2/scripts/build-runtime.sh` to build locally into gitignored `target/quarto2-runtime/`.
+- `.github/workflows/runtime.yml` rebuilds and uploads the nightly bundle (and verifies `--features embed-runtime`) on a daily schedule (skipping unchanged manifests) and on `workflow_dispatch`.
 
 ## Avenger SQL project fixtures
 

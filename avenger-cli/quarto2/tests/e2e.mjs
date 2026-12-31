@@ -13,16 +13,39 @@
 // `node tests/e2e.mjs`.
 
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 import assert from "node:assert/strict";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const project = mkdtempSync(join(tmpdir(), "avenger-quarto2-"));
+let env = process.env;
+if (
+  !process.env.AVENGER_QUARTO2_RUNTIME_DIR &&
+  !process.env.STRESS &&
+  !existsSync(join(here, "../../../target/quarto2-runtime/avenger_chart_web_bg.wasm.gz"))
+) {
+  const stubRuntime = join(project, ".stub-runtime");
+  mkdirSync(stubRuntime, { recursive: true });
+  writeFileSync(join(stubRuntime, "avenger_chart_web.js"), "export default async function () {};\n");
+  writeFileSync(join(stubRuntime, "avenger_chart_web_bg.wasm.gz"), gzipSync("avenger-chart-web-stub"));
+  writeFileSync(join(stubRuntime, "avenger_query_web.js"), "export default async function () {};\n// query\n");
+  writeFileSync(join(stubRuntime, "avenger_query_web_bg.wasm.gz"), gzipSync("avenger-query-web-stub"));
+  env = { ...process.env, AVENGER_QUARTO2_RUNTIME_DIR: stubRuntime };
+}
 const run = (program, args) =>
-  execFileSync(program, args, { cwd: project, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  execFileSync(program, args, { cwd: project, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 
 writeFileSync(join(project, "avenger.toml"), "");
 run("q2", ["add", join(here, ".."), "--no-prompt"]);

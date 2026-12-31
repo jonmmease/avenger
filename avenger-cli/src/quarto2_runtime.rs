@@ -5,47 +5,142 @@ use avenger_query_graph::javascript::Modules;
 use avenger_style::ColorScheme;
 use publication::store;
 use serde_json::{json, Value};
+#[cfg(any(not(feature = "embed-runtime"), test))]
+use std::path::PathBuf;
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     io::Write,
     path::{Component, Path},
 };
 
-/// The files of the runtime, by their names in its folder.
-const FILES: &[(&str, &[u8])] = &[
-    (
-        "avenger_chart_web_bg.wasm.gz",
-        include_bytes!("../quarto2/runtime/avenger_chart_web_bg.wasm.gz"),
-    ),
-    (
-        "avenger_chart_web.js",
-        include_bytes!("../quarto2/runtime/avenger_chart_web.js"),
-    ),
-    (
-        "avenger_query_web_bg.wasm.gz",
-        include_bytes!("../quarto2/runtime/avenger_query_web_bg.wasm.gz"),
-    ),
-    (
-        "avenger_query_web.js",
-        include_bytes!("../quarto2/runtime/avenger_query_web.js"),
-    ),
+/// Plain JavaScript runtime files embedded directly from their source directories.
+const JS_FILES: &[(&str, &[u8])] = &[
     (
         "avenger-chart.js",
-        include_bytes!("../quarto2/runtime/avenger-chart.js"),
+        include_bytes!("../../avenger-chart-web/element/avenger-chart.js"),
     ),
     (
         "avenger-views.js",
-        include_bytes!("../quarto2/runtime/avenger-views.js"),
+        include_bytes!("../../avenger-chart-web/element/avenger-views.js"),
     ),
     (
         "avenger-query.js",
-        include_bytes!("../quarto2/runtime/avenger-query.js"),
+        include_bytes!("../../avenger-query-web/runtime/avenger-query.js"),
     ),
     (
         "avenger-query-worker.js",
-        include_bytes!("../quarto2/runtime/avenger-query-worker.js"),
+        include_bytes!("../../avenger-query-web/runtime/avenger-query-worker.js"),
     ),
 ];
+
+/// Compiled Wasm runtime artifacts embedded when built with `--features embed-runtime`.
+#[cfg(feature = "embed-runtime")]
+const EMBEDDED_WASM_FILES: &[(&str, &[u8])] = &[
+    (
+        "avenger_chart_web_bg.wasm.gz",
+        include_bytes!(env!("AVENGER_EMBEDDED_CHART_WASM")),
+    ),
+    (
+        "avenger_chart_web.js",
+        include_bytes!(env!("AVENGER_EMBEDDED_CHART_JS")),
+    ),
+    (
+        "avenger_query_web_bg.wasm.gz",
+        include_bytes!(env!("AVENGER_EMBEDDED_QUERY_WASM")),
+    ),
+    (
+        "avenger_query_web.js",
+        include_bytes!(env!("AVENGER_EMBEDDED_QUERY_JS")),
+    ),
+];
+
+const RUNTIME_DIR_ENV: &str = "AVENGER_QUARTO2_RUNTIME_DIR";
+
+fn read_from_dir(dir: &Path, name: &str) -> Result<Vec<u8>, String> {
+    let path = dir.join(name);
+    std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[cfg(any(not(feature = "embed-runtime"), test))]
+fn load_compiled_asset_from(name: &str, dirs: &[PathBuf]) -> Result<Vec<u8>, String> {
+    for dir in dirs {
+        let path = dir.join(name);
+        if path.is_file() {
+            return std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()));
+        }
+    }
+    let searched = if dirs.is_empty() {
+        "(none)".to_string()
+    } else {
+        dirs.iter()
+            .map(|dir| dir.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    Err(format!(
+        "Quarto 2 Wasm runtime asset `{name}` not found (searched: {searched}). \
+Set {RUNTIME_DIR_ENV}, run avenger-cli/quarto2/scripts/fetch-runtime.sh to download the nightly build, \
+or run avenger-cli/quarto2/scripts/build-runtime.sh to build it locally into target/quarto2-runtime/."
+    ))
+}
+
+#[cfg(not(feature = "embed-runtime"))]
+fn user_cache_runtime_dir() -> Option<PathBuf> {
+    if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(xdg).join("avenger/quarto2-runtime"));
+    }
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
+            .map(|base| PathBuf::from(base).join("avenger/quarto2-runtime"))
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(|home| PathBuf::from(home).join(".cache/avenger/quarto2-runtime"))
+    }
+}
+
+#[cfg(not(feature = "embed-runtime"))]
+fn default_runtime_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            dirs.push(exe_dir.join("quarto2-runtime"));
+            if let Some(parent) = exe_dir.parent() {
+                dirs.push(parent.join("quarto2-runtime"));
+            }
+        }
+    }
+    dirs.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/quarto2-runtime"));
+    if let Some(cache) = user_cache_runtime_dir() {
+        dirs.push(cache);
+    }
+    dirs
+}
+
+fn load_asset(name: &str) -> Result<Cow<'static, [u8]>, String> {
+    if let Some((_, bytes)) = JS_FILES.iter().find(|(file, _)| *file == name) {
+        return Ok(Cow::Borrowed(bytes));
+    }
+    if let Some(dir) = std::env::var_os(RUNTIME_DIR_ENV).filter(|v| !v.is_empty()) {
+        return read_from_dir(Path::new(&dir), name).map(Cow::Owned);
+    }
+    #[cfg(feature = "embed-runtime")]
+    {
+        if let Some((_, bytes)) = EMBEDDED_WASM_FILES.iter().find(|(file, _)| *file == name) {
+            return Ok(Cow::Borrowed(bytes));
+        }
+        Err(format!("unknown embedded runtime asset `{name}`"))
+    }
+    #[cfg(not(feature = "embed-runtime"))]
+    {
+        load_compiled_asset_from(name, &default_runtime_dirs()).map(Cow::Owned)
+    }
+}
 
 pub(crate) enum Library {
     Chart,
@@ -94,10 +189,7 @@ pub(crate) fn header(
             .map_err(|e| format!("the runtime of interactive charts: {e}"))
     };
     let asset = |name: &str| {
-        let (_, bytes) = FILES
-            .iter()
-            .find(|(file, _)| *file == name)
-            .expect("embedded runtime asset");
+        let bytes = load_asset(name)?;
         write(
             "assets",
             if name.ends_with(".js") {
@@ -105,7 +197,7 @@ pub(crate) fn header(
             } else {
                 "wasm.gz"
             },
-            bytes,
+            &bytes,
         )
     };
     let (glue, wasm) = match library {
@@ -306,84 +398,37 @@ fn publish_components(
 mod tests {
     use super::*;
 
-    /// The Git trees of the libraries, of the crates that decode and run a page's graph, and of
-    /// the crates that evaluate and draw a chart, which the runtime's build saw, the version of DataFusion whose plans its graphs hold, and
-    /// the chart format's version that its library reads.
-    const RUNTIME: &str = include_str!("../quarto2/runtime/RUNTIME");
-
-    /// The crates whose sources the runtime's build records: the library, the crates that read the
-    /// graphs that this avenger writes and run their events, and the crates that evaluate and draw
-    /// a chart, its widgets, its maps, and its images.
-    const TREES: &str = include_str!("../quarto2/scripts/runtime-crates.txt");
+    #[test]
+    fn plain_js_runtime_files_are_embedded_directly_from_source() {
+        assert_eq!(JS_FILES.len(), 4);
+        for (name, bytes) in JS_FILES {
+            assert!(!bytes.is_empty(), "{name} should not be empty");
+        }
+    }
 
     #[test]
-    fn the_runtime_is_a_build_of_the_libraries_of_this_checkout() {
-        for (directory, name) in [
-            ("avenger-chart-web/element", "avenger-chart.js"),
-            ("avenger-chart-web/element", "avenger-views.js"),
-            ("avenger-query-web/runtime", "avenger-query.js"),
-            ("avenger-query-web/runtime", "avenger-query-worker.js"),
-        ] {
-            let (_, embedded) = FILES.iter().find(|(file, _)| *file == name).unwrap();
-            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("..")
-                .join(directory)
-                .join(name);
-            assert!(
-                std::fs::read(path).is_ok_and(|bytes| bytes == *embedded),
-                "{name} changed: run quarto2/scripts/build-runtime.sh"
-            );
-        }
-        // The plans of the graphs that this avenger writes are DataFusion's of its version.
-        let datafusion = RUNTIME
-            .lines()
-            .find_map(|line| line.strip_prefix("datafusion "))
-            .expect("the runtime records DataFusion's version");
+    fn compiled_assets_load_from_candidate_dirs() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        std::fs::write(second.path().join("avenger_chart_web.js"), b"stub").unwrap();
+        let dirs = [first.path().to_path_buf(), second.path().to_path_buf()];
         assert_eq!(
-            datafusion,
-            datafusion::DATAFUSION_VERSION,
-            "run quarto2/scripts/build-runtime.sh"
+            load_compiled_asset_from("avenger_chart_web.js", &dirs).unwrap(),
+            b"stub"
         );
     }
 
     #[test]
-    #[ignore = "CI rebuilds avenger-cli/quarto2/runtime/ on main; run with --ignored to verify crate tree hashes"]
-    fn the_runtime_matches_the_crate_trees_of_this_checkout() {
-        // The build saw the committed sources of the library, of the graphs' readers, and of the
-        // chart's evaluation. A checkout without Git skips it.
-        for name in TREES.lines() {
-            let recorded = RUNTIME
-                .lines()
-                .find_map(|line| line.strip_prefix(&format!("{name} ")))
-                .unwrap_or_else(|| panic!("the runtime records the tree of {name}"));
-            let Ok(output) = std::process::Command::new("git")
-                .args(["rev-parse", &format!("HEAD:{name}")])
-                .current_dir(env!("CARGO_MANIFEST_DIR"))
-                .output()
-            else {
-                return;
-            };
-            if output.status.success() {
-                let tree = String::from_utf8_lossy(&output.stdout);
-                assert_eq!(
-                    recorded,
-                    tree.trim(),
-                    "{name} changed since the runtime's build: run quarto2/scripts/build-runtime.sh"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn the_runtime_reads_the_chart_format_of_this_avenger() {
-        let format = RUNTIME
-            .lines()
-            .find_map(|line| line.strip_prefix("format "))
-            .and_then(|version| version.trim().parse::<u32>().ok());
-        assert_eq!(format, Some(avenger_chart::FORMAT_VERSION), "{RUNTIME}");
-        // The module is gzip, not a pointer file of Git LFS.
-        let (_, module) = FILES[0];
-        assert_eq!(&module[..2], &[0x1f, 0x8b]);
+    fn missing_compiled_asset_explains_how_to_obtain_it() {
+        let empty = tempfile::tempdir().unwrap();
+        let err = load_compiled_asset_from(
+            "avenger_chart_web_bg.wasm.gz",
+            &[empty.path().to_path_buf()],
+        )
+        .unwrap_err();
+        assert!(err.contains("fetch-runtime.sh"), "{err}");
+        assert!(err.contains("build-runtime.sh"), "{err}");
+        assert!(err.contains(RUNTIME_DIR_ENV), "{err}");
     }
 
     #[test]
