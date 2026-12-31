@@ -6,9 +6,6 @@ description = "WGPU rendering engine for the Avenger visualization framework"
 license = "BSD-3-Clause"
 repository = "https://github.com/jonmmease/avenger"
 
-[lib]
-crate-type = [ "cdylib", "rlib",]
-
 [features]
 default = [ "rayon", "winit",]
 # WindowCanvas, which draws into a winit window.
