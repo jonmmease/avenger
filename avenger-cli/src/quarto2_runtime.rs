@@ -334,6 +334,21 @@ mod tests {
                 "{name} changed: run quarto2/scripts/build-runtime.sh"
             );
         }
+        // The plans of the graphs that this avenger writes are DataFusion's of its version.
+        let datafusion = RUNTIME
+            .lines()
+            .find_map(|line| line.strip_prefix("datafusion "))
+            .expect("the runtime records DataFusion's version");
+        assert_eq!(
+            datafusion,
+            datafusion::DATAFUSION_VERSION,
+            "run quarto2/scripts/build-runtime.sh"
+        );
+    }
+
+    #[test]
+    #[ignore = "CI rebuilds avenger-cli/quarto2/runtime/ on main; run with --ignored to verify crate tree hashes"]
+    fn the_runtime_matches_the_crate_trees_of_this_checkout() {
         // The build saw the committed sources of the library, of the graphs' readers, and of the
         // chart's evaluation. A checkout without Git skips it.
         for name in TREES.lines() {
@@ -357,16 +372,6 @@ mod tests {
                 );
             }
         }
-        // The plans of the graphs that this avenger writes are DataFusion's of its version.
-        let datafusion = RUNTIME
-            .lines()
-            .find_map(|line| line.strip_prefix("datafusion "))
-            .expect("the runtime records DataFusion's version");
-        assert_eq!(
-            datafusion,
-            datafusion::DATAFUSION_VERSION,
-            "run quarto2/scripts/build-runtime.sh"
-        );
     }
 
     #[test]

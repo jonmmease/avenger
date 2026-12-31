@@ -1,0 +1,44 @@
+name: Rust CI Environment
+description: Installs pinned Rust 1.96.0, configures sccache with GitHub Actions cache, and optionally installs cargo-nextest.
+
+inputs:
+  components:
+    description: Comma-separated rustup components to install
+    required: false
+    default: ""
+  targets:
+    description: Comma-separated rustup targets to install
+    required: false
+    default: ""
+  nextest:
+    description: Whether to install cargo-nextest
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Install the validated Rust toolchain
+      uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: "1.96.0"
+        components: ${{ inputs.components }}
+        targets: ${{ inputs.targets }}
+
+    - name: Set up sccache
+      uses: mozilla-actions/sccache-action@v0.0.9
+
+    - name: Configure sccache environment
+      shell: bash
+      run: |
+        {
+          echo "RUSTC_WRAPPER=sccache"
+          echo "SCCACHE_GHA_ENABLED=true"
+          echo "SCCACHE_BASEDIRS_GIT_ROOT=1"
+          echo "SCCACHE_IDLE_TIMEOUT=0"
+          echo "CARGO_INCREMENTAL=0"
+        } >> "$GITHUB_ENV"
+
+    - name: Install cargo-nextest
+      if: inputs.nextest == 'true'
+      uses: taiki-e/install-action@nextest

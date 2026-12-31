@@ -16,8 +16,7 @@ use avenger_sql::{
 };
 use datafusion::{arrow::util::pretty::pretty_format_batches, datasource::MemTable};
 
-#[path = "../common/mod.rs"]
-pub mod common;
+pub(crate) use crate::common;
 pub mod values;
 
 #[allow(unused_imports)]

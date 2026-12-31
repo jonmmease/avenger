@@ -1,0 +1,97 @@
+name: Quarto 2 Runtime
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "Cargo.lock"
+      - "avenger-chart-web/**"
+      - "avenger-query-web/**"
+      - "avenger-query-graph/**"
+      - "avenger-sql-js-functions/**"
+      - "avenger-sql-external-functions/**"
+      - "avenger-sql-wasm-functions-interface/**"
+      - "avenger-sql-wasm-functions/**"
+      - "avenger-sql-wasm-functions-browser/**"
+      - "avenger-lock/**"
+      - "avenger-streaming/**"
+      - "avenger-chart-datafusion/**"
+      - "avenger-selection/**"
+      - "avenger-selection-datafusion/**"
+      - "avenger-datafusion-shared/**"
+      - "avenger-datafusion-recursive/**"
+      - "avenger-datafusion-if/**"
+      - "avenger-datafusion-group-rows/**"
+      - "avenger-datafusion-transforms/**"
+      - "avenger-sql/**"
+      - "avenger-chart/**"
+      - "avenger-chart-eval/**"
+      - "avenger-layout/**"
+      - "avenger-coords/**"
+      - "avenger-guides/**"
+      - "avenger-scales/**"
+      - "avenger-chart-app/**"
+      - "avenger-style/**"
+      - "avenger-geo/**"
+      - "avenger-guides-geo/**"
+      - "avenger-image/**"
+      - "avenger-wgpu/**"
+      - "avenger-app-tools/**"
+      - "avenger-geometry/**"
+      - "avenger-cli/quarto2/scripts/build-runtime.sh"
+      - "avenger-cli/quarto2/scripts/runtime-crates.txt"
+      - ".github/workflows/runtime.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: quarto2-runtime-main
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rebuild-runtime:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+          fetch-depth: 1
+      - name: Pull required LFS assets
+        run: git lfs pull --include "*.wasm,*.wasm.gz"
+      - uses: ./.github/actions/rust-env
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Install wasm-pack, Binaryen, and brotli
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends brotli
+          # Install pinned Binaryen version expected by avenger-chart-web/scripts/optimize.sh
+          binaryen_ver="version_134.a"
+          binaryen_dir="${XDG_CACHE_HOME:-$HOME/.cache}/avenger/binaryen/$binaryen_ver"
+          mkdir -p "$binaryen_dir"
+          curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/${binaryen_ver}/binaryen-${binaryen_ver}-x86_64-linux.tar.gz" \
+            | tar -xz --strip-components=1 -C "$binaryen_dir"
+          echo "$binaryen_dir/bin" >> "$GITHUB_PATH"
+          # Install wasm-pack
+          curl -fsSL "https://rustwasm.github.io/wasm-pack/installer/init.sh" | sh -s -- -f
+      - name: Rebuild quarto2 Wasm runtime
+        run: avenger-cli/quarto2/scripts/build-runtime.sh
+      - name: Commit updated runtime to main
+        run: |
+          if [[ -z "$(git status --porcelain -- avenger-cli/quarto2/runtime)" ]]; then
+            echo "Runtime is already up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add avenger-cli/quarto2/runtime
+          git commit -m "chore(quarto2): rebuild wasm runtime [skip ci]"
+          git push origin HEAD:main
+      - name: Show sccache stats
+        if: always()
+        run: sccache --show-stats
