@@ -366,14 +366,13 @@ fn settled_projection(state: &mut ChartAppState, identity: &Identity) {
     state.capture.mark_settled_plot(identity.clone());
     if !projections.is_empty() {
         for (plot_index, plot) in state.plots.iter().enumerate() {
-            let shares_projection = state
-                .evaluator
-                .projection_identity(plot_index)
-                .is_some_and(|projection| {
-                    projections
-                        .iter()
-                        .any(|(settled, _)| settled == projection)
-                });
+            let shares_projection =
+                state
+                    .evaluator
+                    .projection_identity(plot_index)
+                    .is_some_and(|projection| {
+                        projections.iter().any(|(settled, _)| settled == projection)
+                    });
             if shares_projection {
                 state.capture.mark_settled_plot(plot.identity.clone());
             }

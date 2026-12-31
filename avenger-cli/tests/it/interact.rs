@@ -3924,6 +3924,81 @@ fn viewport_oscillation_warns_after_max_settle_passes() {
 }
 
 #[test]
+fn mark_datashade_interact_scroll_throttle_and_settle() {
+    let dir = project();
+    let target = dir.path().join("ds.av.sql");
+    fs::write(
+        &target,
+        "IMPORT MODULE avenger.raster.mark_datashade;
+         IMPORT MODULE avenger.tools.navigate;
+         FROM UNNEST([
+           STRUCT(0.0 AS x, 0.0 AS y),
+           STRUCT(25.0 AS x, 50.0 AS y),
+           STRUCT(50.0 AS x, 25.0 AS y),
+           STRUCT(75.0 AS x, 75.0 AS y),
+           STRUCT(100.0 AS x, 100.0 AS y)
+         ])
+         |> AGGREGATE mark_datashade(
+              x => x, y => y, scatter_threshold => 0, tools => [navigate()]
+            ) AS chart",
+    )
+    .unwrap();
+    let script = dir.path().join("steps.txt");
+    fs::write(
+        &script,
+        "show events
+scroll 200 150 4
+show events
+wait 150ms
+show events
+move 200 150
+down
+move 280 150
+up
+show events",
+    )
+    .unwrap();
+    let out = interact()
+        .arg(&target)
+        .args(["--json", "--size", "400x300", "--script"])
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let lines: Vec<Value> = json_lines(&String::from_utf8(out.stdout).unwrap()).collect();
+    let vp_settled = |line: &Value| -> Vec<bool> {
+        line["events"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|e| e["type"] == "viewport")
+            .map(|e| e["settled"].as_bool().unwrap_or(false))
+            .collect()
+    };
+    // Initial mount emits settled=true.
+    let mount = vp_settled(&lines[0]);
+    assert!(mount.contains(&true), "mount events: {}", lines[0]);
+    // Unsettled scroll emits settled=false.
+    let scroll_ev = vp_settled(&lines[1]);
+    assert!(scroll_ev.contains(&false), "scroll events: {}", lines[1]);
+    // After 150ms WheelStop, emits settled=true.
+    let settle_ev = vp_settled(&lines[2]);
+    assert!(settle_ev.contains(&true), "settle events: {}", lines[2]);
+    // Drag pan emits settled=true upon release (and settled=false during drag).
+    let drag_ev = vp_settled(&lines[3]);
+    assert!(
+        drag_ev.contains(&false) && drag_ev.contains(&true),
+        "drag events: {}",
+        lines[3]
+    );
+}
+
+#[test]
 fn component_tooltip_sparkline_replays_atlas_cedar_blank_leave() {
     let dir = project();
     let target = dir.path().join("tooltip.av.sql");

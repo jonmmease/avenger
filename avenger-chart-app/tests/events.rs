@@ -2556,5 +2556,8 @@ async fn viewport_settled_flag_tracks_navigation_gestures() {
         .into_iter()
         .filter(|e| e.ty == types::VIEWPORT)
         .collect();
-    assert!(noop_rows.is_empty(), "expected no event at home, got {noop_rows:?}");
+    assert!(
+        noop_rows.is_empty(),
+        "expected no event at home, got {noop_rows:?}"
+    );
 }
