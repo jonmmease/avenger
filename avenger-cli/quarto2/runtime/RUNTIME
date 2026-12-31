@@ -28,7 +28,7 @@ avenger-style 480811a50c5258aee7a4a52f90760f36e861545a
 avenger-geo 9e4f87ad950418e1935477d7a060121baeec83c0
 avenger-guides-geo 3aa7017ae3fd40e81884b461ba1950ceeee9da18
 avenger-image 1c55c2a8b6b8edffd76e947d56f9550f5d5eb952
-avenger-wgpu 6e5e8e406ebee530e77e4e2cb55031a9ca3ada97
+avenger-wgpu 9facccb4f56a59a18c36cadf8160217d75694dfb
 avenger-app-tools e7399076085d3e69eb0283a82bc5942ed5270247
 avenger-geometry be503ae759f98cb798bb482e4376db23ac23d116
 datafusion 55.2.0
