@@ -2238,6 +2238,7 @@ async fn viewport_capture_diffing_threshold_coalescing_and_domain_pairing() {
     assert_eq!(initial[0].mark_id.as_deref(), Some("frame"));
     assert_eq!(initial[0].panel, None);
     assert_eq!(initial[0].pixel_ratio, Some(1.0));
+    assert!(initial[0].settled);
     assert_eq!(initial[0].plot_widths, [None]);
     assert_eq!(initial[0].plot_heights, [None]);
     let w0 = initial[0].size_widths[0].unwrap();
@@ -2272,6 +2273,7 @@ async fn viewport_capture_diffing_threshold_coalescing_and_domain_pairing() {
     .await;
     let coalesced = events(&mut lapp);
     assert_eq!(coalesced.len(), 1);
+    assert!(coalesced[0].settled);
     assert!((coalesced[0].size_widths[0].unwrap() - (w0 + 50.0)).abs() < 0.5);
     assert!((coalesced[0].size_heights[0].unwrap() - h0).abs() < 0.5);
 
@@ -2280,6 +2282,7 @@ async fn viewport_capture_diffing_threshold_coalescing_and_domain_pairing() {
     lapp.refresh().await;
     let pr = events(&mut lapp);
     assert_eq!(pr.len(), 1);
+    assert!(pr[0].settled);
     assert_eq!(pr[0].pixel_ratio, Some(2.0));
 
     // Plot viewport row pairs plot_area with domain_marks/domain_texts from the same snapshot.
@@ -2311,6 +2314,7 @@ async fn viewport_capture_diffing_threshold_coalescing_and_domain_pairing() {
     papp.refresh().await;
     let nav = events(&mut papp);
     assert_eq!(nav.len(), 1);
+    assert!(!nav[0].settled);
     assert_eq!(nav[0].domain_marks, [Some("points".into())]);
     assert_ne!(nav[0].domain_texts, old_domain);
     assert_eq!(
@@ -2337,6 +2341,7 @@ async fn domain_only_viewport_change_does_not_require_layout_settle() {
     assert!(papp.state().has_pending_viewport_settle());
     let initial = papp.state_mut().take_viewport_events();
     assert_eq!(initial.len(), 1);
+    assert!(initial[0].settled);
     assert!(!papp.state().has_pending_viewports());
     assert!(!papp.state().has_pending_viewport_settle());
 
@@ -2357,6 +2362,7 @@ async fn domain_only_viewport_change_does_not_require_layout_settle() {
     let nav = events(&mut papp);
     assert_eq!(nav.len(), 1);
     assert_eq!(types_of(&nav), [types::VIEWPORT]);
+    assert!(!nav[0].settled);
     assert_eq!(
         nav[0].domain_texts[0].as_deref().unwrap(),
         &[Some("2000.0".into()), Some("4000.0".into())]
@@ -2456,4 +2462,99 @@ async fn faceted_viewport_events_carry_facet_keys_and_do_not_oscillate() {
         updated[0].domain_texts[0].as_deref().unwrap(),
         &[Some("2000.0".into()), Some("4000.0".into())]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn viewport_settled_flag_tracks_navigation_gestures() {
+    use avenger_chart::events::ViewportSubscription;
+
+    let plot_chart = Chart::builder(Plot::cartesian([points(cars())]).tools([Navigate::builder()]))
+        .build()
+        .unwrap();
+    let (mut papp, pupdates, _) = app(plot_chart).await;
+    papp = papp.with_clock(|| TIME);
+    pupdates.capture_events(true);
+    pupdates.set_viewport_subscription(ViewportSubscription::Ids(["points".into()].into()));
+    let mut now = std::time::Instant::now();
+    papp.refresh_at(now).await;
+
+    let mount: Vec<_> = events(&mut papp)
+        .into_iter()
+        .filter(|e| e.ty == types::VIEWPORT)
+        .collect();
+    assert_eq!(mount.len(), 1);
+    assert!(mount[0].settled);
+    let home_domain = mount[0].domain_texts.clone();
+
+    let at = center(&papp, 0);
+    papp.update_at(&moved(at), now).await;
+    now += Duration::from_millis(10);
+    papp.update_at(&wheel(2.0), now).await;
+    assert!(!papp.state().has_pending_viewport_settle());
+    let wheel_rows: Vec<_> = events(&mut papp)
+        .into_iter()
+        .filter(|e| e.ty == types::VIEWPORT)
+        .collect();
+    assert_eq!(wheel_rows.len(), 1);
+    assert!(!wheel_rows[0].settled);
+    assert_ne!(wheel_rows[0].domain_texts, home_domain);
+    let zoomed_domain = wheel_rows[0].domain_texts.clone();
+
+    // Advance past the 100 ms WheelStop delay: emits settled=true without layout settle.
+    now += Duration::from_millis(150);
+    papp.refresh_at(now).await;
+    assert!(!papp.state().has_pending_viewport_settle());
+    let wheel_settled: Vec<_> = events(&mut papp)
+        .into_iter()
+        .filter(|e| e.ty == types::VIEWPORT)
+        .collect();
+    assert_eq!(wheel_settled.len(), 1);
+    assert!(wheel_settled[0].settled);
+    assert_eq!(wheel_settled[0].domain_texts, zoomed_domain);
+
+    // Drag pan (> 4 px): in-progress move emits settled=false, mouse up emits settled=true.
+    papp.update_at(&mouse(ElementState::Pressed), now).await;
+    now += Duration::from_millis(10);
+    papp.update_at(&moved([at[0] + 30.0, at[1]]), now).await;
+    let drag_rows: Vec<_> = events(&mut papp)
+        .into_iter()
+        .filter(|e| e.ty == types::VIEWPORT)
+        .collect();
+    assert_eq!(drag_rows.len(), 1);
+    assert!(!drag_rows[0].settled);
+    let panned_domain = drag_rows[0].domain_texts.clone();
+    assert_ne!(panned_domain, zoomed_domain);
+
+    now += Duration::from_millis(10);
+    papp.update_at(&mouse(ElementState::Released), now).await;
+    let release_rows: Vec<_> = events(&mut papp)
+        .into_iter()
+        .filter(|e| e.ty == types::VIEWPORT)
+        .collect();
+    assert_eq!(release_rows.len(), 1);
+    assert!(release_rows[0].settled);
+    assert_eq!(release_rows[0].domain_texts, panned_domain);
+
+    // Double-click returns home with settled=true; a second double-click at home emits nothing.
+    for ev in double_click(at) {
+        now += Duration::from_millis(10);
+        papp.update_at(&ev, now).await;
+    }
+    let home_rows: Vec<_> = events(&mut papp)
+        .into_iter()
+        .filter(|e| e.ty == types::VIEWPORT)
+        .collect();
+    assert_eq!(home_rows.len(), 1);
+    assert!(home_rows[0].settled);
+    assert_eq!(home_rows[0].domain_texts, home_domain);
+
+    for ev in double_click(at) {
+        now += Duration::from_millis(10);
+        papp.update_at(&ev, now).await;
+    }
+    let noop_rows: Vec<_> = events(&mut papp)
+        .into_iter()
+        .filter(|e| e.ty == types::VIEWPORT)
+        .collect();
+    assert!(noop_rows.is_empty(), "expected no event at home, got {noop_rows:?}");
 }
