@@ -14,7 +14,8 @@ if [[ -z "$wasm_opt" ]]; then
   fi
 fi
 version=$("$wasm_opt" --version 2>/dev/null || true)
-if [[ "$version" != "wasm-opt version 134 ($release)" ]]; then
+# Linux release tarballs print "wasm-opt version 134" without the tag suffix.
+if [[ "$version" != "wasm-opt version 134 ($release)" && "$version" != "wasm-opt version 134" ]]; then
   echo "optimize.sh: expected Binaryen $release, found ${version:-no wasm-opt}." >&2
   echo "Set WASM_OPT to the wasm-opt executable from https://github.com/WebAssembly/binaryen/releases/tag/$release" >&2
   exit 1
