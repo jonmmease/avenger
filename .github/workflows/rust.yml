@@ -10,39 +10,58 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  check-rs:
+  lint:
     runs-on: ubuntu-latest
-    env:
-      RUSTFLAGS: "-D warnings"
     steps:
-      - uses: actions/checkout@v3
-      # The geo-pan-zoom and movie-search tests embed their examples' data, the avenger-sql
-      # project tests read the Vega datasets of their fixture project, and the CLI embeds the
-      # grammar of avenger-sql and the runtime of interactive charts, wasm modules, which live in Git
-      # LFS.
+      - uses: actions/checkout@v4
       - name: Pull the test data and the wasm modules from Git LFS
         run: git lfs pull --include "avenger-guides-geo/examples/data/*,examples/movie-search/data/*,avenger-sql-project/tests/projects/vega/data/vega_datasets/*,*.wasm,*.wasm.gz"
-      - name: Install the validated Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+      - uses: ./.github/actions/rust-env
         with:
-          toolchain: "1.96.0"
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: "check-linux"
       - name: Check cargo fmt compliance
         run: cargo fmt --all -- --check
-      - name: Check no rustc warnings
-        run: cargo check --release --workspace --all-targets --locked
-      - name: Check for clippy warnings
-        run: cargo clippy --release --workspace --all-targets --locked
-      - name: Build
+      - name: Check clippy and rustc warnings
+        run: cargo clippy --release --workspace --all-targets --locked -- -D warnings
+      - name: Show sccache stats
+        if: always()
+        run: sccache --show-stats
+
+  test-sql:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pull the test data and the wasm modules from Git LFS
+        run: git lfs pull --include "avenger-guides-geo/examples/data/*,examples/movie-search/data/*,avenger-sql-project/tests/projects/vega/data/vega_datasets/*,*.wasm,*.wasm.gz"
+      - uses: ./.github/actions/rust-env
+        with:
+          nextest: "true"
+      - name: Run SQL and CLI tests
         run: |
-          cargo build --release --workspace --locked
-      - name: Run tests (excluding GPU tests)
+          cargo nextest run --release --locked --no-fail-fast \
+            -p avenger-sql -p avenger-sql-project -p avenger-sql-language -p avenger-cli
+      - name: Show sccache stats
+        if: always()
+        run: sccache --show-stats
+
+  test-rest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pull the test data and the wasm modules from Git LFS
+        run: git lfs pull --include "avenger-guides-geo/examples/data/*,examples/movie-search/data/*,avenger-sql-project/tests/projects/vega/data/vega_datasets/*,*.wasm,*.wasm.gz"
+      - uses: ./.github/actions/rust-env
+        with:
+          components: clippy
+          nextest: "true"
+      - name: Run remaining workspace tests (excluding GPU and SQL suites)
         run: |
-          cargo test --release --workspace --locked --verbose --no-fail-fast \
-            --exclude avenger-wgpu
+          cargo nextest run --release --workspace --locked --no-fail-fast \
+            --exclude avenger-wgpu \
+            --exclude avenger-sql \
+            --exclude avenger-sql-project \
+            --exclude avenger-sql-language \
+            --exclude avenger-cli
       - name: Verify layout example measurements
         run: cargo test --release -p avenger-layout-gallery --example chart_grid --locked
       - name: Check standalone CPU PNG exports
@@ -53,8 +72,8 @@ jobs:
           test "$(awk '/^tiny-skia(-path)? / {print $2}' "$RUNNER_TEMP/png-tree" | sort -u)" = v0.12.0
       - name: Check and test layout without diagnostics
         run: |
-          cargo clippy --release --locked -p avenger-layout --all-targets
-          cargo test --release --locked -p avenger-layout
+          cargo clippy --release --locked -p avenger-layout --all-targets -- -D warnings
+          cargo nextest run --release --locked -p avenger-layout
       - name: Install pinned PDF rasterizer
         run: avenger-pdf/scripts/fetch_pdfium.sh
       - name: Verify PDF export images
@@ -62,24 +81,36 @@ jobs:
           AVENGER_PDFIUM_LIBRARY_PATH: ${{ github.workspace }}/target/pdfium/lib/libpdfium.so
         run: cargo test --release -p avenger-pdf --locked -- --ignored
       - name: Verify Typst layout against upstream PNGs
-        run: cargo test --release -p avenger-typst-label --features raster,bundled-fonts,upstream-png-parity --locked
+        run: cargo nextest run --release -p avenger-typst-label --features raster,bundled-fonts,upstream-png-parity --locked
       - name: Test all bundled formatter locales
         run: |
-          cargo test --release --locked -p avenger-format-datetime-d3 -p avenger-format-number-d3 \
+          cargo nextest run --release --locked \
+            -p avenger-format-datetime-d3 -p avenger-format-number-d3 \
             -p avenger-format-datetime-chrono -p avenger-format-number-googlesql \
             --features avenger-format-datetime-d3/all-locales,avenger-format-number-d3/all-locales,avenger-format-datetime-chrono/all-locales,avenger-format-number-googlesql/all-locales
       - name: Test ICU number formatting with debug assertions
-        run: cargo test --locked -p avenger-format-number-icu
+        run: cargo nextest run --locked -p avenger-format-number-icu
       - name: Check and test scales in DataFusion queries
         run: |
-          cargo clippy --release --locked -p avenger-scales --features datafusion --all-targets
-          cargo test --release --locked -p avenger-scales --features datafusion
+          cargo clippy --release --locked -p avenger-scales --features datafusion --all-targets -- -D warnings
+          cargo nextest run --release --locked -p avenger-scales --features datafusion
       - name: Run doc tests
-        run: cargo test --release --workspace --locked --doc --verbose
+        run: cargo test --release --workspace --locked --doc
+      - name: Show sccache stats
+        if: always()
+        run: sccache --show-stats
 
+  wasm32:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pull the test data and the wasm modules from Git LFS
+        run: git lfs pull --include "avenger-guides-geo/examples/data/*,examples/movie-search/data/*,avenger-sql-project/tests/projects/vega/data/vega_datasets/*,*.wasm,*.wasm.gz"
+      - uses: ./.github/actions/rust-env
+        with:
+          targets: wasm32-unknown-unknown
       - name: Check browser examples
         run: |
-          rustup target add wasm32-unknown-unknown
           cargo check --release --locked --target wasm32-unknown-unknown -p iris -p geo-pan-zoom -p wgpu-scales -p wgpu-winit -p avenger-format-datetime-icu -p avenger-format-number-icu -p avenger-typst-label
           cargo check --release --locked --target wasm32-unknown-unknown -p avenger-scales --features datafusion --lib
           cargo check --release --locked --target wasm32-unknown-unknown -p avenger-selection -p avenger-datafusion-aggregate-state -p avenger-datafusion-transforms -p avenger-selection-datafusion -p avenger-query-graph -p avenger-chart-datafusion --lib
@@ -89,3 +120,6 @@ jobs:
           cargo check --release --locked --target wasm32-unknown-unknown -p avenger-geo -p avenger-guides-geo --lib
           cargo check --release --locked --target wasm32-unknown-unknown -p avenger-chart-web -p avenger-query-web -p avenger-sql-web
           cargo check --release --locked --target wasm32-unknown-unknown -p avenger-wgpu --no-default-features --lib
+      - name: Show sccache stats
+        if: always()
+        run: sccache --show-stats

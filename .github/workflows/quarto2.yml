@@ -44,13 +44,7 @@ jobs:
       - name: Test the extension
         working-directory: avenger-cli/quarto2
         run: node --test tests/*.test.ts
-      - name: Install the validated Rust toolchain
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "1.96.0"
-      - uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: "quarto2-linux"
+      - uses: ./.github/actions/rust-env
       - name: Build avenger
         run: cargo build --release -p avenger-cli --locked
       - name: Render a document with the extension
@@ -96,3 +90,6 @@ jobs:
           const runtime = process.env.GITHUB_WORKSPACE + "/avenger-cli/quarto2/runtime";
           assert(readFileSync("_output/" + wasm).equals(readFileSync(runtime + "/avenger_chart_web_bg.wasm.gz")));
           JS
+      - name: Show sccache stats
+        if: always()
+        run: sccache --show-stats
