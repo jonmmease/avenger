@@ -21,7 +21,7 @@ use super::{
         PIXEL_OFFSET, TEXT_MARGIN,
     },
     nested_band::{NestedBandAxisLevelConfig, NestedLevelRow, NestedLevels},
-    opts::{AxisConfig, AxisTicks},
+    opts::{AxisConfig, AxisStyle, AxisTicks},
 };
 use crate::{
     error::AvengerGuidesError,
@@ -539,8 +539,13 @@ impl Axis {
                 let centers = positions(&tick_scale, categories);
                 let rows = if labels_visible {
                     let mut row = row(labels.clone(), centers.clone());
-                    row.row.angle =
-                        self.band_label_angle(labels, &centers, (range.end - range.start) as f32);
+                    row.row.angle = choose_band_label_angle(
+                        labels,
+                        &centers,
+                        (range.end - range.start) as f32,
+                        self.config.side,
+                        &self.config.style,
+                    );
                     vec![row]
                 } else {
                     Vec::new()
@@ -553,9 +558,11 @@ impl Axis {
                 }
             }
             Kind::Nested(levels) => {
-                let range = self.range(length);
-                let range = (range.0 as f32, range.1 as f32);
-                let (ticks, rows) = levels.at(&scale, range, self.ticks_thickness());
+                let range_f = self.range(length);
+                let range_f = (range_f.0 as f32, range_f.1 as f32);
+                let span = (range.end - range.start) as f32;
+                let (ticks, rows) =
+                    levels.at(&scale, range_f, span, self.ticks_thickness(), &self.config);
                 Drawn {
                     length,
                     ticks,
@@ -563,58 +570,6 @@ impl Axis {
                     rows,
                 }
             }
-        }
-    }
-
-    /// The angle of the labels of a band or point axis at `length`: where the axis is horizontal,
-    /// the first candidate of the style's `label_angles` where its labels keep apart at the step
-    /// between its ticks, else the candidate with the thinnest labels among the others whose labels
-    /// keep apart, or the candidate with the thickest labels when none do, and otherwise the
-    /// style's angle.
-    fn band_label_angle(&self, labels: &Labels, centers: &[f32], length: f32) -> f32 {
-        let style = &self.config.style;
-        if style.label_angles.is_empty() || self.config.side.is_vertical() {
-            return style.label_angle;
-        }
-        let step = match centers {
-            [first, second, ..] => (second - first).abs(),
-            _ => length,
-        };
-        let bounds = labels.bounds.iter().flatten();
-        let widest = bounds
-            .clone()
-            .map(|bounds| bounds.width)
-            .fold(0.0, f32::max);
-        let tallest = bounds.map(|bounds| bounds.height).fold(0.0, f32::max);
-        let mut chosen: Option<(f32, f32)> = None;
-        let mut thickest: Option<(f32, f32)> = None;
-        for (index, &angle) in style.label_angles.iter().enumerate() {
-            let radians = angle.to_radians();
-            let (across, along) = (radians.sin().abs(), radians.cos().abs());
-            // Horizontal labels need their width along the axis. Slanted labels lie in parallel
-            // strips, `step * across` apart, which their height must fit.
-            let apart = match across < 1e-3 {
-                true => widest + LABEL_GAP <= step,
-                false => tallest + LABEL_GAP <= step * across,
-            };
-            // The first candidate, such as horizontal labels, wins wherever its labels keep apart.
-            if apart && index == 0 {
-                return angle;
-            }
-            let thickness = widest * across + tallest * along;
-            if apart && chosen.is_none_or(|(_, thinnest)| thickness < thinnest - 1e-3) {
-                chosen = Some((angle, thickness));
-            }
-            if thickest.is_none_or(|(_, thickness_so_far)| thickness >= thickness_so_far - 1e-3) {
-                thickest = Some((angle, thickness));
-            }
-        }
-        // Where no candidate keeps its labels apart, the thickest one draws, so the labels never
-        // grow thicker as the axis grows longer, and a layout whose length depends on the axis's
-        // thickness, such as a plot that keeps its aspect, settles one way.
-        match chosen.or(thickest) {
-            Some((angle, _)) => angle,
-            None => style.label_angle,
         }
     }
 
@@ -635,6 +590,64 @@ impl Axis {
             }
         }
         reach
+    }
+}
+
+/// The angle of the labels of a band, point, or innermost visible nested band axis level at
+/// `length`: where the axis is horizontal, the first candidate of `style.label_angles` where its
+/// labels keep apart at the smallest step between adjacent ticks, else the candidate with the
+/// thinnest labels among the others whose labels keep apart, or the candidate with the thickest
+/// labels when none do, and otherwise `style.label_angle`.
+pub(super) fn choose_band_label_angle(
+    labels: &Labels,
+    centers: &[f32],
+    length: f32,
+    side: GuideSide,
+    style: &AxisStyle,
+) -> f32 {
+    if style.label_angles.is_empty() || side.is_vertical() {
+        return style.label_angle;
+    }
+    let step = centers
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]).abs())
+        .fold(f32::INFINITY, f32::min);
+    let step = if step.is_finite() { step } else { length };
+    let bounds = labels.bounds.iter().flatten();
+    let widest = bounds
+        .clone()
+        .map(|bounds| bounds.width)
+        .fold(0.0, f32::max);
+    let tallest = bounds.map(|bounds| bounds.height).fold(0.0, f32::max);
+    let mut chosen: Option<(f32, f32)> = None;
+    let mut thickest: Option<(f32, f32)> = None;
+    for (index, &angle) in style.label_angles.iter().enumerate() {
+        let radians = angle.to_radians();
+        let (across, along) = (radians.sin().abs(), radians.cos().abs());
+        // Horizontal labels need their width along the axis. Slanted labels lie in parallel
+        // strips, `step * across` apart, which their height must fit.
+        let apart = match across < 1e-3 {
+            true => widest + LABEL_GAP <= step,
+            false => tallest + LABEL_GAP <= step * across,
+        };
+        // The first candidate, such as horizontal labels, wins wherever its labels keep apart.
+        if apart && index == 0 {
+            return angle;
+        }
+        let thickness = widest * across + tallest * along;
+        if apart && chosen.is_none_or(|(_, thinnest)| thickness < thinnest - 1e-3) {
+            chosen = Some((angle, thickness));
+        }
+        if thickest.is_none_or(|(_, thickness_so_far)| thickness >= thickness_so_far - 1e-3) {
+            thickest = Some((angle, thickness));
+        }
+    }
+    // Where no candidate keeps its labels apart, the thickest one draws, so the labels never grow
+    // thicker as the axis grows longer, and a layout whose length depends on the axis's thickness,
+    // such as a plot that keeps its aspect, settles one way.
+    match chosen.or(thickest) {
+        Some((angle, _)) => angle,
+        None => style.label_angle,
     }
 }
 

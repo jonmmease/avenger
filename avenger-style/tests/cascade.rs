@@ -1937,3 +1937,12 @@ fn component_and_module_scope_isolation_tools_local_and_import_propagation() {
     // Tool stylesheet targets tool[module="mod.a"][type="cross"].
     assert_eq!(hex(s[tool_mark].color(Property::Stroke)), "#ff5500");
 }
+
+#[test]
+fn display_auto_is_not_hidden() {
+    let (tree, nodes) = chart();
+    let table = with("axis > label { display: auto; }");
+    let s = styles(&table, &tree, &HostInputs::sized(400.0, 300.0));
+    assert_eq!(s[nodes.axis_label].keyword(Property::Display), Some("auto"));
+    assert!(!s[nodes.axis_label].is_hidden());
+}

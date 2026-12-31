@@ -1,14 +1,15 @@
 //! Nested categorical axes.
 //!
-//! A nested band axis draws the leaf level as a band axis does, with its ticks and labels next
-//! to the plot, and stacks a label row for each outer level outward from it. Separators between
-//! an outer level's bands run from the axis line through that level's row. Each level can be
-//! hidden, retitled, or given its own label angle or tick format.
+//! A nested band axis draws its innermost visible level as a band axis does, with its ticks, grid
+//! lines, and labels next to the plot, and stacks a label row for each visible outer level
+//! outward from it. Separators between a level's bands run from the axis line through that
+//! level's row whenever a visible level lies inside it. Each level can be hidden, retitled, or
+//! given its own label angle or tick format.
 
 use std::sync::Arc;
 
 use arrow::{array::Array, compute::concat};
-use avenger_common::types::{FontStyle, TextSyntaxMode};
+use avenger_common::types::TextSyntaxMode;
 use avenger_format::PrecisionSharing;
 use avenger_scales::{
     error::AvengerScaleError,
@@ -17,15 +18,15 @@ use avenger_scales::{
         ConfiguredScale,
     },
 };
-use avenger_scenegraph::marks::text::{text_label, text_style};
-use avenger_typst_label::{LabelEngine, LabelError, LabelOptions, LabelValue, TextStyle};
+use avenger_typst_label::{LabelEngine, LabelValue};
 
 use super::{
     label_text,
     marks::{LabelRow, Labels, Separators, TEXT_MARGIN},
-    opts::{AxisConfig, AxisStyle},
+    opts::AxisConfig,
+    prepared::choose_band_label_angle,
 };
-use crate::{error::AvengerGuidesError, TextBox};
+use crate::error::AvengerGuidesError;
 
 /// The space between adjacent levels' label rows.
 const LEVEL_GAP: f32 = 8.0;
@@ -33,14 +34,15 @@ const LEVEL_GAP: f32 = 8.0;
 /// How one level of a nested band axis differs from the axis's settings.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NestedBandAxisLevelConfig {
-    /// Whether the level's labels show. A hidden leaf level also hides the ticks.
+    /// Whether the level's labels show. Ticks and grid lines move to the innermost visible level,
+    /// and hiding every level hides the ticks as well.
     pub visible: bool,
     /// The level's part of the default axis title, in place of its field name.
     pub title: Option<String>,
     /// Whether the level takes part in the default axis title.
     pub title_visible: bool,
-    /// Degrees clockwise. Without it, the leaf takes the axis's label angle and outer levels are
-    /// unrotated.
+    /// Degrees clockwise. Without it, the innermost visible level takes the axis's label angle
+    /// (or auto-angle candidates) and levels outside it are unrotated.
     pub label_angle: Option<f32>,
     /// The pattern for the level's numeric and temporal keys, in place of the axis's
     /// `tick_format`.
@@ -60,12 +62,6 @@ impl Default for NestedBandAxisLevelConfig {
     fn default() -> Self {
         DEFAULT_LEVEL_CONFIG.clone()
     }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct NestedAxisLevelLabelLayout {
-    label_distance: f32,
-    boundary_outer: f32,
 }
 
 /// The settings for `level`: its override, or else the defaults.
@@ -143,110 +139,25 @@ fn band_centers(bands: &[NestedBandAxisBand]) -> Vec<f32> {
         .collect()
 }
 
-/// How far each level's label row lies from the axis line, and how far its separators reach.
-fn nested_axis_level_label_layouts(
-    level_labels: &[Vec<String>],
-    syntax: TextSyntaxMode,
-    is_vertical: bool,
-    axis_style: &AxisStyle,
-    levels: &[NestedBandAxisLevelConfig],
-    text_engine: &LabelEngine,
-) -> Result<Vec<NestedAxisLevelLabelLayout>, LabelError> {
-    let font_size = axis_style.label_font_size;
-    let style = text_style(
-        &axis_style.label_font_family,
-        font_size,
-        axis_style.label_font_weight,
-        FontStyle::default(),
-        [0.0, 0.0, 0.0, 1.0],
-    );
-    let leaf_level = level_labels.len().saturating_sub(1);
-    let inner_tick_space = if level_config(levels, leaf_level).visible {
-        axis_style.tick_length
-    } else {
-        0.0
-    };
-    let initial_label_distance = inner_tick_space + TEXT_MARGIN;
-    let mut layouts = vec![
-        NestedAxisLevelLabelLayout {
-            label_distance: initial_label_distance,
-            boundary_outer: initial_label_distance + font_size + LEVEL_GAP * 0.5,
-        };
-        level_labels.len()
-    ];
-    let mut label_distance = initial_label_distance;
-
-    for level in (0..level_labels.len()).rev() {
-        let level_config = level_config(levels, level);
-        if !level_config.visible {
-            continue;
-        }
-        let angle = level_label_angle(level, leaf_level, axis_style, level_config);
-        let extent = level_label_cross_extent(
-            &level_labels[level],
-            &style,
-            &axis_style.label_box,
-            syntax,
-            angle,
-            is_vertical,
-            text_engine,
-        )?;
-        layouts[level] = NestedAxisLevelLabelLayout {
-            label_distance,
-            boundary_outer: label_distance + extent + LEVEL_GAP * 0.5,
-        };
-        label_distance += extent + LEVEL_GAP;
-    }
-
-    Ok(layouts)
-}
-
-fn level_label_angle(
-    level: usize,
-    leaf_level: usize,
-    style: &AxisStyle,
-    level_config: &NestedBandAxisLevelConfig,
-) -> f32 {
-    let axis_angle = if level == leaf_level {
-        style.label_angle
-    } else {
-        0.0
-    };
-    level_config.label_angle.unwrap_or(axis_angle)
-}
-
-fn level_label_cross_extent(
-    labels: &[String],
-    style: &TextStyle,
-    text_box: &TextBox,
-    syntax: TextSyntaxMode,
-    angle: f32,
-    is_vertical: bool,
-    text_engine: &LabelEngine,
-) -> Result<f32, LabelError> {
+/// The cross-axis extent of a level's measured labels rotated by `angle` degrees clockwise.
+fn label_cross_extent(labels: &Labels, angle: f32, is_vertical: bool) -> f32 {
     let (mut max_width, mut max_height) = (0.0_f32, 0.0_f32);
-    for label in labels {
-        let bounds = text_engine.bounds(&text_label(
-            label,
-            syntax,
-            text_box.options(LabelOptions {
-                text: style.clone(),
-                ..Default::default()
-            }),
-        ))?;
+    for bounds in labels.bounds.iter().flatten() {
         max_width = max_width.max(bounds.width);
         max_height = max_height.max(bounds.height);
     }
-    if is_vertical {
-        return Ok(max_width);
-    }
-
     let radians = angle.to_radians().abs();
-    Ok(if radians == 0.0 {
+    if is_vertical {
+        if radians == 0.0 {
+            max_width
+        } else {
+            max_width * radians.cos().abs() + max_height * radians.sin().abs()
+        }
+    } else if radians == 0.0 {
         max_height
     } else {
         max_width * radians.sin().abs() + max_height * radians.cos().abs()
-    })
+    }
 }
 
 /// The axis title: `explicit_title`, or else the visible levels' titles joined outermost first
@@ -283,9 +194,9 @@ fn nested_axis_title(
 /// A nested band axis's labels and their rows, prepared once.
 #[derive(Debug)]
 pub(crate) struct NestedLevels {
-    leaf_level: usize,
-    leaf_visible: bool,
-    /// The visible levels, leaf first, when the labels show.
+    /// The deepest visible level, which carries the ticks, grid lines, and axis label angle.
+    innermost_visible: Option<usize>,
+    /// The visible levels, innermost first, when the axis's labels show.
     rows: Vec<NestedRow>,
     /// The axis title: the explicit one, or the levels' titles.
     pub(crate) title: String,
@@ -295,12 +206,10 @@ pub(crate) struct NestedLevels {
 struct NestedRow {
     level: usize,
     labels: Arc<Labels>,
-    /// The row's distance from the domain line, and how far its separators reach from it.
-    layout: NestedAxisLevelLabelLayout,
-    angle: f32,
+    explicit_angle: Option<f32>,
 }
 
-/// One level's row at a length, with its separators for an outer level.
+/// One level's row at a length, with its separators when a visible level lies inside it.
 pub(crate) struct NestedLevelRow {
     pub(crate) row: LabelRow,
     pub(crate) separators: Option<Separators>,
@@ -318,6 +227,9 @@ impl NestedLevels {
     ) -> Result<Self, AvengerGuidesError> {
         let layout = NestedBandLayout::from_config(&scale.config)?;
         let leaf_level = layout.leaf_level();
+        let innermost_visible = (0..=leaf_level)
+            .rev()
+            .find(|&level| level_config(levels, level).visible);
         let level_bands = (0..=leaf_level)
             .map(|level| layout.axis_bands(level))
             .collect::<Result<Vec<_>, _>>()?;
@@ -334,14 +246,6 @@ impl NestedLevels {
             .collect::<Result<Vec<_>, _>>()?;
         let (level_labels, syntax) = bind_level_labels(level_ticks, config.tick_label.as_deref())?;
         let style = &config.style;
-        let layouts = nested_axis_level_label_layouts(
-            &level_labels,
-            syntax,
-            config.side.is_vertical(),
-            style,
-            levels,
-            engine,
-        )?;
         let mut rows = Vec::new();
         if style.labels_visible {
             for level in (0..=leaf_level).rev() {
@@ -357,60 +261,86 @@ impl NestedLevels {
                         style,
                         engine,
                     )),
-                    layout: layouts[level],
-                    angle: level_label_angle(level, leaf_level, style, level_config),
+                    explicit_angle: level_config.label_angle,
                 });
             }
         }
         Ok(Self {
-            leaf_level,
-            leaf_visible: level_config(levels, leaf_level).visible,
+            innermost_visible,
             rows,
             title: nested_axis_title(title, &layout, levels),
         })
     }
 
-    /// Whether the axis draws its leaf ticks.
+    /// Whether the axis draws ticks (at its innermost visible level).
     pub(crate) fn ticks_visible(&self) -> bool {
-        self.leaf_visible
+        self.innermost_visible.is_some()
     }
 
-    /// The leaf ticks and each visible level's row on a scale ranged to `range`, in the labels
-    /// part's frame, which begins `ticks_thickness` past the domain line.
+    /// The ticks at the innermost visible level and each visible level's row on a scale ranged
+    /// to `range` of span `length`, in the labels part's frame, which begins `ticks_thickness`
+    /// past the domain line.
     pub(crate) fn at(
         &self,
         scale: &ConfiguredScale,
         range: (f32, f32),
+        length: f32,
         ticks_thickness: f32,
+        config: &AxisConfig,
     ) -> (Vec<f32>, Vec<NestedLevelRow>) {
         // The constructor laid out the same configuration, so this succeeds.
         let Ok(layout) = NestedBandLayout::from_config(&scale.config) else {
             return (Vec::new(), Vec::new());
         };
         let bands = |level| layout.axis_bands(level).unwrap_or_default();
-        let ticks = band_centers(bands(self.leaf_level));
+        let ticks = self
+            .innermost_visible
+            .map(|level| band_centers(bands(level)))
+            .unwrap_or_default();
+        let mut label_distance = ticks_thickness + TEXT_MARGIN;
+        let is_vertical = config.side.is_vertical();
         let rows = self
             .rows
             .iter()
             .map(|row| {
                 let level_bands = bands(row.level);
-                let separators = (row.level < self.leaf_level)
+                let positions = band_centers(level_bands);
+                let angle = row.explicit_angle.unwrap_or_else(|| {
+                    if Some(row.level) == self.innermost_visible {
+                        choose_band_label_angle(
+                            &row.labels,
+                            &positions,
+                            length,
+                            config.side,
+                            &config.style,
+                        )
+                    } else {
+                        0.0
+                    }
+                });
+                let extent = label_cross_extent(&row.labels, angle, is_vertical);
+                let boundary_outer = label_distance + extent + LEVEL_GAP * 0.5;
+                let separators = self
+                    .innermost_visible
+                    .is_some_and(|innermost| row.level < innermost)
                     .then(|| level_boundary_positions(level_bands, range.0, range.1))
                     .filter(|positions| !positions.is_empty())
                     .map(|positions| Separators {
                         positions,
                         inner: -ticks_thickness,
-                        outer: row.layout.boundary_outer - ticks_thickness,
+                        outer: boundary_outer - ticks_thickness,
                     });
-                NestedLevelRow {
+                let result = NestedLevelRow {
                     row: LabelRow {
                         labels: row.labels.clone(),
-                        positions: band_centers(level_bands),
-                        distance: row.layout.label_distance - ticks_thickness,
-                        angle: row.angle,
+                        positions,
+                        distance: label_distance - ticks_thickness,
+                        angle,
                     },
                     separators,
-                }
+                };
+                label_distance += extent + LEVEL_GAP;
+                result
             })
             .collect();
         (ticks, rows)
@@ -436,9 +366,8 @@ mod tests {
     use crate::GuideSide;
 
     use super::{
-        level_boundary_positions, nested_axis_level_label_layouts, nested_axis_title,
-        ConfiguredScale, NestedBandAxisBand, NestedBandAxisLevelConfig, NestedBandLayout,
-        LEVEL_GAP, TEXT_MARGIN,
+        band_centers, level_boundary_positions, nested_axis_title, ConfiguredScale,
+        NestedBandAxisBand, NestedBandAxisLevelConfig, NestedBandLayout, TEXT_MARGIN,
     };
 
     /// The scale's length along the axis, which the tests' plots are square on.
@@ -551,14 +480,6 @@ mod tests {
             .axis_bands(level)
             .expect("level bands")
             .to_vec()
-    }
-
-    /// The scale's labels for a level's bands.
-    fn labels(scale: &ConfiguredScale, level: usize) -> Vec<String> {
-        bands(scale, level)
-            .into_iter()
-            .map(|band| band.label)
-            .collect()
     }
 
     fn hidden() -> NestedBandAxisLevelConfig {
@@ -749,31 +670,55 @@ mod tests {
     }
 
     #[test]
-    fn nested_axis_layout_skips_hidden_leaf_tick_space() {
+    fn nested_axis_layout_keeps_tick_space_for_innermost_visible_level_and_skips_when_all_hidden() {
         let domain = utf8_struct(&[
             ("quarter", vec!["Q1", "Q1", "Q2"]),
             ("team", vec!["East", "North", "East"]),
         ]);
         let scale = NestedBandScale::configured(domain, (0.0, 240.0));
-        let level_labels = vec![labels(&scale, 0), labels(&scale, 1)];
-        let configs = [NestedBandAxisLevelConfig::default(), hidden()];
+        let style = AxisStyle::default();
+        let config = AxisConfig {
+            side: GuideSide::Bottom,
+            tick_format: ",".into(),
+            tick_label: None,
+            style: style.clone(),
+        };
 
-        let text_engine = crate::test_engine();
-        let layouts = nested_axis_level_label_layouts(
-            &level_labels,
-            TextSyntaxMode::Plain,
-            false,
-            &AxisStyle::default(),
-            &configs,
-            &text_engine,
+        // Leaf hidden: parent becomes innermost visible, keeps ticks and tick space.
+        let one_hidden = Axis::nested_band(
+            &scale,
+            "",
+            &[NestedBandAxisLevelConfig::default(), hidden()],
+            &config,
+            &crate::test_engine(),
+        )
+        .unwrap()
+        .marks([240.0, 240.0]);
+        let SceneMark::Group(labels_part) = &one_hidden.marks[1] else {
+            panic!("expected labels part");
+        };
+        assert_close(labels_part.origin[1], 240.0 + style.tick_length);
+        let parent_text = axis_text_marks(&one_hidden)[0];
+        assert_close(parent_text.y.as_vec(1, None)[0], TEXT_MARGIN);
+
+        // All levels hidden: no ticks and no tick space.
+        let all_hidden = Axis::nested_band(
+            &scale,
+            "",
+            &[hidden(), hidden()],
+            &config,
+            &crate::test_engine(),
         )
         .unwrap();
-
-        assert_close(layouts[0].label_distance, TEXT_MARGIN);
-        assert_close(
-            layouts[0].boundary_outer,
-            TEXT_MARGIN + AxisStyle::default().label_font_size + LEVEL_GAP * 0.5,
+        assert_eq!(
+            all_hidden
+                .extent(crate::axis::AxisPart::Ticks, 240.0)
+                .thickness,
+            0.0
         );
+        let marks = all_hidden.marks([240.0, 240.0]);
+        // Only the domain line remains (title has no visible levels).
+        assert_eq!(part_marks(&marks).len(), 1);
     }
 
     #[test]
@@ -911,16 +856,17 @@ mod tests {
     }
 
     #[test]
-    fn nested_axis_hidden_leaf_level_suppresses_leaf_ticks() {
+    fn nested_axis_hidden_leaf_moves_ticks_to_parent_and_omits_separators() {
         let domain = utf8_struct(&[
             ("group", vec!["A", "A", "B"]),
             ("member", vec!["one", "two", "one"]),
         ]);
         let scale = NestedBandScale::configured(domain, (0.0, 240.0));
         let configs = [NestedBandAxisLevelConfig::default(), hidden()];
-        let axis = nested_axis_marks(
+        let axis_prepared = Axis::nested_band(
             &scale,
             "Member grouped by group",
+            &configs,
             &AxisConfig {
                 side: GuideSide::Bottom,
                 tick_format: ",".into(),
@@ -931,16 +877,171 @@ mod tests {
                     ..Default::default()
                 },
             },
+            &crate::test_engine(),
+        )
+        .expect("nested axis");
+        let axis = axis_prepared.marks([240.0, 240.0]);
+
+        // Axis line, parent ticks, parent labels, and title — no separators.
+        assert_eq!(
+            part_marks(&axis).len(),
+            4,
+            "expected axis line, parent ticks, parent labels, and title"
+        );
+        let SceneMark::Group(ticks_part) = &axis.marks[0] else {
+            panic!("expected ticks part");
+        };
+        let ticks = ticks_part
+            .marks
+            .iter()
+            .filter_map(|mark| match mark {
+                SceneMark::Rule(rule) if rule.len == 2 => Some(rule),
+                _ => None,
+            })
+            .next()
+            .expect("parent ticks");
+        let expected_centers = band_centers(&bands(&scale, 0));
+        assert_eq!(ticks.x.as_vec(2, None), expected_centers);
+
+        let SceneMark::Group(labels_part) = &axis.marks[1] else {
+            panic!("expected labels part");
+        };
+        assert!(
+            !labels_part
+                .marks
+                .iter()
+                .any(|mark| matches!(mark, SceneMark::Rule(_))),
+            "innermost visible level should not draw separators"
+        );
+
+        // Grid lines align to parent band centers too.
+        let grid = axis_prepared.grid([240.0, 240.0]);
+        let grid_rule = grid
+            .marks
+            .iter()
+            .find_map(|mark| match mark {
+                SceneMark::Rule(rule) => Some(rule),
+                _ => None,
+            })
+            .expect("grid lines");
+        assert_eq!(grid_rule.x.as_vec(2, None), expected_centers);
+    }
+
+    #[test]
+    fn nested_axis_three_levels_hidden_leaf_keeps_only_outer_separators() {
+        let domain = utf8_struct(&[
+            ("region", vec!["east", "east", "west", "west"]),
+            ("quarter", vec!["Q1", "Q2", "Q1", "Q2"]),
+            ("channel", vec!["web", "web", "web", "web"]),
+        ]);
+        let scale = NestedBandScale::configured(domain, (0.0, 320.0));
+        let configs = [
+            NestedBandAxisLevelConfig::default(),
+            NestedBandAxisLevelConfig::default(),
+            hidden(),
+        ];
+        let axis = nested_axis_marks(
+            &scale,
+            "",
+            &AxisConfig {
+                side: GuideSide::Bottom,
+                tick_format: ",".into(),
+                tick_label: None,
+                style: AxisStyle {
+                    title_visible: false,
+                    ..Default::default()
+                },
+            },
             &configs,
             &crate::test_engine(),
         )
         .expect("nested axis");
 
-        assert_eq!(
-            part_marks(&axis).len(),
-            4,
-            "expected axis line, parent labels, parent boundaries, and title"
-        );
+        let SceneMark::Group(ticks_part) = &axis.marks[0] else {
+            panic!("expected ticks part");
+        };
+        let ticks = ticks_part
+            .marks
+            .iter()
+            .filter_map(|mark| match mark {
+                SceneMark::Rule(rule) if rule.len > 1 => Some(rule),
+                _ => None,
+            })
+            .next()
+            .expect("quarter ticks");
+        let quarter_centers = band_centers(&bands(&scale, 1));
+        assert_eq!(ticks.x.as_vec(quarter_centers.len(), None), quarter_centers);
+
+        let SceneMark::Group(labels_part) = &axis.marks[1] else {
+            panic!("expected labels part");
+        };
+        let separator_rules: Vec<_> = labels_part
+            .marks
+            .iter()
+            .filter_map(|mark| match mark {
+                SceneMark::Rule(rule) => Some(rule),
+                _ => None,
+            })
+            .collect();
+        // Only level 0 (region: 2 bands -> 3 separator lines) draws separators.
+        assert_eq!(separator_rules.len(), 1);
+        assert_eq!(separator_rules[0].len, 3);
+    }
+
+    #[test]
+    fn nested_axis_hidden_leaf_inherits_angle_and_auto_rotates() {
+        let domain = utf8_struct(&[
+            (
+                "region",
+                vec![
+                    "North America Enterprise",
+                    "North America Enterprise",
+                    "Asia-Pacific Commercial",
+                    "Asia-Pacific Commercial",
+                ],
+            ),
+            ("channel", vec!["web", "store", "web", "store"]),
+        ]);
+        let narrow = NestedBandScale::configured(domain.clone(), (0.0, 180.0));
+        let wide = NestedBandScale::configured(domain, (0.0, 800.0));
+        let configs = [NestedBandAxisLevelConfig::default(), hidden()];
+        let engine = crate::test_engine();
+
+        // Explicit axis label angle is inherited by innermost visible level (region).
+        let explicit = nested_axis_marks(
+            &wide,
+            "",
+            &AxisConfig {
+                side: GuideSide::Bottom,
+                tick_format: ",".into(),
+                tick_label: None,
+                style: AxisStyle {
+                    label_angle: 30.0,
+                    title_visible: false,
+                    ..Default::default()
+                },
+            },
+            &configs,
+            &engine,
+        )
+        .unwrap();
+        assert_eq!(axis_text_marks(&explicit)[0].angle.first(), Some(&30.0));
+
+        // Auto-angle candidates keep long labels horizontal when wide and rotate when narrow.
+        let auto_config = AxisConfig {
+            side: GuideSide::Bottom,
+            tick_format: ",".into(),
+            tick_label: None,
+            style: AxisStyle {
+                label_angles: vec![0.0, 315.0, 270.0],
+                title_visible: false,
+                ..Default::default()
+            },
+        };
+        let wide_axis = nested_axis_marks(&wide, "", &auto_config, &configs, &engine).unwrap();
+        let narrow_axis = nested_axis_marks(&narrow, "", &auto_config, &configs, &engine).unwrap();
+        assert_eq!(axis_text_marks(&wide_axis)[0].angle.first(), Some(&0.0));
+        assert_ne!(axis_text_marks(&narrow_axis)[0].angle.first(), Some(&0.0));
     }
 
     #[test]
@@ -1086,35 +1187,20 @@ mod tests {
                 ..Default::default()
             },
         };
-        let key_labels = vec![labels(&key_scale, 0), labels(&key_scale, 1)];
-        let labeled_labels = vec![labels(&labeled_scale, 0), labels(&labeled_scale, 1)];
 
         let text_engine = crate::test_engine();
-        let key_layouts = nested_axis_level_label_layouts(
-            &key_labels,
-            TextSyntaxMode::Plain,
-            false,
-            &axis_config.style,
-            &[],
-            &text_engine,
-        )
-        .unwrap();
-        let labeled_layouts = nested_axis_level_label_layouts(
-            &labeled_labels,
-            TextSyntaxMode::Plain,
-            false,
-            &axis_config.style,
-            &[],
-            &text_engine,
-        )
-        .unwrap();
+        let key_axis = nested_axis_marks(&key_scale, "", &axis_config, &[], &text_engine).unwrap();
+        let labeled_axis =
+            nested_axis_marks(&labeled_scale, "", &axis_config, &[], &text_engine).unwrap();
 
+        let key_marks = axis_text_marks(&key_axis);
+        let labeled_marks = axis_text_marks(&labeled_axis);
         assert_close(
-            key_layouts[1].label_distance,
-            labeled_layouts[1].label_distance,
+            key_marks[0].y.as_vec(1, None)[0],
+            labeled_marks[0].y.as_vec(1, None)[0],
         );
         assert!(
-            labeled_layouts[0].label_distance > key_layouts[0].label_distance + 100.0,
+            labeled_marks[1].y.as_vec(1, None)[0] > key_marks[1].y.as_vec(1, None)[0] + 100.0,
             "parent labels should be pushed outward by measured display-label width"
         );
     }
@@ -1227,5 +1313,49 @@ mod tests {
             assert_eq!(actual.baseline, expected.baseline, "{orientation:?}");
             assert_eq!(actual.angle, expected.angle, "{orientation:?}");
         }
+    }
+
+    #[test]
+    fn nested_axis_vertical_rotated_leaf_uses_rotated_cross_extent() {
+        let domain = utf8_struct(&[
+            ("group", vec!["A", "A", "B"]),
+            (
+                "member",
+                vec![
+                    "International growth markets",
+                    "North America enterprise",
+                    "International growth markets",
+                ],
+            ),
+        ]);
+        let scale = NestedBandScale::configured(domain, (0.0, 240.0));
+        let engine = crate::test_engine();
+        let config = AxisConfig {
+            side: GuideSide::Left,
+            tick_format: ",".into(),
+            tick_label: None,
+            style: AxisStyle {
+                labels_visible: true,
+                title_visible: false,
+                ..Default::default()
+            },
+        };
+        let level_at = |angle: f32| {
+            vec![
+                NestedBandAxisLevelConfig::default(),
+                NestedBandAxisLevelConfig {
+                    label_angle: Some(angle),
+                    ..Default::default()
+                },
+            ]
+        };
+        let horizontal = nested_axis_marks(&scale, "", &config, &level_at(0.0), &engine).unwrap();
+        let rotated = nested_axis_marks(&scale, "", &config, &level_at(-90.0), &engine).unwrap();
+        let horiz_parent_x = axis_text_marks(&horizontal)[1].x.as_vec(1, None)[0];
+        let rot_parent_x = axis_text_marks(&rotated)[1].x.as_vec(1, None)[0];
+        assert!(
+            rot_parent_x > horiz_parent_x + 50.0,
+            "rotated vertical leaf labels should place parent closer to axis line: horizontal={horiz_parent_x}, rotated={rot_parent_x}"
+        );
     }
 }

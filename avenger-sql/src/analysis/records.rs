@@ -161,7 +161,7 @@ impl Pass<'_> {
             // A column's OPTIONS carry no selection field. Attach the caller's
             // field while keeping the column's title and options.
             let carried = index.map(|i| &self.records[i]);
-            let title = self.inherited_title(carried, node, "", &planned);
+            let title = self.inherited_title(carried, node, "", &planned, scope);
             let options = carried
                 .into_iter()
                 .flat_map(Record::column_options)
@@ -231,7 +231,7 @@ impl Pass<'_> {
         let carried_record = (self.record_of(&lifting::channel_node(node, channel.name), scope))
             .map(|index| self.records[index].clone());
         let title = title.map_or_else(
-            || self.inherited_title(carried_record.as_ref(), node, channel.name, &value),
+            || self.inherited_title(carried_record.as_ref(), node, channel.name, &value, scope),
             Title::Value,
         );
         let under: Vec<_> = (carried_record.iter())
@@ -326,11 +326,24 @@ impl Pass<'_> {
         node: &ast::Expr,
         channel: &str,
         value: &Expr,
+        scope: Scope,
     ) -> Title {
         match carried.map(|record| &record.title) {
-            None | Some(Title::Inherit) => self
-                .default_title(node, channel, value)
-                .map_or(Title::Absent, Title::Value),
+            None | Some(Title::Inherit) => {
+                let is_nested_path = matches!(
+                    super::selection_set::unparen(lifting::channel_node(node, channel)),
+                    Some(ast::Expr::TupleExpr(_) | ast::Expr::StructExpr(_))
+                ) && self.type_of(value, scope).is_some_and(|ty| {
+                    matches!(ty, datafusion::arrow::datatypes::DataType::Struct(_))
+                        && !avenger_chart::span::is_span(&ty)
+                        && !avenger_chart::lump::is_lump(&ty)
+                });
+                if is_nested_path {
+                    return Title::Inherit;
+                }
+                self.default_title(node, channel, value)
+                    .map_or(Title::Absent, Title::Value)
+            }
             Some(title) => title.clone(),
         }
     }
