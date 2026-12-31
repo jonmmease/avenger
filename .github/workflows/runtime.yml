@@ -87,8 +87,14 @@ jobs:
             echo "AR_wasm32_unknown_unknown=$wasi_dir/bin/llvm-ar"
             echo "CFLAGS_wasm32_unknown_unknown=-nostdlibinc -ffreestanding"
           } >> "$GITHUB_ENV"
-          # Install wasm-pack
-          curl -fsSL "https://rustwasm.github.io/wasm-pack/installer/init.sh" | sh -s -- -f
+          # Install pinned wasm-pack (supports --no-opt; old rustwasm installer does not)
+          wasm_pack_ver="v0.15.2"
+          wasm_pack_dir="${XDG_CACHE_HOME:-$HOME/.cache}/avenger/wasm-pack/$wasm_pack_ver"
+          mkdir -p "$wasm_pack_dir"
+          curl -fsSL "https://github.com/wasm-bindgen/wasm-pack/releases/download/${wasm_pack_ver}/wasm-pack-${wasm_pack_ver}-x86_64-unknown-linux-musl.tar.gz" \
+            | tar -xz --strip-components=1 -C "$wasm_pack_dir"
+          echo "$wasm_pack_dir" >> "$GITHUB_PATH"
+          "$wasm_pack_dir/wasm-pack" --version
       - name: Rebuild quarto2 Wasm runtime
         run: avenger-cli/quarto2/scripts/build-runtime.sh
       - name: Commit updated runtime to main
