@@ -122,6 +122,24 @@ fn default_runtime_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+#[cfg(all(test, not(feature = "embed-runtime")))]
+fn test_stub_asset(name: &str) -> Option<Vec<u8>> {
+    let gzip = |bytes: &[u8]| {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(bytes).unwrap();
+        encoder.finish().unwrap()
+    };
+    match name {
+        "avenger_chart_web.js" => Some(b"export default async function () {};\n".to_vec()),
+        "avenger_chart_web_bg.wasm.gz" => Some(gzip(b"avenger-chart-web-stub")),
+        "avenger_query_web.js" => {
+            Some(b"export default async function () {};\n// query\n".to_vec())
+        }
+        "avenger_query_web_bg.wasm.gz" => Some(gzip(b"avenger-query-web-stub")),
+        _ => None,
+    }
+}
+
 fn load_asset(name: &str) -> Result<Cow<'static, [u8]>, String> {
     if let Some((_, bytes)) = JS_FILES.iter().find(|(file, _)| *file == name) {
         return Ok(Cow::Borrowed(bytes));
@@ -138,7 +156,16 @@ fn load_asset(name: &str) -> Result<Cow<'static, [u8]>, String> {
     }
     #[cfg(not(feature = "embed-runtime"))]
     {
-        load_compiled_asset_from(name, &default_runtime_dirs()).map(Cow::Owned)
+        match load_compiled_asset_from(name, &default_runtime_dirs()) {
+            Ok(bytes) => Ok(Cow::Owned(bytes)),
+            Err(err) => {
+                #[cfg(test)]
+                if let Some(stub) = test_stub_asset(name) {
+                    return Ok(Cow::Owned(stub));
+                }
+                Err(err)
+            }
+        }
     }
 }
 
