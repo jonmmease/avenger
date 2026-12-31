@@ -1,9 +1,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use avenger_color::ColorOrGradient;
-use avenger_common::{
-    canvas::CanvasDimensions, types::LinearScaleAdjustment, value::ScalarOrArray,
-};
+use avenger_common::{canvas::CanvasDimensions, value::ScalarOrArray};
 use avenger_image::{ImageLease, ImageResolver, ImageState};
 use avenger_scenegraph::{
     marks::{group::Clip, rect::SceneRectMark},
@@ -20,7 +18,7 @@ use crate::{
     context::AvengerGpuContext,
     error::AvengerWgpuError,
     marks::{
-        instanced_mark::{InstancedMarkPipeline, InstancedMarkRenderer},
+        instanced_mark::{InstancedMarkParams, InstancedMarkPipeline, InstancedMarkRenderer},
         multi::{MultiMarkRenderResources, MultiMarkRenderer},
         text::{TextAtlasBuilder, UploadedTextPage},
     },
@@ -32,8 +30,7 @@ use crate::{
 pub enum MarkRenderer {
     Instanced {
         renderer: Arc<InstancedMarkRenderer>,
-        x_adjustment: Option<LinearScaleAdjustment>,
-        y_adjustment: Option<LinearScaleAdjustment>,
+        params: InstancedMarkParams,
     },
     /// A run of multi-marks between instanced marks, as a half-open range of batch indices
     /// into the renderer's single shared `MultiMarkRenderer`, which is prepared once per frame.
@@ -228,15 +225,10 @@ impl Canvas for RendererCanvasAdapter<'_> {
         &mut self,
         mark_renderer: Arc<InstancedMarkRenderer>,
         fingerprint: u64,
-        x_adjustment: Option<LinearScaleAdjustment>,
-        y_adjustment: Option<LinearScaleAdjustment>,
+        params: InstancedMarkParams,
     ) {
-        self.renderer.add_instanced_mark_renderer(
-            mark_renderer,
-            fingerprint,
-            x_adjustment,
-            y_adjustment,
-        );
+        self.renderer
+            .add_instanced_mark_renderer(mark_renderer, fingerprint, params);
     }
 
     fn clear_mark_renderer(&mut self) {
@@ -668,11 +660,7 @@ impl AvengerRendererCore {
         for mark in &self.marks {
             match mark {
                 MarkRenderer::Multi { batch_range } => pending.push(batch_range.clone()),
-                MarkRenderer::Instanced {
-                    renderer,
-                    x_adjustment,
-                    y_adjustment,
-                } => {
+                MarkRenderer::Instanced { renderer, params } => {
                     self.shared_multi.encode_multi_ranges_into(
                         encoder,
                         pass_target,
@@ -682,13 +670,7 @@ impl AvengerRendererCore {
                         &pending,
                     );
                     pending.clear();
-                    renderer.encode_into(
-                        device,
-                        encoder,
-                        pass_target,
-                        *x_adjustment,
-                        *y_adjustment,
-                    );
+                    renderer.encode_into(device, encoder, pass_target, params);
                 }
             }
         }
@@ -756,16 +738,14 @@ impl AvengerRendererCore {
         &mut self,
         mark_renderer: Arc<InstancedMarkRenderer>,
         fingerprint: u64,
-        x_adjustment: Option<LinearScaleAdjustment>,
-        y_adjustment: Option<LinearScaleAdjustment>,
+        params: InstancedMarkParams,
     ) {
         self.commit_multi_renderer_if_needed();
         self.instanced_renderers
             .insert(fingerprint, mark_renderer.clone());
         self.marks.push(MarkRenderer::Instanced {
             renderer: mark_renderer,
-            x_adjustment,
-            y_adjustment,
+            params,
         });
     }
 
@@ -1051,16 +1031,50 @@ mod instanced_cache_tests {
     };
 
     use super::{AvengerRendererConfig, AvengerWgpuRenderer};
-    use crate::canvas::{make_wgpu_adapter, make_wgpu_instance, request_wgpu_device};
+    use crate::{
+        canvas::{make_wgpu_adapter, make_wgpu_instance, request_wgpu_device},
+        offscreen::{OffscreenTarget, OffscreenTargetDescriptor},
+    };
+
+    fn test_device() -> (wgpu::Device, wgpu::Queue) {
+        pollster::block_on(async {
+            let instance = make_wgpu_instance();
+            let adapter = make_wgpu_adapter(&instance, None).await.unwrap();
+            request_wgpu_device(&adapter).await.unwrap()
+        })
+    }
+
+    fn read_pixels(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        renderer: &mut AvengerWgpuRenderer,
+        dimensions: CanvasDimensions,
+        format: wgpu::TextureFormat,
+        sample_count: u32,
+    ) -> image::RgbaImage {
+        let desc =
+            OffscreenTargetDescriptor::new(dimensions, format).with_sample_count(sample_count);
+        let target = OffscreenTarget::new(device, &desc);
+        renderer
+            .render_to_offscreen(device, queue, &target)
+            .unwrap();
+        let readback = crate::readback::TextureReadback::new(device, target.extent);
+        let mut enc =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        readback.encode_copy_from_texture(&mut enc, &target.texture);
+        queue.submit(Some(enc.finish()));
+        pollster::block_on(readback.read_rgba8(
+            device,
+            dimensions.to_physical_width(),
+            dimensions.to_physical_height(),
+        ))
+        .unwrap()
+    }
 
     /// Installing a scene keeps only the instanced renderers that it draws.
     #[test]
     fn scenes_keep_only_the_instanced_renderers_they_draw() {
-        let (device, queue) = pollster::block_on(async {
-            let instance = make_wgpu_instance();
-            let adapter = make_wgpu_adapter(&instance, None).await.unwrap();
-            request_wgpu_device(&adapter).await.unwrap()
-        });
+        let (device, queue) = test_device();
         let dimensions = CanvasDimensions {
             size: [200.0, 200.0],
             scale: 1.0,
@@ -1094,5 +1108,152 @@ mod instanced_cache_tests {
         }
         assert_eq!(renderer.core.instanced_renderers.len(), 1);
         assert!(renderer.core.previous_instanced_renderers.is_empty());
+    }
+
+    /// Changing `origin`, `clip`, `x_adjustment`, and `y_adjustment` reuses the cached
+    /// `InstancedMarkRenderer` and renders pixel-identically to an unadjusted mark at the
+    /// transformed positions.
+    #[test]
+    fn adjusted_symbol_reuses_renderer_across_origin_and_clip() {
+        use std::sync::Arc;
+
+        use avenger_color::ColorOrGradient;
+        use avenger_common::types::LinearScaleAdjustment;
+        use avenger_scenegraph::marks::group::Clip;
+
+        let (device, queue) = test_device();
+        let dimensions = CanvasDimensions {
+            size: [200.0, 200.0],
+            scale: 1.0,
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let ctx = crate::context::AvengerGpuContext::new(&device);
+        let engine = avenger_typst_label::bundled_label_engine();
+
+        let base_xs: Vec<f32> = (0..120).map(|i| 10.0 + (i % 12) as f32 * 8.0).collect();
+        let base_ys: Vec<f32> = (0..120).map(|i| 10.0 + (i / 12) as f32 * 8.0).collect();
+        let x_adj = LinearScaleAdjustment {
+            scale: 1.5,
+            offset: -12.0,
+        };
+        let y_adj = LinearScaleAdjustment {
+            scale: 0.75,
+            offset: 18.0,
+        };
+        let origin = [24.0, 16.0];
+        let clip = Clip::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 140.0,
+            height: 120.0,
+        };
+        let make_scene =
+            |origin: [f32; 2],
+             clip: Clip,
+             xs: Vec<f32>,
+             ys: Vec<f32>,
+             x_adjustment: Option<LinearScaleAdjustment>,
+             y_adjustment: Option<LinearScaleAdjustment>| SceneGraph {
+                width: 200.0,
+                height: 200.0,
+                origin: [0.0, 0.0],
+                marks: vec![SceneGroup {
+                    origin,
+                    clip,
+                    marks: vec![SceneSymbolMark {
+                        len: 120,
+                        x: ScalarOrArray::new_array(xs),
+                        y: ScalarOrArray::new_array(ys),
+                        fill: ScalarOrArray::new_scalar(ColorOrGradient::Color([
+                            0.2, 0.4, 0.8, 1.0,
+                        ])),
+                        size: ScalarOrArray::new_scalar(16.0),
+                        x_adjustment,
+                        y_adjustment,
+                        ..Default::default()
+                    }
+                    .into()],
+                    ..Default::default()
+                }
+                .into()],
+            };
+
+        let base_scene = make_scene(
+            [10.0, 10.0],
+            Clip::Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 180.0,
+                height: 180.0,
+            },
+            base_xs.clone(),
+            base_ys.clone(),
+            None,
+            None,
+        );
+        let adjusted_scene = make_scene(
+            origin,
+            clip.clone(),
+            base_xs.clone(),
+            base_ys.clone(),
+            Some(x_adj),
+            Some(y_adj),
+        );
+        let expected_scene = make_scene(
+            origin,
+            clip,
+            base_xs
+                .iter()
+                .map(|x| x * x_adj.scale + x_adj.offset)
+                .collect(),
+            base_ys
+                .iter()
+                .map(|y| y * y_adj.scale + y_adj.offset)
+                .collect(),
+            None,
+            None,
+        );
+
+        let mut renderer =
+            AvengerWgpuRenderer::new(&ctx, AvengerRendererConfig::new(dimensions, format));
+        renderer
+            .set_scene(&device, &queue, &base_scene, &engine)
+            .unwrap();
+        let initial_ptr = renderer
+            .core
+            .instanced_renderers
+            .values()
+            .next()
+            .unwrap()
+            .clone();
+
+        renderer
+            .set_scene(&device, &queue, &adjusted_scene, &engine)
+            .unwrap();
+        assert_eq!(renderer.core.instanced_renderers.len(), 1);
+        let reused_ptr = renderer
+            .core
+            .instanced_renderers
+            .values()
+            .next()
+            .unwrap()
+            .clone();
+        assert!(Arc::ptr_eq(&initial_ptr, &reused_ptr));
+
+        let actual = read_pixels(&device, &queue, &mut renderer, dimensions, format, 1);
+        let mut expected_renderer =
+            AvengerWgpuRenderer::new(&ctx, AvengerRendererConfig::new(dimensions, format));
+        expected_renderer
+            .set_scene(&device, &queue, &expected_scene, &engine)
+            .unwrap();
+        let expected = read_pixels(
+            &device,
+            &queue,
+            &mut expected_renderer,
+            dimensions,
+            format,
+            1,
+        );
+        assert_eq!(actual.as_raw(), expected.as_raw());
     }
 }

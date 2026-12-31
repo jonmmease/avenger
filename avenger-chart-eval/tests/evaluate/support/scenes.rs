@@ -30,8 +30,8 @@ pub(crate) fn plot_symbols(evaluated: &EvaluatedChart) -> &SceneSymbolMark {
 pub(crate) fn symbol_positions(evaluated: &EvaluatedChart) -> Vec<(f32, f32, f32)> {
     let symbol = plot_symbols(evaluated);
     let len = symbol.len as usize;
-    let x = symbol.x.as_vec(len, None);
-    let y = symbol.y.as_vec(len, None);
+    let x = symbol.x_vec();
+    let y = symbol.y_vec();
     let size = symbol.size.as_vec(len, None);
     x.into_iter()
         .zip(y)

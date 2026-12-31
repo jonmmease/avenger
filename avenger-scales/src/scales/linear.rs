@@ -363,21 +363,51 @@ impl ScaleImpl for LinearScale {
         from_config: &ScaleConfig,
         to_config: &ScaleConfig,
     ) -> Result<LinearScaleAdjustment, AvengerScaleError> {
+        if from_config.option_boolean("clamp", false) || to_config.option_boolean("clamp", false) {
+            return Err(AvengerScaleError::ScaleOperationNotSupported(
+                "adjust with clamp enabled".to_string(),
+            ));
+        }
+        if from_config.option_boolean("round", false) || to_config.option_boolean("round", false) {
+            return Err(AvengerScaleError::ScaleOperationNotSupported(
+                "adjust with round enabled".to_string(),
+            ));
+        }
         let (from_domain_start, from_domain_end) = from_config.numeric_interval_domain()?;
         let (from_range_start, from_range_end) = from_config.numeric_interval_range()?;
         let (to_domain_start, to_domain_end) = to_config.numeric_interval_domain()?;
         let (to_range_start, to_range_end) = to_config.numeric_interval_range()?;
+        let from_offset = from_config.option_f64("range_offset", 0.0);
+        let to_offset = to_config.option_f64("range_offset", 0.0);
+        let from_origin = from_range_start + from_offset;
+        let to_origin = to_range_start + to_offset;
 
-        // A from-position p shows the domain value d = (p - from_range_start) / from_slope +
-        // from_domain_start, which the to-scale draws at to_range_start + to_slope *
+        // A from-position p shows the domain value d = (p - from_origin) / from_slope +
+        // from_domain_start, which the to-scale draws at to_origin + to_slope *
         // (d - to_domain_start). Only the difference of the domain starts involves large values,
         // so domains far from zero, such as epoch milliseconds, keep their precision.
-        let from_slope =
-            (from_range_end - from_range_start) / (from_domain_end - from_domain_start);
-        let to_slope = (to_range_end - to_range_start) / (to_domain_end - to_domain_start);
+        let from_domain_span = from_domain_end - from_domain_start;
+        let to_domain_span = to_domain_end - to_domain_start;
+        if from_domain_span == 0.0 || to_domain_span == 0.0 {
+            return Err(AvengerScaleError::ScaleOperationNotSupported(
+                "adjust with zero-span domain".to_string(),
+            ));
+        }
+        let from_slope = (from_range_end - from_range_start) / from_domain_span;
+        let to_slope = (to_range_end - to_range_start) / to_domain_span;
+        if from_slope == 0.0 || !from_slope.is_finite() || !to_slope.is_finite() {
+            return Err(AvengerScaleError::ScaleOperationNotSupported(
+                "adjust with degenerate slope".to_string(),
+            ));
+        }
         let scale = to_slope / from_slope;
-        let offset = to_range_start + to_slope * (from_domain_start - to_domain_start)
-            - scale * from_range_start;
+        let offset =
+            to_origin + to_slope * (from_domain_start - to_domain_start) - scale * from_origin;
+        if !scale.is_finite() || !offset.is_finite() {
+            return Err(AvengerScaleError::ScaleOperationNotSupported(
+                "adjust produced non-finite transform".to_string(),
+            ));
+        }
         // Marks store the adjustment as f32.
         Ok(LinearScaleAdjustment {
             scale: scale as f32,
@@ -783,6 +813,56 @@ mod tests {
 
         assert_approx_eq!(f64, result_array.value(0), 10.0); // clamped to domain start
         assert_approx_eq!(f64, result_array.value(1), 30.0); // clamped to domain end
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_adjust_guards_and_range_offset() -> Result<(), AvengerScaleError> {
+        let from = LinearScale::configured((0.0, 100.0), (400.0, 0.0));
+        let to = LinearScale::configured((25.0, 75.0), (500.0, 100.0));
+        let adj = from.adjust(&to)?;
+        let vals = Arc::new(Float64Array::from(vec![0.0, 25.0, 50.0, 75.0, 100.0])) as ArrayRef;
+        let from_px = from.scale(&vals)?;
+        let to_px = to.scale(&vals)?;
+        for i in 0..vals.len() {
+            let expected = to_px.as_primitive::<Float32Type>().value(i);
+            let actual = adj.scale * from_px.as_primitive::<Float32Type>().value(i) + adj.offset;
+            assert_approx_eq!(f32, actual, expected, epsilon = 1e-3);
+        }
+
+        // range_offset participates cleanly.
+        let from_off =
+            LinearScale::configured((0.0, 100.0), (0.0, 200.0)).with_option("range_offset", 5.0);
+        let to_off =
+            LinearScale::configured((20.0, 70.0), (0.0, 200.0)).with_option("range_offset", -3.0);
+        let adj_off = from_off.adjust(&to_off)?;
+        let from_px = from_off.scale(&vals)?;
+        let to_px = to_off.scale(&vals)?;
+        for i in 0..vals.len() {
+            let expected = to_px.as_primitive::<Float32Type>().value(i);
+            let actual =
+                adj_off.scale * from_px.as_primitive::<Float32Type>().value(i) + adj_off.offset;
+            assert_approx_eq!(f32, actual, expected, epsilon = 1e-3);
+        }
+
+        // clamp, round, and degenerate zero-span domains are rejected.
+        assert!(from.clone().with_option("clamp", true).adjust(&to).is_err());
+        assert!(from.adjust(&to.clone().with_option("clamp", true)).is_err());
+        assert!(from.clone().with_option("round", true).adjust(&to).is_err());
+        assert!(from.adjust(&to.clone().with_option("round", true)).is_err());
+        assert!(LinearScale::configured((5.0, 5.0), (0.0, 100.0))
+            .adjust(&to)
+            .is_err());
+        assert!(from
+            .adjust(&LinearScale::configured((5.0, 5.0), (0.0, 100.0)))
+            .is_err());
+        assert!(from
+            .adjust(&crate::scales::log::LogScale::configured(
+                (1.0, 100.0),
+                (0.0, 400.0)
+            ))
+            .is_err());
 
         Ok(())
     }

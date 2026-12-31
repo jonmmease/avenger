@@ -357,7 +357,13 @@ fn inset_endpoints_resize_and_a_collapsed_rail_recovers_its_view() {
             .map(|(x, _, _)| x)
             .collect();
         xs.sort_by(f32::total_cmp);
-        assert_eq!((xs[0], *xs.last().unwrap()), (7., width - 7.));
+        assert!(
+            (xs[0] - 7.).abs() < 1e-3 && (*xs.last().unwrap() - (width - 7.)).abs() < 1e-3,
+            "got ({}, {}), expected (7.0, {})",
+            xs[0],
+            xs.last().unwrap(),
+            width - 7.
+        );
     }
     let view = eval.scale_view_mut(0, Channel::X).unwrap();
     *view = view.clone().with_domain_interval((2000., 3000.));

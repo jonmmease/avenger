@@ -338,6 +338,9 @@ pub struct ChartEvaluator {
     /// Content-keyed cached shaded `RgbaImage`s per layer, carried across `install()`.
     raster_cache: Vec<Option<crate::raster::CachedRasterLayer>>,
     carry_raster_cache: std::collections::HashMap<u64, Vec<crate::raster::CachedRaster>>,
+    /// Cached base symbol marks per layer for affine `LinearScaleAdjustment` pan/zoom reuse.
+    symbol_cache: Vec<Option<crate::marks::CachedSymbolLayer>>,
+    selection_revision: u64,
 }
 
 /// A chart prepared to install in a [`ChartEvaluator`]: its resolved models, its style tree, the
@@ -566,6 +569,8 @@ impl ChartEvaluator {
             resolver: None,
             raster_cache: Vec::new(),
             carry_raster_cache: std::collections::HashMap::new(),
+            symbol_cache: Vec::new(),
+            selection_revision: 0,
         })
     }
 
@@ -796,6 +801,7 @@ impl ChartEvaluator {
             }
             self.prepared = Some(prepared);
             self.fitted.clear();
+            self.symbol_cache.clear();
             park_raster_cache(&mut self.raster_cache, &mut self.carry_raster_cache);
             // The guides of a chart that prepared again are other guides under the same content
             // keys, as after new clauses of a selection that a domain reads, so the layout asks
@@ -990,6 +996,8 @@ impl ChartEvaluator {
         let sources = crate::convert::selection::sources(&resolved);
         self.raster_cache
             .resize_with(resolved.tree.layers.len(), || None);
+        self.symbol_cache
+            .resize_with(resolved.tree.layers.len(), || None);
         let mut plots = Vec::with_capacity(resolved.tree.plots.len());
         let hidden_tool =
             |chain: &[avenger_style::NodeId]| chain.iter().any(|node| styles[*node].is_hidden());
@@ -1156,6 +1164,13 @@ impl ChartEvaluator {
                                         path: &layer.path,
                                         warnings: &mut warnings,
                                     },
+                                )?
+                            }
+                            avenger_chart::proto::cartesian_layer::Mark::Symbol(_) => {
+                                marks::symbols_cached(
+                                    &rows,
+                                    &mut self.symbol_cache[index],
+                                    self.selection_revision,
                                 )?
                             }
                             _ => marks::marks(&rows, mark)?,
@@ -1572,6 +1587,7 @@ impl ChartEvaluator {
         self.measured = None;
         self.sizes.clear();
         self.fitted.clear();
+        self.symbol_cache.clear();
         park_raster_cache(&mut self.raster_cache, &mut self.carry_raster_cache);
         Ok(())
     }
@@ -1645,6 +1661,7 @@ impl ChartEvaluator {
     /// row-level `opacity` restyles in memory.
     pub fn set_selections(&mut self, states: BTreeMap<String, SelectionState>) {
         self.state.selections = states;
+        self.selection_revision = self.selection_revision.wrapping_add(1);
         let resolved = self.chart.resolve();
         if (resolved.scales.iter()).any(|group| state::selection_domain(&group.spec)) {
             self.prepared = None;

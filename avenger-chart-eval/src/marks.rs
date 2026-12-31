@@ -17,8 +17,8 @@ use avenger_color::ColorOrGradient;
 use avenger_common::{
     pattern::{PatternFill, PatternFills},
     types::{
-        AreaOrientation, FontStyle, FontWeight, ImageAlign, ImageBaseline, PathTransform,
-        StrokeCap, StrokeJoin, SymbolShape, TextAlign, TextBaseline, TextSyntaxMode,
+        AreaOrientation, FontStyle, FontWeight, ImageAlign, ImageBaseline, LinearScaleAdjustment,
+        PathTransform, StrokeCap, StrokeJoin, SymbolShape, TextAlign, TextBaseline, TextSyntaxMode,
     },
     value::{ScalarOrArray, ScalarOrArrayValue},
 };
@@ -254,6 +254,68 @@ pub(crate) fn stroke_width(rows: &LayerRows) -> Result<Option<f32>> {
     })
 }
 
+#[derive(Clone, Debug)]
+enum CachedSymbolAxis {
+    Scaled(ConfiguredScale),
+    /// Direct fractional position or unencoded center, both scaled by `rows.size[dim]`.
+    Unscaled(f32),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CachedSymbolLayer {
+    mark: SceneSymbolMark,
+    x_axis: CachedSymbolAxis,
+    y_axis: CachedSymbolAxis,
+    selection_revision: u64,
+}
+
+fn symbol_axis(rows: &LayerRows, channel: Channel, dim: usize) -> Option<CachedSymbolAxis> {
+    let enc = rows.encoding(channel);
+    if enc.is_some_and(|e| !e.conditional.is_empty()) {
+        return None;
+    }
+    match enc.and_then(|e| e.kind.as_ref()) {
+        Some(
+            avenger_chart::proto::encoding::Kind::ScaledField(_)
+            | avenger_chart::proto::encoding::Kind::ScaledValue(_),
+        ) => {
+            let scale = rows.scales.get(&channel)?;
+            Some(CachedSymbolAxis::Scaled((*scale).clone()))
+        }
+        Some(
+            avenger_chart::proto::encoding::Kind::DirectField(_)
+            | avenger_chart::proto::encoding::Kind::DirectValue(_),
+        )
+        | None => Some(CachedSymbolAxis::Unscaled(rows.size[dim])),
+    }
+}
+
+fn axis_adjustment(
+    base: &CachedSymbolAxis,
+    current: &CachedSymbolAxis,
+) -> Option<Option<LinearScaleAdjustment>> {
+    match (base, current) {
+        (CachedSymbolAxis::Scaled(from), CachedSymbolAxis::Scaled(to)) => {
+            let adj = from.adjust(to).ok()?;
+            let s = adj.scale.abs();
+            if !(adj.scale.is_finite()
+                && adj.offset.is_finite()
+                && (1e-4..=1e4).contains(&s)
+                && adj.offset.abs() <= 1e6)
+            {
+                return None;
+            }
+            if adj.scale == 1.0 && adj.offset == 0.0 {
+                Some(None)
+            } else {
+                Some(Some(adj))
+            }
+        }
+        (CachedSymbolAxis::Unscaled(a), CachedSymbolAxis::Unscaled(b)) if a == b => Some(None),
+        _ => None,
+    }
+}
+
 fn symbols(rows: &LayerRows) -> Result<Vec<Drawn>> {
     let mark = symbol_mark(rows, rows.position(Channel::X)?, rows.position(Channel::Y)?)?;
     Ok(vec![Drawn {
@@ -261,6 +323,56 @@ fn symbols(rows: &LayerRows) -> Result<Vec<Drawn>> {
         mark: mark.into(),
         rows: rows.table.clone(),
     }])
+}
+
+pub(crate) fn symbols_cached(
+    rows: &LayerRows,
+    cache: &mut Option<CachedSymbolLayer>,
+    selection_revision: u64,
+) -> Result<Vec<Drawn>> {
+    let eligible = rows.band_size().is_none()
+        && rows.bands(Channel::X)?.is_none()
+        && rows.bands(Channel::Y)?.is_none();
+    let axes = if eligible {
+        symbol_axis(rows, Channel::X, 0).zip(symbol_axis(rows, Channel::Y, 1))
+    } else {
+        None
+    };
+
+    if let (Some((cur_x, cur_y)), Some(cached)) = (&axes, cache.as_ref()) {
+        if cached.selection_revision == selection_revision {
+            if let (Some(x_adj), Some(y_adj)) = (
+                axis_adjustment(&cached.x_axis, cur_x),
+                axis_adjustment(&cached.y_axis, cur_y),
+            ) {
+                let mut mark = cached.mark.clone();
+                mark.x_adjustment = x_adj;
+                mark.y_adjustment = y_adj;
+                return Ok(vec![Drawn {
+                    paint_rows: PaintRows::All,
+                    mark: mark.into(),
+                    rows: rows.table.clone(),
+                }]);
+            }
+        }
+    }
+
+    let drawn = symbols(rows)?;
+    if let (Some((x_axis, y_axis)), Some(first)) = (axes, drawn.first()) {
+        if let SceneMark::Symbol(mark) = &first.mark {
+            *cache = Some(CachedSymbolLayer {
+                mark: (*mark).clone(),
+                x_axis,
+                y_axis,
+                selection_revision,
+            });
+        } else {
+            *cache = None;
+        }
+    } else {
+        *cache = None;
+    }
+    Ok(drawn)
 }
 
 /// The symbol mark of a layer's rows at `x` and `y`.
