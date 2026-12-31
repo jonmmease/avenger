@@ -623,7 +623,8 @@ impl Pass<'_> {
             return None;
         };
         let names = call.path()?.names()?;
-        let is_geo = matches!(names.as_slice(), [name] if name.eq_ignore_ascii_case("geo_rasterize"));
+        let is_geo =
+            matches!(names.as_slice(), [name] if name.eq_ignore_ascii_case("geo_rasterize"));
         if (!is_geo
             && !matches!(names.as_slice(), [name] if name.eq_ignore_ascii_case("rasterize")))
             || self.temp_function(&names).is_some()
@@ -784,7 +785,28 @@ impl Pass<'_> {
         mark: &str,
         scope: Scope,
     ) -> (Expr, Option<String>) {
-        let Some(function) = avenger_chart::functions::channel_function(channel) else {
+        let function = avenger_chart::functions::channel_function(channel);
+        let is_direct = match function {
+            None => true,
+            Some(function) => avenger_chart::functions::mark(mark)
+                .is_some_and(|m| m.coord.direct_position(function.channel)),
+        };
+        if is_direct {
+            let node = lifting::channel_node(value, channel);
+            let fielded = self.fielded(&node);
+            if let Some(index) = self.record_of(&node, scope) {
+                if self.records[index].null {
+                    return (Expr::Literal(ScalarValue::Null, None), None);
+                }
+                if let (Some(name), Some(field)) = (fielded, self.records[index].field.clone()) {
+                    if !name.eq_ignore_ascii_case(&field) {
+                        return (kind::wrap_selection_field(planned, field), None);
+                    }
+                }
+            }
+            return (planned, None);
+        }
+        let Some(function) = function else {
             return (planned, None);
         };
         let Some(title_at) = (function.options.iter()).position(|option| option.name == "title")
@@ -984,6 +1006,9 @@ fn field_of(value: &Expr) -> Option<String> {
 /// The `selection_field` of the planned channel `planned` of a mark, when its channel function
 /// sets one to a string.
 pub(super) fn planned_selection_field(planned: &Expr) -> Option<String> {
+    if let (_, Some(field)) = kind::unwrap_selection_field(planned) {
+        return Some(field.to_string());
+    }
     let function = kind::channel_function(planned)?;
     let Expr::ScalarFunction(call) = planned else {
         return None;

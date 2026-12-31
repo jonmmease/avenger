@@ -166,7 +166,14 @@ pub(super) fn functions() -> Vec<Function> {
     for marker in [datum(), value()] {
         functions.push(marker.family(Family::Constructor));
     }
-    for transform in [bin(), timeunit(), lump(), impute(), rasterize(), geo_rasterize()] {
+    for transform in [
+        bin(),
+        timeunit(),
+        lump(),
+        impute(),
+        rasterize(),
+        geo_rasterize(),
+    ] {
         functions.push(transform.family(Family::Transform));
     }
     functions.push(agg());
@@ -1679,8 +1686,8 @@ fn geo_rasterize() -> Function {
     )
     .form(
         "(aggregate: MEASURE<ANY>, longitude => ANY, latitude => ANY, width => INT64, height => \
-         INT64[, projection => ONEOF('mercator', 'equirectangular', 'miller', \
-         'cylindrical_equal_area', 'identity')][, longitude_domain => ARRAY<ANY>][, \
+         INT64[, projection => 'mercator' | 'equirectangular' | 'miller' | \
+         'cylindrical_equal_area' | 'identity'][, longitude_domain => ARRAY<ANY>][, \
          latitude_domain => ARRAY<ANY>]) -> STRUCT<width INT64, height INT64, coord STRUCT<kind \
          STRING, projection STRING, crs STRING>, longitude_domain ARRAY<FLOAT64>, latitude_domain \
          ARRAY<FLOAT64>, values ARRAY<ANY>>",

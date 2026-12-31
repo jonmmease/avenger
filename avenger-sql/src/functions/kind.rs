@@ -134,11 +134,84 @@ impl ScalarUDFImpl for ChannelUdf {
 }
 
 /// A channel argument of a mark as its calls give it: the channel function that wraps it with
-/// its options, the kind that `datum` or `value` gives, and the value inside them.
+/// its options, the kind that `datum` or `value` gives, an optional propagated `selection_field`
+/// for direct position channels, and the value inside them.
 pub(crate) struct Wrapped<'e> {
     pub function: Option<(&'static ChannelFunction, &'e [Expr])>,
     pub kind: Option<Kind>,
+    pub selection_field: Option<&'e str>,
     pub value: &'e Expr,
+}
+
+/// Internal carrier attaching a caller's `selection_field` to a direct mark channel (such as geo
+/// `longitude`/`latitude` or canvas `x`/`y`) that has no channel function.
+///
+/// It never runs, as [`KindFunction`] does not.
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub(crate) struct SelectionFieldFunction {
+    signature: Signature,
+}
+
+impl SelectionFieldFunction {
+    pub(crate) fn new() -> Self {
+        Self {
+            signature: Signature::any(2, Volatility::Immutable),
+        }
+    }
+}
+
+impl ScalarUDFImpl for SelectionFieldFunction {
+    fn name(&self) -> &str {
+        "__selection_field"
+    }
+
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+
+    fn coerce_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
+        Ok(arg_types.to_vec())
+    }
+
+    fn return_type(&self, arg_types: &[DataType]) -> Result<DataType> {
+        Ok(arg_types[0].clone())
+    }
+
+    fn return_field_from_args(&self, args: ReturnFieldArgs) -> Result<FieldRef> {
+        Ok(args.arg_fields[0].clone())
+    }
+
+    fn invoke_with_args(&self, _: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        unrun(self.name())
+    }
+}
+
+/// Wraps `value` in an internal `__selection_field(value, field)` carrier.
+pub(crate) fn wrap_selection_field(value: Expr, field: String) -> Expr {
+    use datafusion::{common::ScalarValue, logical_expr::ScalarUDF};
+    let udf = std::sync::Arc::new(ScalarUDF::new_from_impl(SelectionFieldFunction::new()));
+    Expr::ScalarFunction(ScalarFunction::new_udf(
+        udf,
+        vec![value, Expr::Literal(ScalarValue::Utf8(Some(field)), None)],
+    ))
+}
+
+/// Unwraps a `__selection_field(value, field)` carrier if present.
+pub(crate) fn unwrap_selection_field(expr: &Expr) -> (&Expr, Option<&str>) {
+    use datafusion::common::ScalarValue;
+    if let Expr::ScalarFunction(ScalarFunction { func, args }) = expr {
+        if args.len() == 2 {
+            let inner: &dyn Any = func.inner().as_ref();
+            if inner.is::<SelectionFieldFunction>() {
+                let field = match &args[1] {
+                    Expr::Literal(ScalarValue::Utf8(Some(s)), _) => Some(s.as_str()),
+                    _ => None,
+                };
+                return (&args[0], field);
+            }
+        }
+    }
+    (expr, None)
 }
 
 /// The channel function of the call `expr`, when it calls one.
@@ -163,14 +236,17 @@ pub(crate) fn marker(expr: &Expr) -> Option<Kind> {
     }
 }
 
-/// Whether `expr` calls a channel function, `datum`, or `value`.
+/// Whether `expr` calls a channel function, `datum`, `value`, or `__selection_field`.
 pub(crate) fn wraps(expr: &Expr) -> bool {
-    channel_function(expr).is_some() || marker(expr).is_some()
+    channel_function(expr).is_some()
+        || marker(expr).is_some()
+        || unwrap_selection_field(expr).1.is_some()
 }
 
-/// The parts of the channel argument `expr`: a channel function around it, then `datum` or
-/// `value` inside that, then the value.
+/// The parts of the channel argument `expr`: an optional `__selection_field` carrier, then a
+/// channel function around it, then `datum` or `value` inside that, then the value.
 pub(crate) fn unwrap(expr: &Expr) -> Wrapped<'_> {
+    let (expr, selection_field) = unwrap_selection_field(expr);
     let (function, expr) = match (channel_function(expr), expr) {
         (Some(function), Expr::ScalarFunction(call)) => {
             (Some((function, &call.args[1..])), &call.args[0])
@@ -184,6 +260,7 @@ pub(crate) fn unwrap(expr: &Expr) -> Wrapped<'_> {
     Wrapped {
         function,
         kind,
+        selection_field,
         value,
     }
 }

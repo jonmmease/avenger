@@ -585,7 +585,7 @@ pub(crate) enum GeoRasterPlacement {
     /// planar): emit a pixel-aligned `SceneImageMark` (splitting horizontally into 2 cropped
     /// images if straddling the antimeridian cut under `PanMode::Longitude`).
     DirectOrthogonal {
-        scales: [avenger_scales::scales::ConfiguredScale; 2],
+        scales: Box<[avenger_scales::scales::ConfiguredScale; 2]>,
         wrap_center_deg: Option<f64>,
     },
     /// Raster projection differs from the plot projection, or the plot is non-orthogonal/rotated.
@@ -630,7 +630,7 @@ impl GeoFit {
         };
         if matches_plot {
             GeoRasterPlacement::DirectOrthogonal {
-                scales: avenger_coords::orthogonal_geo_scales(&ortho, self.size),
+                scales: Box::new(avenger_coords::orthogonal_geo_scales(&ortho, self.size)),
                 wrap_center_deg,
             }
         } else {
@@ -840,6 +840,8 @@ pub(crate) fn rasters_cached(
     carry: &mut std::collections::HashMap<u64, Vec<crate::raster::CachedRaster>>,
     mut selections: crate::raster::RasterSelections<'_>,
 ) -> Result<Vec<Drawn>> {
+    use arrow::array::{Float64Array, UInt32Array};
+    use arrow::compute::take_record_batch;
     use avenger_common::{
         types::{ImageAlign, ImageBaseline},
         value::ScalarOrArray,
@@ -847,8 +849,6 @@ pub(crate) fn rasters_cached(
     use avenger_image::RgbaImage;
     use avenger_scales::scales::geo::wrap_degrees;
     use avenger_scenegraph::marks::image::{SceneImageMark, SceneImageSource};
-    use arrow::array::{Float64Array, UInt32Array};
-    use arrow::compute::take_record_batch;
 
     let len = rows.len();
     if len == 0 {
@@ -865,7 +865,7 @@ pub(crate) fn rasters_cached(
         GeoRasterPlacement::DirectOrthogonal {
             scales,
             wrap_center_deg,
-        } => (scales, wrap_center_deg),
+        } => (*scales, wrap_center_deg),
         GeoRasterPlacement::Reproject { source_projection } => {
             return Err(crate::EvalError::Unsupported(format!(
                 "cross-projection geo raster reprojection (source `{source_projection}`) is not \
@@ -908,8 +908,16 @@ pub(crate) fn rasters_cached(
     };
 
     let [range_x0, range_x1] = [
-        x_scale.config.numeric_interval_range().map(|(a, _)| a).unwrap_or(0.0),
-        x_scale.config.numeric_interval_range().map(|(_, b)| b).unwrap_or(f64::from(fit.size[0])),
+        x_scale
+            .config
+            .numeric_interval_range()
+            .map(|(a, _)| a)
+            .unwrap_or(0.0),
+        x_scale
+            .config
+            .numeric_interval_range()
+            .map(|(_, b)| b)
+            .unwrap_or(f64::from(fit.size[0])),
     ];
     let (dom_x0, dom_x1) = x_scale
         .config
@@ -970,16 +978,21 @@ pub(crate) fn rasters_cached(
 
     for entry in cached {
         let row = entry.row as usize;
-        let (Some(lon0), Some(lon1), Some(lat0), Some(lat1)) = (
-            lon0_vec[row],
-            lon1_vec[row],
-            lat0_vec[row],
-            lat1_vec[row],
-        ) else {
+        let (Some(lon0), Some(lon1), Some(lat0), Some(lat1)) =
+            (lon0_vec[row], lon1_vec[row], lat0_vec[row], lat1_vec[row])
+        else {
             continue;
         };
-        let (lon_lo, lon_hi) = if lon0 <= lon1 { (lon0, lon1) } else { (lon1, lon0) };
-        let (lat_lo, lat_hi) = if lat0 <= lat1 { (lat0, lat1) } else { (lat1, lat0) };
+        let (lon_lo, lon_hi) = if lon0 <= lon1 {
+            (lon0, lon1)
+        } else {
+            (lon1, lon0)
+        };
+        let (lat_lo, lat_hi) = if lat0 <= lat1 {
+            (lat0, lat1)
+        } else {
+            (lat1, lat0)
+        };
         let (Some(py_lo), Some(py_hi)) = (
             to_f32_scalar(&y_scale, lat_lo),
             to_f32_scalar(&y_scale, lat_hi),
@@ -1709,8 +1722,13 @@ fn layer_summary(projection: &Projection, rows: &LayerRows) -> Result<FitSummary
             }) if avenger_chart::raster::is_geo_transposed(spec)
         );
         let read = |ch: Channel| -> Result<Vec<Option<f64>>> {
-            let Some(bits) =
-                crate::raster::raster_bound_bits(rows.chart, rows.mark, &rows.table, transpose, ch)?
+            let Some(bits) = crate::raster::raster_bound_bits(
+                rows.chart,
+                rows.mark,
+                &rows.table,
+                transpose,
+                ch,
+            )?
             else {
                 return Ok(vec![None; rows.len()]);
             };

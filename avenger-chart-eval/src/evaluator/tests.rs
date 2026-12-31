@@ -1031,9 +1031,11 @@ fn geo_raster_direct_placement_antimeridian_split_opacity_and_reproject_seam() {
         let table = geo_raster_table(proj_name, lon_dom, lat_dom);
         let mut mark = GeoRasterMark::builder().raster("r");
         if with_opacity_selection {
-            let opacity = Encoding::direct_value(0.25).conditional([
-                ConditionalValue::direct_value(Predicate::selected("pick"), 1.0),
-            ]);
+            let opacity =
+                Encoding::direct_value(0.25).conditional([ConditionalValue::direct_value(
+                    Predicate::selected("pick"),
+                    1.0,
+                )]);
             mark = mark.opacity(opacity);
         }
         let projection = if proj_type == ProjectionType::Identity {
@@ -1056,7 +1058,10 @@ fn geo_raster_direct_placement_antimeridian_split_opacity_and_reproject_seam() {
         (ProjectionType::Mercator, "mercator"),
         (ProjectionType::Equirectangular, "equirectangular"),
         (ProjectionType::Miller, "miller"),
-        (ProjectionType::CylindricalEqualArea, "cylindrical_equal_area"),
+        (
+            ProjectionType::CylindricalEqualArea,
+            "cylindrical_equal_area",
+        ),
         (ProjectionType::Identity, "identity"),
     ] {
         let mut ev = ChartEvaluator::new(
@@ -1153,25 +1158,27 @@ fn geo_raster_direct_placement_antimeridian_split_opacity_and_reproject_seam() {
     ev.evaluate(&host).unwrap();
     // Normal cyclic range covering only western longitudes [-180, 0) -> cols 0, 1 selected, cols 2, 3 dimmed.
     let mut clause = avenger_selection::Clause::new("");
-    clause.conditions.push(avenger_selection::Condition::CyclicRange {
-        column: "r".into(),
-        channel: Some("longitude".into()),
-        start: -180.0,
-        end: 0.0,
-        period: 360.0,
-    });
+    clause
+        .conditions
+        .push(avenger_selection::Condition::CyclicRange {
+            column: "r".into(),
+            channel: Some("longitude".into()),
+            start: -180.0,
+            end: 0.0,
+            period: 360.0,
+        });
     ev.set_selections(std::collections::BTreeMap::from([(
         "pick".to_string(),
-        avenger_selection::SelectionState::new(
-            avenger_selection::Resolution::Global,
-            vec![clause],
-        ),
+        avenger_selection::SelectionState::new(avenger_selection::Resolution::Global, vec![clause]),
     )]));
     let masked = first_image(&ev.evaluate(&host).unwrap().scene);
     let SceneImageSource::Inline(rgba) = masked.image.as_vec(1, None)[0].clone() else {
         panic!("expected inline image");
     };
-    assert!(rgba.data[3] > rgba.data[3 * 4 + 3], "west col should be brighter than east col");
+    assert!(
+        rgba.data[3] > rgba.data[3 * 4 + 3],
+        "west col should be brighter than east col"
+    );
 
     // Wrapping cyclic range [100, -100] -> cols 0 (-135) and 3 (135) selected; cols 1 (-45) and 2 (45) dimmed.
     let mut wrap_clause = avenger_selection::Clause::new("");
@@ -1195,7 +1202,10 @@ fn geo_raster_direct_placement_antimeridian_split_opacity_and_reproject_seam() {
     let SceneImageSource::Inline(w_rgba) = wrapped.image.as_vec(1, None)[0].clone() else {
         panic!("expected inline image");
     };
-    assert!(w_rgba.data[3] > w_rgba.data[4 + 3], "col 0 should be brighter than col 1");
+    assert!(
+        w_rgba.data[3] > w_rgba.data[4 + 3],
+        "col 0 should be brighter than col 1"
+    );
     assert!(
         w_rgba.data[3 * 4 + 3] > w_rgba.data[2 * 4 + 3],
         "col 3 should be brighter than col 2"
@@ -1221,7 +1231,10 @@ fn geo_raster_direct_placement_antimeridian_split_opacity_and_reproject_seam() {
             Err(err) => err,
             Ok(_) => panic!("expected Unsupported error for {proj_type:?}"),
         };
-        assert!(matches!(err, crate::EvalError::Unsupported(_)), "{proj_type:?}: {err:?}");
+        assert!(
+            matches!(err, crate::EvalError::Unsupported(_)),
+            "{proj_type:?}: {err:?}"
+        );
     }
     let mut tilted = ChartEvaluator::new(
         geo_raster_chart(

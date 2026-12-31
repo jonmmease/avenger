@@ -1380,11 +1380,7 @@ async fn geo_rasterize_wraps_antimeridian_filters_poles_and_sets_coord() {
         );
         let crs_scalar = ScalarValue::try_from_array(b.column(1), 0).unwrap();
         assert_eq!(crs_scalar.try_as_str().flatten(), expected_crs, "{proj}");
-        let total: i64 = col_i64_list(b, 2, 0)
-            .unwrap()
-            .into_iter()
-            .flatten()
-            .sum();
+        let total: i64 = col_i64_list(b, 2, 0).unwrap().into_iter().flatten().sum();
         assert_eq!(total, expected_total, "{proj}");
     }
 

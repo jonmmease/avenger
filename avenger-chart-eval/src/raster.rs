@@ -1256,15 +1256,18 @@ impl SpatialEvalCtx<'_, '_> {
                         if width >= *period {
                             return SpatialMask::All;
                         }
-                        if self.img_w == 0 || self.rect.w <= 0.0 || !(*period > 0.0) {
+                        if self.img_w == 0
+                            || self.rect.w <= 0.0
+                            || !period.is_finite()
+                            || *period <= 0.0
+                        {
                             return SpatialMask::None;
                         }
-                        let centers: ArrayRef = Arc::new(Float64Array::from_iter_values(
-                            (0..self.img_w).map(|c| {
+                        let centers: ArrayRef =
+                            Arc::new(Float64Array::from_iter_values((0..self.img_w).map(|c| {
                                 f64::from(self.rect.left)
                                     + (c as f64 + 0.5) / self.img_w as f64 * f64::from(self.rect.w)
-                            }),
-                        ));
+                            })));
                         if let Ok(lons) = xs.invert(&centers) {
                             if let Ok(lons) = cast(&lons, &DataType::Float64) {
                                 let lons = lons

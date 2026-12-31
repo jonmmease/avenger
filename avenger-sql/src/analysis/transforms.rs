@@ -849,7 +849,10 @@ impl Pass<'_> {
                     | "longitude_domain"
                     | "latitude_domain"
             ) {
-                self.error(*at, format!("geo_rasterize has no parameter named `{name}`"));
+                self.error(
+                    *at,
+                    format!("geo_rasterize has no parameter named `{name}`"),
+                );
                 return None;
             }
         }
@@ -1097,9 +1100,7 @@ impl Pass<'_> {
             clamp_lat,
         )?;
 
-        let Some(schema) = scope.schema else {
-            return None;
-        };
+        let schema = scope.schema?;
         if self.raster_domains.is_none() {
             self.error(
                 range,

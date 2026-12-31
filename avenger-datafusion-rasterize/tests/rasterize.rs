@@ -812,7 +812,8 @@ async fn rasterize_geo_scales_wrap_antimeridian_and_filter_poles() {
     // LongitudeScale without explicit `wrap_center` centers on domain midpoint (180.0).
     let x_dom = list_f64(vec![140.0, 220.0]);
     let y_dom = list_f64(vec![-MERCATOR_MAX_LAT, MERCATOR_MAX_LAT]);
-    let x_axis = RasterAxis::new(col("lon"), Arc::new(LongitudeScale), lit(4_i64)).with_domain(x_dom);
+    let x_axis =
+        RasterAxis::new(col("lon"), Arc::new(LongitudeScale), lit(4_i64)).with_domain(x_dom);
     let y_axis =
         RasterAxis::new(col("lat"), Arc::new(MercatorLatScale), lit(2_i64)).with_domain(y_dom);
     let plan = Rasterize::new(x_axis)
@@ -865,7 +866,10 @@ async fn rasterize_geo_scales_wrap_antimeridian_and_filter_poles() {
         .as_primitive::<arrow::datatypes::Float64Type>()
         .values()
         .to_vec();
-    assert!((fitted[0] - (-20.0)).abs() < 1e-4 && (fitted[1] - 10.0).abs() < 1e-4, "{fitted:?}");
+    assert!(
+        (fitted[0] - (-20.0)).abs() < 1e-4 && (fitted[1] - 10.0).abs() < 1e-4,
+        "{fitted:?}"
+    );
 
     // Smoke-test MillerLatScale and SinLatScale binning.
     for lat_scale in [
