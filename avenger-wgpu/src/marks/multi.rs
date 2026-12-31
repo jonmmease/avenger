@@ -237,8 +237,9 @@ impl MultiMarkRenderResources {
             label: Some("chart_uniform_layout"),
         });
         let texture_layout = Self::make_texture_bind_group_layout(device, 1);
-        // Text binds a linear sampler and a nearest one, which keeps axis-aligned text sharp.
-        let text_layout = Self::make_texture_bind_group_layout(device, 2);
+        // Text binds a single linear sampler; axis-aligned nearest sampling uses `textureLoad`
+        // in the shader so GLES/WebGL2 never see multiple samplers on one texture.
+        let text_layout = Self::make_texture_bind_group_layout(device, 1);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Shader"),
             source: wgpu::ShaderSource::Wgsl(
@@ -281,6 +282,7 @@ impl MultiMarkRenderResources {
             sample_count,
             &render_pipeline_layout,
             &shader,
+            "fs_main",
             None,
             Some(wgpu::BlendState::ALPHA_BLENDING),
             wgpu::ColorWrites::ALL,
@@ -314,6 +316,7 @@ impl MultiMarkRenderResources {
             sample_count,
             &render_pipeline_layout,
             &shader,
+            "fs_main",
             Some(stencil_equal),
             Some(wgpu::BlendState::ALPHA_BLENDING),
             wgpu::ColorWrites::ALL,
@@ -325,6 +328,7 @@ impl MultiMarkRenderResources {
             sample_count,
             &render_pipeline_layout,
             &shader,
+            "fs_stencil",
             Some(wgpu::DepthStencilState {
                 format: STENCIL_ATTACHMENT_FORMAT,
                 depth_write_enabled: false,
@@ -359,7 +363,7 @@ impl MultiMarkRenderResources {
         self.sample_count
     }
 
-    /// The bind-group layout for the (dual-sampler) text atlas pages. Exposed so the
+    /// The bind-group layout for the text atlas pages. Exposed so the
     /// canvas can build the shared text bind groups once per frame.
     pub(crate) fn text_layout(&self) -> &BindGroupLayout {
         &self.text_layout
@@ -375,11 +379,18 @@ impl MultiMarkRenderResources {
         sample_count: u32,
         render_pipeline_layout: &wgpu::PipelineLayout,
         shader: &ShaderModule,
+        fragment_entry: &str,
         depth_stencil: Option<wgpu::DepthStencilState>,
         blend: Option<wgpu::BlendState>,
         write_mask: wgpu::ColorWrites,
         primitive: wgpu::PrimitiveState,
     ) -> RenderPipeline {
+        let srgb_constant = [("srgb_target", f64::from(u8::from(texture_format.is_srgb())))];
+        let constants = if fragment_entry == "fs_main" {
+            srgb_constant.as_slice()
+        } else {
+            &[]
+        };
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Render Pipeline"),
             layout: Some(render_pipeline_layout),
@@ -391,9 +402,9 @@ impl MultiMarkRenderResources {
             },
             fragment: Some(wgpu::FragmentState {
                 module: shader,
-                entry_point: Some("fs_main"),
+                entry_point: Some(fragment_entry),
                 compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &[("srgb_target", f64::from(u8::from(texture_format.is_srgb())))],
+                    constants,
                     ..Default::default()
                 },
                 targets: &[Some(wgpu::ColorTargetState {
@@ -1989,6 +2000,7 @@ impl MultiMarkRenderer {
                     }
                     i += 1;
                 }
+                Self::reset_scissor_for_resolve(&mut rp, &target);
             } else {
                 // One pass for a run of non-stencil batches.
                 let mut rp = mark_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2023,6 +2035,7 @@ impl MultiMarkRenderer {
                     }
                     i += 1;
                 }
+                Self::reset_scissor_for_resolve(&mut rp, &target);
             }
         }
     }
@@ -2051,6 +2064,16 @@ impl MultiMarkRenderer {
             target.full_scissor()
         };
         rp.set_scissor_rect(x, y, width, height);
+    }
+
+    /// Reset the scissor rect to the full attachment before ending a multisampled pass.
+    /// wgpu-hal's GLES backend calls `glBlitFramebuffer` to resolve before disabling
+    /// `GL_SCISSOR_TEST`, so a leftover clip scissor would truncate the resolved frame.
+    fn reset_scissor_for_resolve(rp: &mut wgpu::RenderPass<'_>, target: &PassTarget) {
+        if target.resolve_target.is_some() {
+            let [x, y, width, height] = target.full_scissor();
+            rp.set_scissor_rect(x, y, width, height);
+        }
     }
 
     /// Prepare the frame's resources and encode every batch into `encoder`.

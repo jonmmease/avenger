@@ -115,7 +115,7 @@ fn target_color(color: vec4<f32>) -> vec4<f32> {
         return color;
     }
     let lower = color.rgb / 12.92;
-    let higher = pow((color.rgb + 0.055) / 1.055, vec3<f32>(2.4));
+    let higher = pow((max(color.rgb, vec3<f32>(0.0)) + 0.055) / 1.055, vec3<f32>(2.4));
     return vec4<f32>(select(higher, lower, color.rgb <= vec3<f32>(0.04045)), color.a);
 }
 

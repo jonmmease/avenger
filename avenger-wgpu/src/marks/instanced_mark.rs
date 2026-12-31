@@ -263,7 +263,7 @@ impl InstancedMarkRenderer {
                     render_pass
                         .set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
 
-                    if let Clip::Rect {
+                    let has_clip = if let Clip::Rect {
                         x,
                         y,
                         width,
@@ -273,9 +273,19 @@ impl InstancedMarkRenderer {
                         let [x, y, width, height] =
                             target.clip_scissor(x, y, width, height, self.scale);
                         render_pass.set_scissor_rect(x, y, width, height);
-                    }
+                        true
+                    } else {
+                        false
+                    };
 
                     render_pass.draw_indexed(0..self.num_indices, 0, batch.instances_range.clone());
+
+                    // Reset scissor before ending a multisampled pass so wgpu-hal's GLES
+                    // `glBlitFramebuffer` resolve copies the full attachment.
+                    if has_clip && target.resolve_target.is_some() {
+                        let [x, y, width, height] = target.full_scissor();
+                        render_pass.set_scissor_rect(x, y, width, height);
+                    }
                 }
             }
         }
