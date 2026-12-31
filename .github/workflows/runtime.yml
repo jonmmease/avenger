@@ -66,7 +66,7 @@ jobs:
       - uses: ./.github/actions/rust-env
         with:
           targets: wasm32-unknown-unknown
-      - name: Install wasm-pack, Binaryen, and brotli
+      - name: Install wasm-pack, Binaryen, wasi-sdk, and brotli
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends brotli
@@ -77,6 +77,16 @@ jobs:
           curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/${binaryen_ver}/binaryen-${binaryen_ver}-x86_64-linux.tar.gz" \
             | tar -xz --strip-components=1 -C "$binaryen_dir"
           echo "$binaryen_dir/bin" >> "$GITHUB_PATH"
+          # Install wasi-sdk for C dependencies targeting wasm32-unknown-unknown
+          wasi_dir="${XDG_CACHE_HOME:-$HOME/.cache}/avenger/wasi-sdk-35.0-x86_64-linux"
+          mkdir -p "$wasi_dir"
+          curl -fsSL "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sdk-35.0-x86_64-linux.tar.gz" \
+            | tar -xz --strip-components=1 -C "$wasi_dir"
+          {
+            echo "CC_wasm32_unknown_unknown=$wasi_dir/bin/clang"
+            echo "AR_wasm32_unknown_unknown=$wasi_dir/bin/llvm-ar"
+            echo "CFLAGS_wasm32_unknown_unknown=-nostdlibinc -ffreestanding"
+          } >> "$GITHUB_ENV"
           # Install wasm-pack
           curl -fsSL "https://rustwasm.github.io/wasm-pack/installer/init.sh" | sh -s -- -f
       - name: Rebuild quarto2 Wasm runtime
