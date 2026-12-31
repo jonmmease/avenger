@@ -142,6 +142,7 @@ const CONTENT: &[(&str, &[&str])] = &[
             "action",
             "listbox",
             "text_input",
+            "cursor",
         ],
     ),
     (
@@ -444,6 +445,7 @@ const CONTENT: &[(&str, &[&str])] = &[
             "scopes",
             "fits_no_scale",
             "interactive",
+            "cursor",
         ],
     ),
     (
@@ -620,6 +622,7 @@ const CONTENT: &[(&str, &[&str])] = &[
             "scopes",
             "fits_no_scale",
             "interactive",
+            "cursor",
         ],
     ),
     ("Polar", &["start_angle", "end_angle", "inner_radius"]),
@@ -777,6 +780,7 @@ const CONTENT: &[(&str, &[&str])] = &[
             "scopes",
             "fits_no_scale",
             "interactive",
+            "cursor",
         ],
     ),
     (
@@ -805,6 +809,7 @@ const CONTENT: &[(&str, &[&str])] = &[
             "scopes",
             "fits_no_scale",
             "interactive",
+            "cursor",
         ],
     ),
     (
@@ -979,10 +984,13 @@ const CONTENT: &[(&str, &[&str])] = &[
             "anchor",
             "hide_swatch",
             "modes",
+            "content",
         ],
     ),
     ("TooltipTitle", &["column", "format", "markup"]),
     ("TooltipField", &["column", "title", "format", "markup"]),
+    ("TooltipCapture", &["column", "internal", "param"]),
+    ("TooltipContent", &["captures", "slot"]),
     (
         "Select",
         &[

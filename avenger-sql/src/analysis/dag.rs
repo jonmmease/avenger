@@ -81,13 +81,13 @@ pub(super) fn order_scope_statements(stmts: &[ast::Stmt]) -> Vec<ast::Stmt> {
             | ast::Stmt::LoadDataStmt(_)
             | ast::Stmt::AlterTableStmt(_)
             | ast::Stmt::AlterViewStmt(_)
-            | ast::Stmt::CreateConstantStmt(_)
-            | ast::Stmt::CreateFunctionStmt(_) => setup.push(stmt.clone()),
+            | ast::Stmt::CreateConstantStmt(_) => setup.push(stmt.clone()),
             ast::Stmt::CreateComponentStmt(_) => components.push(stmt.clone()),
             ast::Stmt::DeclareStmt(d) if crate::data::declares_selection(d) => {
                 selections.push(stmt.clone())
             }
             ast::Stmt::DeclareStmt(_)
+            | ast::Stmt::CreateFunctionStmt(_)
             | ast::Stmt::CreateStreamStmt(_)
             | ast::Stmt::CreateViewStmt(_)
             | ast::Stmt::CreateTableStmt(_) => defs.push(stmt.clone()),
@@ -122,6 +122,11 @@ pub(super) fn order_scope_statements(stmts: &[ast::Stmt]) -> Vec<ast::Stmt> {
                 .names()
                 .filter_map(|n| n.text().map(|t| t.to_ascii_lowercase()))
                 .collect(),
+            ast::Stmt::CreateFunctionStmt(f) => f
+                .path()
+                .and_then(|p| p.names())
+                .map(|n| vec![n.join(".").to_ascii_lowercase()])
+                .unwrap_or_default(),
             ast::Stmt::CreateStreamStmt(s) => s
                 .path()
                 .and_then(|p| p.names())
@@ -144,6 +149,11 @@ pub(super) fn order_scope_statements(stmts: &[ast::Stmt]) -> Vec<ast::Stmt> {
                 .expr()
                 .map(|e| syntactic_path_refs(e.syntax()))
                 .unwrap_or_default(),
+            ast::Stmt::CreateFunctionStmt(f) => {
+                let mut refs = syntactic_path_refs(f.syntax());
+                refs.extend(syntactic_relation_refs(f.syntax()));
+                refs
+            }
             ast::Stmt::CreateStreamStmt(s) => s
                 .query()
                 .map(|q| {

@@ -2903,6 +2903,7 @@ impl Pass<'_> {
             kind: PlaceKind::Body,
             columns: reads_parameters,
             aggregates: scope.aggregates,
+            rasterize: false,
             windows: scope.windows,
             match_recognize: None,
             expected: None,

@@ -1028,6 +1028,10 @@
           "function": "vconcat_agg"
         },
         {
+          "argument": "legend",
+          "function": "weight"
+        },
+        {
           "argument": "axis",
           "function": "x"
         },

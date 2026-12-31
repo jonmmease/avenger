@@ -2018,8 +2018,9 @@ FROM one_row |> SELECT pair(&seen, id => 'range') AS chart";
         ..Event::default()
     };
     let batches = pass::run_delivery(sql, &[event]).await;
-    let table = tables(&charts_of(&batches)[0]);
-    assert!(table.iter().any(|t| t.contains("ends 12 66")), "{table:?}");
+    let chart = &charts_of(&batches)[0];
+    let rendered = format!("{:?}", chart.values());
+    assert!(rendered.contains("ends 12 66"), "{rendered}");
 }
 
 #[tokio::test]
@@ -2052,11 +2053,9 @@ FROM one_row |> SELECT pair(&seen, id => 'lo') AS chart";
         ..Event::default()
     });
     let batches = pass::run_delivery(sql, &events).await;
-    let table = tables(&charts_of(&batches)[0]);
-    assert!(
-        table.iter().any(|t| t.contains("./lo/long/gain")),
-        "{table:?}"
-    );
+    let chart = &charts_of(&batches)[0];
+    let rendered = format!("{:?}", chart.values());
+    assert!(rendered.contains("./lo/long/gain"), "{rendered}");
 }
 
 #[tokio::test]
@@ -5054,14 +5053,14 @@ fn component_open_struct_parameter_errors() {
             BEGIN
                 FROM one_row |> AGGREGATE mark_point(x => value(0), y => value(0)) AS chart;
             END;",
-            "Open STRUCT<..., ...> bounds are only valid in SQL input parameters",
+            "OUT parameters must be STREAM (...)",
         ),
         (
             "CREATE COMPONENT bad_inout(INOUT s STRUCT<x FLOAT64, ...>)
             BEGIN
                 FROM one_row |> AGGREGATE mark_point(x => value(0), y => value(0)) AS chart;
             END;",
-            "Open STRUCT<..., ...> bounds are only valid in SQL input parameters",
+            "INOUT parameters are only supported for SELECTION",
         ),
         (
             "CREATE COMPONENT bad_default(
@@ -5073,9 +5072,18 @@ fn component_open_struct_parameter_errors() {
             "Open STRUCT<..., ...> parameters only accept DEFAULT NULL",
         ),
     ] {
-        let errors = pass::errors(sql);
+        let parsed = avenger_sql_syntax::parse(sql);
+        let errors: Vec<String> = if parsed.ok() {
+            pass::errors(sql).into_iter().map(|e| e.0).collect()
+        } else {
+            parsed
+                .diagnostics()
+                .iter()
+                .map(|d| d.message.clone())
+                .collect()
+        };
         assert!(
-            errors.iter().any(|e| e.0.contains(expected)),
+            errors.iter().any(|e| e.contains(expected)),
             "expected `{expected}` in {errors:?} for:\n{sql}"
         );
     }

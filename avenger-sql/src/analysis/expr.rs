@@ -8872,6 +8872,7 @@ fn castable(from: &Ty, to: &Ty) -> bool {
     match (from, to) {
         (Null, _) => true,
         (a, b) if a == b => true,
+        (Calendar | Fixed, Interval) => true,
         (a, b) if numeric(a) && numeric(b) => true,
         (Bool, Int64) | (Int64, Bool) => true,
         (String, Array(_) | Struct(_)) | (Array(_) | Struct(_), String) => false,

@@ -3918,6 +3918,7 @@ impl Pass<'_> {
                 || !self.params.is_empty()
                 || !self.outers.is_empty(),
             aggregates: scope.aggregates,
+            rasterize: scope.aggregates && self.raster_domains.is_some(),
             windows: scope.windows,
             match_recognize,
             expected,
@@ -3932,6 +3933,7 @@ impl Pass<'_> {
             kind,
             columns: kind == model::PlaceKind::ColumnList,
             aggregates: false,
+            rasterize: false,
             windows: false,
             match_recognize: None,
             expected: None,

@@ -118,7 +118,7 @@ fn the_words_of_components_are_names_outside_their_places() {
         }
     }
     // A mode before a name that is one of the words of components.
-    let text = "CREATE COMPONENT component(OUT out INT64, INOUT inout SELECTION, IN begin INT64) \
+    let text = "CREATE COMPONENT component(OUT out STREAM (value INT64), INOUT inout SELECTION, IN begin INT64) \
         BEGIN DECLARE k INT64 DEFAULT 0; FROM t |> SELECT begin, out; END";
     let parse = parse(text);
     assert!(parse.ok(), "{text}: {:#?}", parse.diagnostics());
@@ -146,10 +146,11 @@ fn create_tool_syntax_validation_and_format() {
     use avenger_sql_syntax::ast::{AstNode, CreateComponentStmt};
     use avenger_sql_syntax::{format, indent, parse_module, Role, SyntaxKind};
 
-    let script = "CREATE TOOL annotator(OUT boxes INT64, label STRING NOT AGGREGATE)\n\
+    let script =
+        "CREATE TOOL annotator(OUT boxes STREAM (value INT64), label STRING NOT AGGREGATE)\n\
                   BEGIN\n\
                       DECLARE k INT64 DEFAULT 0;\n\
-                      SET boxes = k;\n\
+                      INSERT INTO boxes SELECT k AS value;\n\
                       FROM t |> SELECT label;\n\
                   END";
     let parsed = parse(script);
@@ -164,7 +165,8 @@ fn create_tool_syntax_validation_and_format() {
         Some("TOOL".to_string())
     );
 
-    let module = "MODULE tools; CREATE PUBLIC TOOL pen(OUT n INT64) BEGIN FROM t; END; \
+    let module =
+        "MODULE tools; CREATE PUBLIC TOOL pen(OUT n STREAM (value INT64)) BEGIN FROM t; END; \
                   CREATE PRIVATE TOOL helper() BEGIN FROM t; END";
     let parsed_mod = parse_module(module);
     assert!(parsed_mod.ok(), "{:#?}", parsed_mod.diagnostics());
@@ -178,7 +180,7 @@ fn create_tool_syntax_validation_and_format() {
 
     // Formatter uppercases TOOL and indents the body.
     let formatted = format::format(
-        "create tool a(out n int64) begin set n = 1; from t; end;",
+        "create tool a(out n stream (value int64)) begin set n = 1; from t; end;",
         Role::Script,
     );
     assert!(formatted.starts_with("CREATE TOOL a("), "{formatted}");
@@ -236,8 +238,8 @@ fn parameter_reads_rows_matches_in_row_parameters() {
             IN c INT64 NOT AGGREGATE, \
             d INT64 NOT AGGREGATE, \
             IN s SELECTION, \
-            OUT o INT64, \
-            INOUT io INT64\
+            OUT o STREAM (value INT64), \
+            INOUT io SELECTION\
         ) BEGIN FROM t; END",
     );
     assert!(parsed.ok(), "{:#?}", parsed.diagnostics());

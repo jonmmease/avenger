@@ -269,11 +269,11 @@ CREATE TABLE FUNCTION recent(src ANY TABLE, day COLUMN OF src, n INT64)
     AS FROM src |> ORDER BY day DESC |> LIMIT n;
 CREATE TABLE FUNCTION any_rows(input ANY TABLE) AS (FROM input);
 -- A component, beyond GoogleSQL: a body of statements that ends with its view.
-CREATE COMPONENT counter(OUT clicks INT64, INOUT brush SELECTION, IN color STRING DEFAULT 'red')
+CREATE COMPONENT counter(OUT clicks STREAM (value INT64), INOUT brush SELECTION, IN color STRING DEFAULT 'red')
     OPTIONS (description = 'counts clicks')
 BEGIN
     DECLARE step INT64 DEFAULT 1;
-    SET clicks = clicks + step;
+    INSERT INTO clicks SELECT step AS value;
     CREATE TABLE shown AS (FROM t |> WHERE v > hi);
     CREATE FUNCTION label(n INT64) AS (CAST(n AS STRING));
     FROM shown |> AGGREGATE mark_text(text => label(COUNT(*)), color => color);
@@ -289,7 +289,7 @@ CREATE PRIVATE CONSTANT base = 10;
 CREATE PUBLIC CONSTANT unit = 'px' OPTIONS (description = 'the unit of a size');
 CREATE PUBLIC FUNCTION scaled(x FLOAT64, k ANY TYPE) AS (math.round(x * k / base));
 CREATE PUBLIC FUNCTION change(v FLOAT64) OVER w AS (v - LAG(v) OVER w);
-CREATE PUBLIC COMPONENT toggle(INOUT shown BOOL) BEGIN FROM one_row |> SELECT shown; END;";
+CREATE PUBLIC COMPONENT toggle(INOUT shown SELECTION) BEGIN FROM one_row |> SELECT shown; END;";
 
 /// The DDL grammar corpus, including unsupported statement forms for recovery.
 pub const DATA: &str = "
@@ -1131,12 +1131,7 @@ pub const VALIDATED: &[(&str, &str, &str)] = &[
         "IMPORT MODULE m",
     ),
     (
-        "CREATE COMPONENT c(OUT n INT64 DEFAULT 0) BEGIN FROM t; END",
-        "a target takes no DEFAULT",
-        "DEFAULT 0",
-    ),
-    (
-        "CREATE COMPONENT c(INOUT n INT64 NOT AGGREGATE) BEGIN FROM t; END",
+        "CREATE COMPONENT c(INOUT n SELECTION NOT AGGREGATE) BEGIN FROM t; END",
         "NOT AGGREGATE belongs to a parameter that a call gives a value, not to a target",
         "NOT AGGREGATE",
     ),

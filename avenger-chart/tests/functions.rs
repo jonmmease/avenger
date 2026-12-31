@@ -924,7 +924,8 @@ fn each_channel_with_a_scale_has_a_function_with_the_options_of_its_channel() {
             "size",
             "shape",
             "angle",
-            "pattern"
+            "pattern",
+            "weight",
         ]
     );
     let options = |name: &str| -> Vec<&str> {

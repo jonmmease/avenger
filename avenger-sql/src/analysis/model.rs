@@ -72,6 +72,8 @@ pub struct Place {
     pub columns: bool,
     /// Whether an aggregate or a mark can stand here.
     pub aggregates: bool,
+    /// Whether `rasterize` can stand here (inside a pipe `AGGREGATE`).
+    pub rasterize: bool,
     /// Whether a window function, or an aggregate with `OVER`, can stand here.
     pub windows: bool,
     /// The clause of a `MATCH_RECOGNIZE` that holds the place.
@@ -152,6 +154,9 @@ impl Place {
         }
         if self.kind == PlaceKind::ColumnList {
             return false;
+        }
+        if function.name.eq_ignore_ascii_case("rasterize") {
+            return self.rasterize;
         }
         match (function.family, function.kind) {
             (Family::Mark, FunctionKind::Aggregate) => {

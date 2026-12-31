@@ -797,7 +797,13 @@ impl Pass<'_> {
             let syntax = lambda.expr()?;
             let at = syntax.syntax().text_range();
             let expected_target = match result_type {
-                LambdaResult::State { .. } => Ty::of_field(field),
+                LambdaResult::State { .. } => Ty::of_field(field).filter(|t| {
+                    matches!(t, Ty::Union(_) | Ty::StringLiteral(_))
+                        || matches!(
+                            &syntax,
+                            ast::Expr::StructExpr(s) if s.lt().is_none() && s.braced_fields().is_some()
+                        )
+                }),
                 _ => None,
             };
             let body_res = self.typed_child(

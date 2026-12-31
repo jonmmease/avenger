@@ -1325,7 +1325,8 @@ OPTIONS (focusable = TRUE)
 BEGIN
     INSERT INTO on_change
     FROM STREAM_NEW(avenger.events)
-    |> WHERE (event.type = 'click' AND event.mark_id = 'thumb') OR (event.type = 'key_release' AND event.key = 'Space')
+    |> WHERE (event.type = 'click' AND event.mark_id = 'thumb')
+        OR (event.type = 'key_release' AND event.key = 'Space')
     |> AGGREGATE COUNT(*) AS delta
     |> WHERE delta > 0
     |> SELECT avenger.previous.v + delta AS value;
@@ -1865,8 +1866,18 @@ DECLARE span FLOAT64 DEFAULT 0.0;
 CREATE STREAM drags AS (
     FROM avenger.events
     |> WHERE event.type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel')
-    |> SELECT event.type AS type, IF(event.type IN ('mouse_down', 'cursor_moved', 'mouse_up'), event.px, CAST(NULL AS FLOAT64)) AS x,
-        IF(event.type IN ('mouse_down', 'cursor_moved', 'mouse_up'), event.py, CAST(NULL AS FLOAT64)) AS y
+    |> SELECT
+        event.type AS type,
+        IF(
+            event.type IN ('mouse_down', 'cursor_moved', 'mouse_up'),
+            event.px,
+            CAST(NULL AS FLOAT64)
+        ) AS x,
+        IF(
+            event.type IN ('mouse_down', 'cursor_moved', 'mouse_up'),
+            event.py,
+            CAST(NULL AS FLOAT64)
+        ) AS y
     |> MATCH_RECOGNIZE(
         MEASURES
             CLASSIFIER() AS action,
@@ -2198,7 +2209,8 @@ CREATE TYPE Align   AS 'left' | 'center' | 'right';
 DECLARE state Status DEFAULT NEW Idle {};
 DECLARE align Align  DEFAULT 'left';
 
-FROM events
+FROM one_row
+|> EXTEND state AS state
 |> EXTEND
     CASE state.kind
         WHEN 'idle'    THEN 'Waiting'

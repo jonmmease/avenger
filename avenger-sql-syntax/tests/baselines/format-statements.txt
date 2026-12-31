@@ -104,12 +104,13 @@ FROM t
     mark_symbol(x => a, tools => [select(selection => &brush)]),
     slider(&least, a),
    ) AS chart;
-CREATE COMPONENT counter(OUT clicks int64, IN color string DEFAULT 'red') OPTIONS (
+CREATE COMPONENT counter(OUT clicks STREAM (value int64), IN color string DEFAULT 'red') OPTIONS (
     description = 'counts clicks',
 )
 BEGIN
     DECLARE step int64 DEFAULT 1;
-    SET clicks = clicks + step;
+    INSERT INTO clicks
+    SELECT step AS value;
     FROM t
     |> AGGREGATE mark_text(text => CAST(count(*) AS string), color => color);
 END;
