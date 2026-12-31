@@ -34,6 +34,13 @@ runs:
         {
           echo "RUSTC_WRAPPER=sccache"
           echo "SCCACHE_GHA_ENABLED=true"
+          # Keep GHA cache sustainable under the 10 GB quota: only main writes,
+          # while PRs read main's warm cache without duplicating objects per branch.
+          if [[ "${GITHUB_REF:-}" == "refs/heads/main" && ( "${GITHUB_EVENT_NAME:-}" == "push" || "${GITHUB_EVENT_NAME:-}" == "workflow_dispatch" ) ]]; then
+            echo "SCCACHE_GHA_RW_MODE=READ_WRITE"
+          else
+            echo "SCCACHE_GHA_RW_MODE=READ_ONLY"
+          fi
           echo "SCCACHE_BASEDIRS_GIT_ROOT=1"
           echo "SCCACHE_IDLE_TIMEOUT=0"
           echo "CARGO_INCREMENTAL=0"
