@@ -1946,3 +1946,116 @@ fn display_auto_is_not_hidden() {
     assert_eq!(s[nodes.axis_label].keyword(Property::Display), Some("auto"));
     assert!(!s[nodes.axis_label].is_hidden());
 }
+
+#[test]
+fn default_pattern_scale_and_neutral_pattern_legend_swatch_styles() {
+    let mut tree = StyleTree::new(Element::Chart);
+    let plot = tree.add(tree.root(), Element::Plot);
+    tree.set_attribute(plot, "type", "cartesian");
+
+    let pattern_scale = tree.add(plot, Element::Scale);
+    tree.set_attribute(pattern_scale, "channel", "pattern");
+    tree.set_attribute(pattern_scale, "kind", "categorical");
+
+    let color_legend = tree.add(plot, Element::Legend);
+    tree.set_attribute(color_legend, "type", "symbol");
+    tree.set_attribute(color_legend, "channel", "color");
+    let color_swatch = tree.add(color_legend, Element::Swatch);
+
+    let pattern_legend = tree.add(plot, Element::Legend);
+    tree.set_attribute(pattern_legend, "type", "symbol");
+    tree.set_attribute(pattern_legend, "channel", "pattern");
+    let pattern_swatch = tree.add(pattern_legend, Element::Swatch);
+
+    let light = styles(&base_table(Env::new()), &tree, &HostInputs::default());
+    let Computed::List(items) = light[pattern_scale].get(Property::Range) else {
+        panic!(
+            "pattern range list, got {:?}",
+            light[pattern_scale].get(Property::Range)
+        );
+    };
+    let names: Vec<&str> = items
+        .iter()
+        .map(|item| match item {
+            Computed::String(name) => name.as_ref(),
+            other => panic!("string pattern item, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "none",
+            "diagonal-down",
+            "dots",
+            "diagonal-up",
+            "horizontal",
+            "vertical",
+            "crosshatch",
+            "gridlines",
+            "dashes",
+            "triangles",
+        ]
+    );
+
+    assert_eq!(light[color_swatch].keyword(Property::Size), Some("auto"));
+    assert_eq!(light[pattern_swatch].number(Property::Size), Some(196.0));
+    assert_eq!(
+        light[pattern_swatch].number(Property::StrokeWidth),
+        Some(1.0)
+    );
+    assert_eq!(hex(light[pattern_swatch].color(Property::Fill)), "#d9d9d9");
+    assert_eq!(
+        hex(light[pattern_swatch].color(Property::Stroke)),
+        "#888888"
+    );
+
+    let dark_host = HostInputs {
+        preferences: Preferences {
+            color_scheme: ColorScheme::Dark,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let dark = styles(
+        &base_table(env(&[("background", "#1b1b1b")])),
+        &tree,
+        &dark_host,
+    );
+    assert_eq!(hex(dark[pattern_swatch].color(Property::Fill)), "#3d3d3d");
+    assert_eq!(hex(dark[pattern_swatch].color(Property::Stroke)), "#858585");
+
+    let more_contrast = HostInputs {
+        preferences: Preferences {
+            contrast: avenger_style::Contrast::More,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let high = styles(&base_table(Env::new()), &tree, &more_contrast);
+    assert_eq!(hex(high[pattern_swatch].color(Property::Stroke)), "#000000");
+
+    let forced_host = HostInputs {
+        preferences: Preferences {
+            forced_colors: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let forced = styles(&base_table(Env::new()), &tree, &forced_host);
+    assert_eq!(
+        forced[pattern_swatch].color(Property::Fill),
+        Some(
+            forced_host
+                .preferences
+                .system_color(avenger_style::values::SystemColor::Canvas)
+        )
+    );
+    assert_eq!(
+        forced[pattern_swatch].color(Property::Stroke),
+        Some(
+            forced_host
+                .preferences
+                .system_color(avenger_style::values::SystemColor::CanvasText)
+        )
+    );
+}

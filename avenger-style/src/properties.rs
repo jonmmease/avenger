@@ -118,6 +118,7 @@ const COLORED: &[Element] = with_views!(
     Tick,
     Rule,
     Grid,
+    Swatch,
 );
 /// The nodes that draw text, and the nodes above them, which pass a font to them.
 const FONTED: &[Element] = with_views!(
@@ -140,12 +141,12 @@ const STYLED_TEXTS: &[Element] = with_views!(Chart, Tooltip, Tool, Title, Subtit
 /// guides.
 const TEXT_BOXES: &[Element] = &[Mark, Title, Subtitle, Label];
 /// The nodes that fill a shape or a text.
-const FILLED: &[Element] = &[Mark, Title, Subtitle, Attribution, Label, Sphere];
+const FILLED: &[Element] = &[Mark, Title, Subtitle, Attribution, Label, Sphere, Swatch];
 /// The nodes that stroke a line or an outline.
-const STROKED: &[Element] = &[Mark, Tick, Rule, Grid, Sphere];
+const STROKED: &[Element] = &[Mark, Tick, Rule, Grid, Sphere, Swatch];
 const LINES: &[Element] = &[Mark, Tick, Rule, Grid];
 /// The lines and the outline of a geo plot's sphere.
-const OUTLINES: &[Element] = &[Mark, Tick, Rule, Grid, Sphere];
+const OUTLINES: &[Element] = &[Mark, Tick, Rule, Grid, Sphere, Swatch];
 const PADDED: &[Element] = with_views!(Chart, Tooltip, Legend, Attribution);
 const BOXES: &[Element] = with_views!(Chart, Tooltip, PlotArea, Legend, Attribution, Empty);
 const ITEMS: &[Element] = Element::LAYOUT_ITEMS;
@@ -308,7 +309,7 @@ properties! {
     StrokeLinejoin = "stroke-linejoin", false, Syntax::Keywords(&["miter", "round", "bevel"]), "miter", MARK;
     Shape = "shape", false, Syntax::Shape, "circle", &[Mark, Swatch];
     Angle = "angle", false, Syntax::Any(&[Syntax::Angle, Syntax::Keywords(&["auto"])]), "0", &[Mark, Title, Axis, Label];
-    Size = "size", false, Syntax::Any(&[NON_NEGATIVE, Syntax::Percentage]), "30", MARK;
+    Size = "size", false, Syntax::Any(&[NON_NEGATIVE, Syntax::Percentage, Syntax::Keywords(&["auto"])]), "30", &[Mark, Swatch];
     ContinuousSize = "continuous-size", false, SIZE, "5", MARK;
     BinSpacing = "bin-spacing", false, SIZE, "0", MARK;
     BandPosition = "band-position", false, UNIT, "0.5", MARK;

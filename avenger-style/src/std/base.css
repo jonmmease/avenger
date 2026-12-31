@@ -29,13 +29,21 @@ legend { offset: 12; }
 component[guide], plot[guide], layout[guide], text-box[guide] { orient: bottom; offset: 12; }
 legend[type=symbol] { value-count: 5; max-entries: 30; }
 legend[type=colorbar] > ramp { max-length: 200; }
+/* Pattern legend swatches: neutral surface and outline when the layer encodes fill on another
+   field, sized so patterns and `none` read clearly. */
+legend[channel=pattern] > swatch {
+  fill: color-mix(in srgb,
+          env(foreground, contrast-color(env(background, white))) 15%,
+          env(background, white));
+  size: 196;
+}
 
 /* The values of a continuous axis fit their count to a spacing of 2.25 ems, so they spread with
    the size of the text: 24.75 pixels at the chart's font size, near 2.5 times the labels'. */
 axis { value-spacing: 2.25em; }
 
 /* Guide lines: 7/15 and 2/15 of the foreground over the background. */
-axis > rule, axis > tick, legend > rule, legend > tick, facet > rule, facet > tick {
+axis > rule, axis > tick, legend > rule, legend > tick, facet > rule, facet > tick, legend[channel=pattern] > swatch {
   stroke: color-mix(in srgb,
             env(foreground, contrast-color(env(background, white))) calc(100% * 7 / 15),
             env(background, white));
@@ -188,6 +196,9 @@ scale[channel=shape] {
   range: circle, square, triangle-up, cross, diamond, triangle-right, triangle-down, triangle-left;
 }
 scale[channel=stroke_dasharray] { range: 1 0, 4 2, 2 1, 1 1, 1 2 4 2; }
+scale[channel=pattern] {
+  range: none, diagonal-down, dots, diagonal-up, horizontal, vertical, crosshatch, gridlines, dashes, triangles;
+}
 scale[channel=opacity] { range: 0.3, 0.8; }
 scale[channel=weight][marks="raster"] { range: 0.157, 1; }
 scale[channel=fill_opacity], scale[channel=stroke_opacity] { range: 0.3, 0.8; }
@@ -222,6 +233,9 @@ scale[type=nested_band] { padding-inner: 0.5 0.1; padding-outer: 0.2 0; }
               env(foreground, contrast-color(env(background, white))) calc(100% * 7 / 15),
               env(background, white));
   }
+  legend[channel=pattern] > swatch {
+    stroke: env(foreground, contrast-color(env(background, white)));
+  }
   label { font-weight: bold; }
 }
 
@@ -243,6 +257,10 @@ scale[type=nested_band] { padding-inner: 0.5 0.1; padding-outer: 0.2 0; }
   mark[type=rect][store] {
     fill: color-mix(in srgb, Highlight 12.5%, transparent) !important;
     stroke: Highlight !important;
+  }
+  legend[channel=pattern] > swatch {
+    fill: Canvas !important;
+    stroke: CanvasText !important;
   }
   :focus-visible { outline-color: Highlight !important; }
 }

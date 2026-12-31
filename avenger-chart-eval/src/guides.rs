@@ -1221,10 +1221,21 @@ fn scaled_columns(resolved: &Resolved, group: &ScaleGroup) -> Vec<String> {
     columns
 }
 
+/// Whether an encoding reads data (a scaled or direct field, or conditional values).
+fn is_data_encoded(encoding: &proto::Encoding) -> bool {
+    !encoding.conditional.is_empty()
+        || matches!(
+            encoding.kind,
+            Some(encoding::Kind::ScaledField(_) | encoding::Kind::DirectField(_))
+        )
+}
+
 /// A symbol legend before its swatches are made.
 struct LegendDraft {
     /// The scale group of its first scale.
     group: usize,
+    /// The `swatch` node of the `pattern` scale merged into this legend, if any.
+    pattern_swatch: Option<avenger_style::NodeId>,
     /// Whether the last entry counts the entries past `max-entries`, which draws no swatch.
     rest: bool,
     spec: proto::Legend,
@@ -1337,10 +1348,14 @@ fn legends(inputs: &GuideInputs) -> Result<Vec<LegendSlot>> {
                                 false => format!("{}, {title}", draft.title),
                             };
                         }
+                        if group.channel == Channel::Pattern {
+                            draft.pattern_swatch = Some(nodes.swatch);
+                        }
                         draft.swatches.push(swatch);
                     }
                     None => pending.push(Pending::Legend(Box::new(LegendDraft {
                         group: index,
+                        pattern_swatch: (group.channel == Channel::Pattern).then_some(nodes.swatch),
                         rest: rest > 0,
                         spec,
                         categories,
@@ -1527,31 +1542,94 @@ fn legend(inputs: &GuideInputs, draft: LegendDraft) -> Result<LegendSlot> {
                 .to_string(),
         };
         let shape = SymbolShape::from_vega_str(&shape).unwrap_or_default();
-        let fill = constant(Channel::Fill)?.unwrap_or_else(|| styled(Property::Fill));
-        let stroke = constant(Channel::Stroke)?.unwrap_or_else(|| styled(Property::Stroke));
-        let strokes = matches!(&stroke, ColorOrGradient::Color(color) if color[3] > 0.0);
+        let pattern_swatch_style = draft.pattern_swatch.map(|node| &styles[node]);
+        let has_color_or_fill_swatch = draft
+            .swatches
+            .iter()
+            .any(|s| matches!(s, Swatch::Color(_) | Swatch::Fill(_)));
+        let has_fill_encoding = layer
+            .mark
+            .encoding(Channel::Fill)
+            .is_some_and(is_data_encoded);
+        let constant_fill = constant(Channel::Fill)?;
+        let layer_encodes_fill = has_fill_encoding
+            || (constant_fill.is_none()
+                && follows(Property::Fill)
+                && layer
+                    .mark
+                    .encoding(Channel::Color)
+                    .is_some_and(is_data_encoded));
+        let fills = has_fill_encoding
+            || constant_fill.is_some()
+            || !follows(Property::Stroke)
+            || follows(Property::Fill);
+        let neutral_pattern_swatch =
+            pattern_swatch_style.is_some() && !has_color_or_fill_swatch && layer_encodes_fill;
+        let mark_fill = constant_fill.unwrap_or_else(|| styled(Property::Fill));
+        let mark_stroke = constant(Channel::Stroke)?.unwrap_or_else(|| styled(Property::Stroke));
+        let strokes = matches!(&mark_stroke, ColorOrGradient::Color(color) if color[3] > 0.0);
+        let mark_stroke_width = match (strokes, number(Channel::StrokeWidth)?) {
+            (false, _) => 0.0,
+            (true, Some(width)) => width,
+            (true, None) => style_number(mark_style, Property::StrokeWidth),
+        };
+        let swatch_paint = |style: &ComputedStyle, property: Property| match style.get(property) {
+            Computed::Color(color) | Computed::CurrentColor { color, .. } => {
+                Some(ColorOrGradient::Color(*color))
+            }
+            Computed::Keyword("none") => Some(ColorOrGradient::transparent()),
+            _ => None,
+        };
+        let resolved_swatch_paint = |property: Property| {
+            swatch_paint(swatch_style, property)
+                .map(|paint| (paint, swatch_style))
+                .or_else(|| {
+                    pattern_swatch_style
+                        .and_then(|style| swatch_paint(style, property).map(|paint| (paint, style)))
+                })
+        };
+        let fill = if neutral_pattern_swatch {
+            resolved_swatch_paint(Property::Fill)
+                .map_or_else(|| mark_fill.clone(), |(paint, _)| paint)
+        } else {
+            mark_fill.clone()
+        };
+        let (stroke, stroke_width) = if neutral_pattern_swatch {
+            match resolved_swatch_paint(Property::Stroke) {
+                Some((paint, style)) => {
+                    let width = match &paint {
+                        ColorOrGradient::Color(color) if color[3] > 0.0 => {
+                            style_number(style, Property::StrokeWidth)
+                        }
+                        _ => 0.0,
+                    };
+                    (paint, width)
+                }
+                None => (mark_stroke.clone(), mark_stroke_width),
+            }
+        } else {
+            (mark_stroke.clone(), mark_stroke_width)
+        };
+        let swatch_size = swatch_style
+            .number(Property::Size)
+            .or_else(|| pattern_swatch_style.and_then(|style| style.number(Property::Size)));
+        let size = match (swatch_size, number(Channel::Size)?) {
+            (Some(swatch), Some(mark)) => swatch.max(mark),
+            (Some(size), None) | (None, Some(size)) => size,
+            (None, None) => mark_style.number(Property::Size).unwrap_or(30.0),
+        };
         let mut swatches = SymbolSwatches {
             shape: ScalarOrArray::new_scalar(shape),
-            size: ScalarOrArray::new_scalar(match number(Channel::Size)? {
-                Some(size) => size,
-                None => mark_style.number(Property::Size).unwrap_or(0.0),
-            }),
+            size: ScalarOrArray::new_scalar(size),
             angle: ScalarOrArray::new_scalar(match number(Channel::Angle)? {
                 Some(angle) => angle,
                 None => crate::style::angle(mark_style),
             }),
             fill: ScalarOrArray::new_scalar(fill),
             stroke: ScalarOrArray::new_scalar(stroke),
-            stroke_width: ScalarOrArray::new_scalar(
-                match (strokes, number(Channel::StrokeWidth)?) {
-                    (false, _) => 0.0,
-                    (true, Some(width)) => width,
-                    (true, None) => style_number(mark_style, Property::StrokeWidth),
-                },
-            ),
+            stroke_width: ScalarOrArray::new_scalar(stroke_width),
             ..Default::default()
         };
-        let fills = !follows(Property::Stroke) || follows(Property::Fill);
         let mut opacity = constant_opacity()?;
         for swatch in draft.swatches {
             match swatch {
@@ -1597,9 +1675,13 @@ fn legend(inputs: &GuideInputs, draft: LegendDraft) -> Result<LegendSlot> {
             let shape = (styles[*other].string(Property::Shape))
                 .and_then(|name| SymbolShape::from_vega_str(name).ok())
                 .unwrap_or_default();
-            swatches.fill = replaced(&swatches.fill, entries, fill);
-            swatches.stroke = replaced(&swatches.stroke, entries, stroke);
-            swatches.stroke_width = replaced(&swatches.stroke_width, entries, width);
+            if !neutral_pattern_swatch || fill != mark_fill {
+                swatches.fill = replaced(&swatches.fill, entries, fill);
+            }
+            if !neutral_pattern_swatch || stroke != mark_stroke {
+                swatches.stroke = replaced(&swatches.stroke, entries, stroke);
+                swatches.stroke_width = replaced(&swatches.stroke_width, entries, width);
+            }
             swatches.shape = replaced(&swatches.shape, entries, shape);
         }
         if let Some(opacity) = opacity {

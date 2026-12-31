@@ -148,6 +148,76 @@ fn ranges_come_from_the_computed_scheme_or_range() {
         "symbol",
     );
     assert_eq!(range(&styles[node], &styles, RangeShape::Continuous), None);
+
+    // Patterns default to a built-in preset sequence starting with `none` and `diagonal-down`.
+    let (styles, node) = scale_style("", "pattern", "categorical", "bar");
+    let Some(ScaleRange::Values(patterns)) = range(&styles[node], &styles, RangeShape::Discrete(3))
+    else {
+        panic!("patterns");
+    };
+    let pattern_names: Vec<&str> = patterns.as_string::<i32>().iter().flatten().collect();
+    assert!(pattern_names.len() >= 8, "{pattern_names:?}");
+    assert_eq!(&pattern_names[..2], ["none", "diagonal-down"]);
+
+    // Mixed single-number and sequence dash ranges convert to `List(Float64)`.
+    let (styles, node) = scale_style(
+        "scale[channel=stroke_dasharray] { range: 0, 4 2; }",
+        "stroke_dasharray",
+        "categorical",
+        "line",
+    );
+    let Some(ScaleRange::Values(dashes)) = range(&styles[node], &styles, RangeShape::Discrete(2))
+    else {
+        panic!("mixed dashes");
+    };
+    let dash_lists: Vec<Vec<f64>> = dashes
+        .as_list::<i32>()
+        .iter()
+        .map(|entry| {
+            entry
+                .unwrap()
+                .as_primitive::<Float64Type>()
+                .values()
+                .to_vec()
+        })
+        .collect();
+    assert_eq!(dash_lists, vec![vec![0.0], vec![4.0, 2.0]]);
+
+    // Quoted CSS pattern ranges preserve spaces, semicolons, and options verbatim.
+    let (styles, node) = scale_style(
+        r#"scale[channel=pattern] { range: "none", "dots 2", "stripes 45 8 2", "diagonal-down; ink auto 0.35"; }"#,
+        "pattern",
+        "categorical",
+        "bar",
+    );
+    let Some(ScaleRange::Values(patterns)) = range(&styles[node], &styles, RangeShape::Discrete(4))
+    else {
+        panic!("quoted patterns");
+    };
+    let pattern_names: Vec<&str> = patterns.as_string::<i32>().iter().flatten().collect();
+    assert_eq!(
+        pattern_names,
+        [
+            "none",
+            "dots 2",
+            "stripes 45 8 2",
+            "diagonal-down; ink auto 0.35",
+        ]
+    );
+
+    // Unquoted multi-token CSS pattern ranges join their sequence tokens with spaces.
+    let (styles, node) = scale_style(
+        "scale[channel=pattern] { range: dots 2, stripes 45 8 2; }",
+        "pattern",
+        "categorical",
+        "bar",
+    );
+    let Some(ScaleRange::Values(patterns)) = range(&styles[node], &styles, RangeShape::Discrete(2))
+    else {
+        panic!("unquoted patterns");
+    };
+    let pattern_names: Vec<&str> = patterns.as_string::<i32>().iter().flatten().collect();
+    assert_eq!(pattern_names, ["dots 2", "stripes 45 8 2"]);
 }
 
 #[test]

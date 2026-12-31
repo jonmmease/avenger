@@ -270,7 +270,7 @@ The initial values of the table hold on every node except these, where they depe
 
 - `orient`: `left` on an axis of `y` or `radius`, `right` on a legend, `top` on a facet or title, and `bottom` on a hosted control
 - `columns`: `none` on an `hconcat`
-- `size`: `11` on a text mark, and `stroke-width`: `2` on a line mark
+- `size`: `11` on a text mark, `auto` on a `swatch`, and `stroke-width`: `2` on a line mark
 - `stroke-linecap` and `stroke-linejoin`: `round` on a shape mark
 - `margin`: `2` on a label, and `4` on a title
 - `overlap`: `greedy` on the labels of the axis of a log scale, and `parity` on the labels of the axis of a sequential or a diverging scale
@@ -291,6 +291,8 @@ With `aspect-ratio: auto`, a geo plot uses the aspect of what its projection fit
 On `plot-area`, `min-width` and `min-height` constrain the drawing area inside the guides. A fixed size takes precedence over either bound. When style rules combine to give a minimum above the maximum, the minimum wins.
 
 On marks, `stroke-linecap` styles the ends of the lines and outlines of line, area, path, shape, and rule marks and of polar bars and rects on the canvas route, and `stroke-linejoin` styles their corners, which a Cartesian rule does not have. `pad-angle` pads the sectors of polar bars and rects. A number of `line-height` multiplies the font size of a text, and `max-width` is the most width of a text mark without a `width` channel. `band-position` places a mark in a band where its encoding does not.
+
+On a legend's `swatch`, `size: auto` follows the mark's size, while `fill`, `stroke`, and `stroke-width` style the neutral swatches of a `pattern` legend when the layer encodes fill on another field.
 
 <!-- properties -->
 | Property | Values | Initial | Inherited | Elements |
@@ -337,19 +339,19 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 | `min-height` | `<length [0,∞]> \| auto` | `auto` | no | `component`, `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `plot-area`, `empty` |
 | `row-gap` | `<length [0,∞]>` | `0` | no | `layout`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `legend` |
 | `column-gap` | `<length [0,∞]>` | `0` | no | `layout`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `legend` |
-| `color` | `<color>` | `black` | yes | `component`, `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `tooltip`, `tool`, `title`, `subtitle`, `plot-area`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `label`, `tick`, `rule`, `grid` |
-| `fill` | `auto \| none \| <color>` | `auto` | yes | `mark`, `title`, `subtitle`, `attribution`, `label`, `sphere` |
-| `stroke` | `auto \| none \| <color>` | `auto` | yes | `mark`, `tick`, `rule`, `grid`, `sphere` |
+| `color` | `<color>` | `black` | yes | `component`, `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `tooltip`, `tool`, `title`, `subtitle`, `plot-area`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `label`, `tick`, `rule`, `grid`, `swatch` |
+| `fill` | `auto \| none \| <color>` | `auto` | yes | `mark`, `title`, `subtitle`, `attribution`, `label`, `sphere`, `swatch` |
+| `stroke` | `auto \| none \| <color>` | `auto` | yes | `mark`, `tick`, `rule`, `grid`, `sphere`, `swatch` |
 | `opacity` | `<number [0,1]>` | `1` | no | `mark` |
 | `fill-opacity` | `<number [0,1]>` | `1` | no | `mark` |
 | `stroke-opacity` | `<number [0,1]>` | `1` | no | `mark` |
-| `stroke-width` | `<length [0,∞]>` | `1` | no | `mark`, `tick`, `rule`, `grid`, `sphere` |
+| `stroke-width` | `<length [0,∞]>` | `1` | no | `mark`, `tick`, `rule`, `grid`, `sphere`, `swatch` |
 | `stroke-dasharray` | `none \| <length>+` | `none` | no | `mark`, `tick`, `rule`, `grid` |
 | `stroke-linecap` | `butt \| round \| square` | `butt` | no | `mark` |
 | `stroke-linejoin` | `miter \| round \| bevel` | `miter` | no | `mark` |
 | `shape` | `<shape>` | `circle` | no | `mark`, `swatch` |
 | `angle` | `<angle> \| auto` | `0` | no | `mark`, `title`, `axis`, `label` |
-| `size` | `<number [0,∞]> \| <percentage>` | `30` | no | `mark` |
+| `size` | `<number [0,∞]> \| <percentage> \| auto` | `30` | no | `mark`, `swatch` |
 | `continuous-size` | `<length [0,∞]>` | `5` | no | `mark` |
 | `bin-spacing` | `<length [0,∞]>` | `0` | no | `mark` |
 | `band-position` | `<number [0,1]>` | `0.5` | no | `mark` |

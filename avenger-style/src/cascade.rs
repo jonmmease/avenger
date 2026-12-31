@@ -1068,6 +1068,7 @@ fn node_initial(tree: &StyleTree, node: NodeId, property: Property) -> Option<&'
         (Property::Orient, Element::Facet | Element::Title) => Some("top"),
         (Property::Columns, Element::HConcat) => Some("none"),
         (Property::Size, Element::Mark) if kind() == Some("text") => Some("11"),
+        (Property::Size, Element::Swatch) => Some("auto"),
         (Property::StrokeWidth, Element::Mark) if kind() == Some("line") => Some("2"),
         // The outlines of a shape mark's geometries are round at their ends and corners.
         (Property::StrokeLinecap | Property::StrokeLinejoin, Element::Mark)

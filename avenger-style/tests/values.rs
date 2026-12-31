@@ -127,7 +127,7 @@ fn numbers_angles_integers_and_percentages() {
     }
     accepts(Property::Columns, &["3", "auto", "none"]);
     rejects(Property::Columns, &["0", "1.5", "-2"]);
-    accepts(Property::Size, &["30", "70%"]);
+    accepts(Property::Size, &["30", "70%", "auto", "AUTO"]);
     assert_eq!(
         numeric(Property::Size, "70%"),
         Calc::Leaf(70.0, Unit::Percent)
@@ -210,6 +210,7 @@ fn keywords_and_the_values_of_scales() {
             "circle, square, triangle-up",
             "1 0, 4 2, 2 1",
             "0.3, 0.8",
+            "\"none\", \"dots 2\", \"stripes 45 8 2\", \"diagonal-down; ink auto 0.35\", \"stripes 45 8 1.5 + stripes -45 8 1.5; ink rgba(26, 51, 153, 0.5) 1; anchor mark\"",
         ],
     );
     accepts(Property::Unknown, &["auto", "gray", "#888"]);

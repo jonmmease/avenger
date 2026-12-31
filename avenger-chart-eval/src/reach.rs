@@ -114,10 +114,16 @@ fn largest(alternatives: &[ScalarOrArray<f32>], len: usize, default: f32) -> Vec
         .collect()
 }
 
-/// The computed number of `property` of a layer's mark node, or 0 for a percentage `size`, a
-/// fraction of a band that has no width before the fit.
+/// The computed number of `property` of a layer's mark node, the table initial value for `auto`,
+/// or 0 for a percentage `size`, a fraction of a band that has no width before the fit.
 fn number_or_zero(rows: &LayerRows, property: Property) -> f32 {
-    rows.style.number(property).unwrap_or(0.0)
+    match rows.style.get(property) {
+        avenger_style::Computed::Number(value) => *value,
+        avenger_style::Computed::Keyword("auto") => {
+            property.initial().trim().parse().unwrap_or(0.0)
+        }
+        _ => 0.0,
+    }
 }
 
 /// Every choice of a value for each of `channels`: the encoding's value, 0, or one of its

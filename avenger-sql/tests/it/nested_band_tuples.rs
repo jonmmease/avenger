@@ -297,3 +297,227 @@ async fn builtin_mark_tuple_keeps_anon_names_on_duplicate_inferred_names() {
         ["_field_1", "product", "_field_3"]
     );
 }
+
+#[tokio::test]
+async fn pattern_default_range_multi_token_range_and_grouped_stacked_bars() {
+    use avenger_scenegraph::marks::{group::SceneGroup, symbol::SceneSymbolMark};
+
+    fn collect_rects<'a>(
+        marks: &'a [SceneMark],
+        out: &mut Vec<&'a avenger_scenegraph::marks::rect::SceneRectMark>,
+    ) {
+        for mark in marks {
+            match mark {
+                SceneMark::Rect(rect) => out.push(rect),
+                SceneMark::Group(group) => collect_rects(&group.marks, out),
+                _ => {}
+            }
+        }
+    }
+    fn collect_symbols<'a>(marks: &'a [SceneMark], out: &mut Vec<&'a SceneSymbolMark>) {
+        for mark in marks {
+            match mark {
+                SceneMark::Symbol(symbol) => out.push(symbol),
+                SceneMark::Group(group) => collect_symbols(&group.marks, out),
+                _ => {}
+            }
+        }
+    }
+    fn to_hex(color: &avenger_color::ColorOrGradient) -> String {
+        let avenger_color::ColorOrGradient::Color([r, g, b, _]) = color else {
+            panic!("expected solid color, got {color:?}");
+        };
+        format!(
+            "#{:02x}{:02x}{:02x}",
+            (r.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (g.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (b.clamp(0.0, 1.0) * 255.0).round() as u8,
+        )
+    }
+
+    // 1. Zero-config `pattern => col` uses the default pattern range.
+    let default_query = "
+        FROM UNNEST([
+          STRUCT('A' AS cat, 3.0 AS val),
+          STRUCT('B', 5.0),
+          STRUCT('C', 4.0)
+        ])
+        |> AGGREGATE mark_bar(x => cat, y => val, pattern => cat) AS chart";
+    let default_chart = charts(default_query).await.pop().unwrap();
+    let mut eval =
+        ChartEvaluator::new(default_chart, cascade(), engine(), Registry::new()).unwrap();
+    let evaluated = eval.evaluate(&HostInputs::sized(400.0, 280.0)).unwrap();
+    assert!(evaluated.warnings.is_empty(), "{:?}", evaluated.warnings);
+    let plot_name = &evaluated.plots[0].name;
+    let plot_group = evaluated
+        .scene
+        .marks
+        .iter()
+        .find_map(|m| match m {
+            SceneMark::Group(g) if &g.name == plot_name => Some(g),
+            _ => None,
+        })
+        .unwrap();
+    let mut rects = Vec::new();
+    collect_rects(&plot_group.marks, &mut rects);
+    let bar_patterns: Vec<String> = rects[0]
+        .fill_pattern_iter()
+        .map(|p| {
+            p.as_ref()
+                .map_or_else(|| "none".to_string(), ToString::to_string)
+        })
+        .collect();
+    assert_eq!(bar_patterns, ["none", "diagonal-down", "dots"]);
+
+    // 2. Multi-token pattern strings with scale and options in SQL `scale => range([...])`.
+    let custom_query = "
+        FROM UNNEST([
+          STRUCT('A' AS cat, 3.0 AS val),
+          STRUCT('B', 5.0),
+          STRUCT('C', 4.0),
+          STRUCT('D', 2.0),
+          STRUCT('E', 6.0)
+        ])
+        |> AGGREGATE mark_bar(
+             x => cat,
+             y => val,
+             pattern => pattern(
+               cat,
+               scale => range([
+                 'none',
+                 'dots 2',
+                 'stripes 45 8 2',
+                 'diagonal-down; ink auto 0.35',
+                 'stripes 45 8 1.5 + stripes -45 8 1.5; ink rgba(26, 51, 153, 0.5) 1; anchor mark'
+               ])
+             )
+           ) AS chart";
+    let custom_chart = charts(custom_query).await.pop().unwrap();
+    let mut eval = ChartEvaluator::new(custom_chart, cascade(), engine(), Registry::new()).unwrap();
+    let evaluated = eval.evaluate(&HostInputs::sized(400.0, 280.0)).unwrap();
+    assert!(evaluated.warnings.is_empty(), "{:?}", evaluated.warnings);
+    let plot_name = &evaluated.plots[0].name;
+    let plot_group = evaluated
+        .scene
+        .marks
+        .iter()
+        .find_map(|m| match m {
+            SceneMark::Group(g) if &g.name == plot_name => Some(g),
+            _ => None,
+        })
+        .unwrap();
+    let mut rects = Vec::new();
+    collect_rects(&plot_group.marks, &mut rects);
+    let custom_patterns: Vec<String> = rects[0]
+        .fill_pattern_iter()
+        .map(|p| {
+            p.as_ref()
+                .map_or_else(|| "none".to_string(), ToString::to_string)
+        })
+        .collect();
+    assert_eq!(
+        custom_patterns,
+        [
+            "none",
+            "dots 2",
+            "diagonal-down",
+            "diagonal-down; ink auto 0.35",
+            "crosshatch; ink rgba(26, 51, 153, 0.5) 1; anchor mark",
+        ]
+    );
+
+    // 3. Grouped + stacked bars: auto-hidden leaf labels, default patterns, neutral pattern legend.
+    let grouped_stacked_query = "
+        FROM UNNEST([
+          STRUCT('East' AS region, 'Store' AS channel, 'Alpha' AS product, 3.0 AS revenue),
+          STRUCT('East', 'Store', 'Beta', 2.0),
+          STRUCT('East', 'Web', 'Alpha', 4.0),
+          STRUCT('East', 'Web', 'Beta', 5.0),
+          STRUCT('West', 'Store', 'Alpha', 2.0),
+          STRUCT('West', 'Store', 'Beta', 3.0),
+          STRUCT('West', 'Web', 'Alpha', 6.0),
+          STRUCT('West', 'Web', 'Beta', 1.0)
+        ])
+        |> AGGREGATE mark_bar(
+             x => (region, channel),
+             y => stack(SUM(revenue)),
+             color => product,
+             pattern => channel
+           ) AS chart";
+    let gs_chart = charts(grouped_stacked_query).await.pop().unwrap();
+    assert_eq!(x_field_names(&gs_chart), ["region", "channel"]);
+    let mut eval = ChartEvaluator::new(gs_chart, cascade(), engine(), Registry::new()).unwrap();
+    let evaluated = eval.evaluate(&HostInputs::sized(480.0, 320.0)).unwrap();
+    assert!(evaluated.warnings.is_empty(), "{:?}", evaluated.warnings);
+
+    let mut texts = Vec::new();
+    collect_scene_texts(&evaluated.scene.marks, &mut texts);
+    assert!(texts.iter().any(|t| t == "region"), "{texts:?}");
+    assert!(!texts.iter().any(|t| t == "region / channel"), "{texts:?}");
+    // Leaf channel labels appear only in the legend, not repeated under each region group.
+    assert_eq!(
+        texts.iter().filter(|t| t.as_str() == "Store").count(),
+        1,
+        "{texts:?}"
+    );
+    assert_eq!(
+        texts.iter().filter(|t| t.as_str() == "Web").count(),
+        1,
+        "{texts:?}"
+    );
+
+    let plot_name = &evaluated.plots[0].name;
+    let mut plot_rects = Vec::new();
+    let mut legend_groups: Vec<&SceneGroup> = Vec::new();
+    for mark in &evaluated.scene.marks {
+        match mark {
+            SceneMark::Group(g) if &g.name == plot_name => collect_rects(&g.marks, &mut plot_rects),
+            SceneMark::Group(g) => legend_groups.push(g),
+            _ => {}
+        }
+    }
+    let gs_patterns: Vec<String> = plot_rects[0]
+        .fill_pattern_iter()
+        .map(|p| {
+            p.as_ref()
+                .map_or_else(|| "none".to_string(), ToString::to_string)
+        })
+        .collect();
+    assert!(gs_patterns.iter().any(|p| p == "none"), "{gs_patterns:?}");
+    assert!(
+        gs_patterns.iter().any(|p| p == "diagonal-down"),
+        "{gs_patterns:?}"
+    );
+
+    // Find the color legend (product) and pattern legend (channel) by their label text.
+    let mut saw_color = false;
+    let mut saw_pattern = false;
+    for group in legend_groups {
+        let mut g_texts = Vec::new();
+        collect_scene_texts(&group.marks, &mut g_texts);
+        let mut symbols = Vec::new();
+        collect_symbols(&group.marks, &mut symbols);
+        if g_texts.iter().any(|t| t == "product") {
+            saw_color = true;
+            let fills: Vec<String> = symbols
+                .iter()
+                .map(|s| to_hex(&s.fill.as_vec(1, s.indices.as_ref())[0]))
+                .collect();
+            assert_eq!(fills, ["#4c78a8", "#f58518"]);
+        } else if g_texts.iter().any(|t| t == "channel") {
+            saw_pattern = true;
+            for s in &symbols {
+                let fill = to_hex(&s.fill.as_vec(1, s.indices.as_ref())[0]);
+                assert_ne!(fill, "#4c78a8");
+                assert_eq!(fill, "#d9d9d9");
+                assert_eq!(
+                    to_hex(&s.stroke.as_vec(1, s.indices.as_ref())[0]),
+                    "#888888"
+                );
+                assert_eq!(s.stroke_width.as_vec(1, s.indices.as_ref())[0], 1.0);
+                assert_eq!(s.size.as_vec(1, s.indices.as_ref())[0], 196.0);
+            }
+        }
+    }
+    assert!(saw_color && saw_pattern, "{texts:?}");
+}

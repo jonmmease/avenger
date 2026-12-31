@@ -48,9 +48,11 @@ pub(crate) fn cascade() -> Arc<Cascade> {
 }
 
 /// The background of a dark host, such as a dark editor's panels.
+#[cfg(feature = "geo")]
 pub(crate) const DARK_BACKGROUND: &str = "#1b1b1b";
 
 /// The cascade of the base stylesheet on the background of a dark host.
+#[cfg(feature = "geo")]
 pub(crate) fn dark_cascade() -> Arc<Cascade> {
     let mut no_files = |url: &str, _: Option<&str>| Err(format!("no file `{url}`"));
     let options = ParseOptions {
