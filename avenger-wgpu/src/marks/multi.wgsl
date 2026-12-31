@@ -58,8 +58,14 @@ fn target_color(color: vec4<f32>) -> vec4<f32> {
         return color;
     }
     let lower = color.rgb / 12.92;
-    let higher = pow((color.rgb + 0.055) / 1.055, vec3<f32>(2.4));
+    let higher = pow((max(color.rgb, vec3<f32>(0.0)) + 0.055) / 1.055, vec3<f32>(2.4));
     return vec4<f32>(select(higher, lower, color.rgb <= vec3<f32>(0.04045)), color.a);
+}
+
+// Fragment shader for stencil-only clip passes (ColorWrites::empty).
+@fragment
+fn fs_stencil() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0);
 }
 
 // Fragment shader
@@ -235,9 +241,7 @@ var gradient_sampler: sampler;
 @group(3) @binding(0)
 var text_texture: texture_2d<f32>;
 @group(3) @binding(1)
-var text_sampler_linear: sampler;
-@group(3) @binding(2)
-var text_sampler_nearest: sampler;
+var text_sampler: sampler;
 
 const GRADIENT_TEXTURE_CODE = -1.0;
 const IMAGE_TEXTURE_CODE = -2.0;
@@ -250,11 +254,8 @@ const GRADIENT_TEXTURE_WIDTH = 256.0;
 
 // Compute final color, potentially computing gradient
 fn lookup_color(color: vec4<f32>, clip_position: vec4<f32>, top_left: vec2<f32>, bottom_right: vec2<f32>) -> vec4<f32> {
-    // Use textureSampleGrad instead of textureSample to avoid Uniform Control Flow error in WebGPU
-    // https://github.com/gpuweb/gpuweb/discussions/2899
-    let texXy = vec2<f32>(clip_position[0], clip_position[1]);
-    let dx = dpdx(texXy);
-    let dy = dpdx(texXy);
+    // Evaluate fwidth in uniform control flow for WebGPU; all textures have a single mip level,
+    // so sampling uses textureSampleLevel(..., 0.0) instead of implicit derivatives.
     let uv_fw = fwidth(vec2<f32>(color[1], color[2]));
 
     if (color[0] == GRADIENT_TEXTURE_CODE) {
@@ -278,13 +279,13 @@ fn lookup_color(color: vec4<f32>, clip_position: vec4<f32>, top_left: vec2<f32>,
 
             let control_dist = distance(p0, p1);
             if (control_dist == 0.0) {
-                return textureSampleGrad(gradient_texture, gradient_sampler, vec2<f32>(compute_tex_x_coord(1.0), tex_coord_y), dx, dy);
+                return textureSampleLevel(gradient_texture, gradient_sampler, vec2<f32>(compute_tex_x_coord(1.0), tex_coord_y), 0.0);
             }
             let projected_dist = dot(norm_xy - p0, p1 - p0) / control_dist;
 
             let tex_coord_x = compute_tex_x_coord(projected_dist / control_dist);
             let tex_coords = vec2<f32>(tex_coord_x, tex_coord_y);
-            return textureSampleGrad(gradient_texture, gradient_sampler, tex_coords, dx, dy);
+            return textureSampleLevel(gradient_texture, gradient_sampler, tex_coords, 0.0);
         } else {
             // Expand top_left and bottom_right so they form a square
             var square_top_left: vec2<f32>;
@@ -317,20 +318,27 @@ fn lookup_color(color: vec4<f32>, clip_position: vec4<f32>, top_left: vec2<f32>,
             let grad_dist = result.x;
             let tex_coord_x = compute_tex_x_coord(grad_dist);
             let tex_coords = vec2<f32>(tex_coord_x, tex_coord_y);
-            return textureSampleGrad(gradient_texture, gradient_sampler, tex_coords, dx, dy);
+            return textureSampleLevel(gradient_texture, gradient_sampler, tex_coords, 0.0);
         }
     } else if (color[0] == IMAGE_TEXTURE_CODE) {
-        return straight_image_sample(sample_image(color, dx, dy));
+        return straight_image_sample(sample_image(color));
     } else if (color[0] == IMAGE_TEXTURE_CRISP_CODE) {
-        return straight_image_sample(sample_image_crisp(color, uv_fw, dx, dy));
+        return straight_image_sample(sample_image_crisp(color, uv_fw));
     } else if (color[0] == TEXT_TEXTURE_CODE) {
         // Text texture coordinates are stored in the second and third color components (Linear filtering)
         let tex_coords = vec2<f32>(color[1], color[2]);
-        return textureSampleGrad(text_texture, text_sampler_linear, tex_coords, dx, dy);
+        return textureSampleLevel(text_texture, text_sampler, tex_coords, 0.0);
     } else if (color[0] == TEXT_TEXTURE_NEAREST_CODE) {
-        // Text texture coordinates for nearest filtering
-        let tex_coords = vec2<f32>(color[1], color[2]);
-        return textureSampleGrad(text_texture, text_sampler_nearest, tex_coords, dx, dy);
+        // Exact texel lookup keeps axis-aligned text sharp without binding a second sampler,
+        // which GLES/WebGL2 backends reject.
+        let dims = vec2<i32>(textureDimensions(text_texture));
+        let tex_coords = clamp(vec2<f32>(color[1], color[2]), vec2<f32>(0.0), vec2<f32>(1.0));
+        let texel = clamp(
+            vec2<i32>(floor(tex_coords * vec2<f32>(dims))),
+            vec2<i32>(0),
+            max(dims - vec2<i32>(1), vec2<i32>(0)),
+        );
+        return textureLoad(text_texture, texel, 0);
     } else {
         return color;
     }

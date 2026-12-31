@@ -352,10 +352,13 @@ fn symbol_mark_is_instanced_eligible(mark: &SceneSymbolMark, group_clip: &Clip) 
 }
 
 pub(crate) fn make_wgpu_instance() -> wgpu::Instance {
-    wgpu::Instance::new(&wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::all(),
-        ..Default::default()
-    })
+    wgpu::Instance::new(
+        &wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::all(),
+            ..Default::default()
+        }
+        .with_env(),
+    )
 }
 
 pub(crate) async fn make_wgpu_adapter(
