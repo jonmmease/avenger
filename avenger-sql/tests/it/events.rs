@@ -1560,3 +1560,168 @@ async fn event_union_narrowing_pipe_match_and_module_coexistence() {
         ]
     );
 }
+
+#[test]
+fn stream_debounce_analysis_and_validation() {
+    // Valid forms: positional wait, named options, partition + flush lambdas, TVF form,
+    // composition with STREAM_CHANGES, STREAM_MERGE, STREAM_REDUCE, and CREATE STREAM.
+    let valid_sqls = [
+        "DECLARE s STRING DEFAULT '' WITH STREAM;
+         DECLARE deb STRING DEFAULT '';
+         SET deb = STREAM_REDUCE(STREAM_DEBOUNCE(STREAM_CHANGES(s), 200), avenger.previous.deb, (_, r) -> r.value);
+         FROM one_row |> SELECT deb",
+        "CREATE STREAM ev AS (
+           FROM avenger.events
+           |> MATCH event WHEN { type: 'click', mark_id, modifiers: { shift, ... }, px, ... } THEN (|> SELECT mark_id, shift, px) END
+         );
+         CREATE STREAM deb AS (
+           FROM STREAM_DEBOUNCE(
+             ev,
+             wait => 100,
+             leading => FALSE,
+             trailing => TRUE,
+             max_wait => 200,
+             partition => r -> r.mark_id,
+             flush => r -> r.shift
+           )
+         );
+         DECLARE last_px FLOAT64 DEFAULT 0.0;
+         SET last_px = STREAM_REDUCE(deb, avenger.previous.last_px, (_, r) -> COALESCE(r.px, 0.0));
+         FROM one_row |> SELECT last_px",
+        "CREATE STREAM a (v INT64);
+         CREATE STREAM b (v INT64);
+         DECLARE out INT64 DEFAULT 0;
+         SET out = STREAM_REDUCE(
+           STREAM_DEBOUNCE(STREAM_MERGE(a, b), 50, leading => TRUE, trailing => FALSE),
+           avenger.previous.out,
+           (_, r) -> r.v
+         );
+         FROM one_row |> SELECT out",
+        // IN stream covariant projection exposes declared columns with declared types.
+        "CREATE STREAM src (v INT64, secret STRING);
+         CREATE COMPONENT watcher(IN s STREAM (v FLOAT64)) BEGIN
+           DECLARE last_v FLOAT64 DEFAULT 0.0;
+           SET last_v = STREAM_REDUCE(
+             STREAM_DEBOUNCE(s, 50, partition => r -> r.v),
+             avenger.previous.last_v,
+             (_, r) -> r.v
+           );
+           FROM one_row |> AGGREGATE mark_text(x => 1, y => 1, text => CAST(last_v AS STRING)) AS chart;
+         END;
+         FROM one_row |> AGGREGATE watcher(src) AS chart",
+        // Component using STREAM_DEBOUNCE inside a faceted chart (panels.rs rebinding).
+        "CREATE COMPONENT panel_deb(x FLOAT64) BEGIN
+           CREATE STREAM clicks AS (
+             FROM avenger.events
+             |> MATCH event WHEN { type: 'click', mark_id, modifiers: { shift, ... }, px, ... } THEN (|> SELECT mark_id, shift, px) END
+           );
+           DECLARE last_px FLOAT64 DEFAULT 0.0;
+           SET last_px = STREAM_REDUCE(
+             STREAM_DEBOUNCE(
+               clicks,
+               50,
+               partition => r -> r.mark_id,
+               flush => r -> r.shift
+             ),
+             avenger.previous.last_px,
+             (_, r) -> COALESCE(r.px, 0.0)
+           );
+           FROM GROUP ROWS |> AGGREGATE mark_symbol(x => x, y => last_px) AS chart;
+         END;
+         FROM penguins
+         |> AGGREGATE panel_deb(bill_length_mm) AS chart
+            GROUP BY island
+         |> AGGREGATE facet_column(chart, island, id => 'by_island') AS chart",
+    ];
+    for sql in valid_sqls {
+        let analysis = pass::analysis(sql);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "unexpected diagnostics for {sql}:\n{:?}",
+            analysis.diagnostics
+        );
+    }
+
+    // Invalid forms.
+    let invalid_cases = [
+        (
+            "DECLARE x INT64 DEFAULT 0;
+             SET x = STREAM_DEBOUNCE(avenger.events, 100);
+             FROM one_row |> SELECT x",
+            "STREAM_DEBOUNCE produces a stream, not a scalar value",
+        ),
+        (
+            "FROM STREAM_DEBOUNCE(avenger.events, 100)",
+            "STREAM_DEBOUNCE produces a stream. Use FROM STREAM_NEW(STREAM_DEBOUNCE(...))",
+        ),
+        (
+            "CREATE STREAM s AS (FROM STREAM_DEBOUNCE(avenger.events, -1));
+             FROM STREAM_NEW(s)",
+            "non-negative INT64",
+        ),
+        (
+            "CREATE STREAM s AS (FROM STREAM_DEBOUNCE(avenger.events, 100, leading => FALSE, trailing => FALSE));
+             FROM STREAM_NEW(s)",
+            "at least one of leading or trailing",
+        ),
+        (
+            "CREATE STREAM s AS (FROM STREAM_DEBOUNCE(avenger.events, 200, max_wait => 100));
+             FROM STREAM_NEW(s)",
+            "greater than or equal to wait",
+        ),
+        (
+            "CREATE STREAM s AS (FROM STREAM_DEBOUNCE(avenger.events, 100, flush => r -> r.popup_session));
+             FROM STREAM_NEW(s)",
+            "flush must return BOOL",
+        ),
+        (
+            "CREATE STREAM s AS (FROM STREAM_DEBOUNCE(avenger.events, 100, bog => 1));
+             FROM STREAM_NEW(s)",
+            "no parameter named `bog`",
+        ),
+        (
+            "DECLARE p STRING DEFAULT 'a';
+             CREATE STREAM ev AS (
+               FROM avenger.events
+               |> MATCH event WHEN { type: 'click', mark_id, ... } THEN (|> SELECT mark_id) END
+             );
+             CREATE STREAM s AS (FROM STREAM_DEBOUNCE(ev, 100, partition => r -> p));
+             FROM one_row |> SELECT p",
+            "immutable values",
+        ),
+        (
+            "CREATE STREAM ev AS (
+               FROM avenger.events
+               |> MATCH event WHEN { type: 'click', mark_id, ... } THEN (|> SELECT mark_id) END
+             );
+             CREATE STREAM s AS (FROM STREAM_DEBOUNCE(ev, 100, flush => r -> COUNT(*) > 0));
+             FROM one_row",
+            "Aggregate",
+        ),
+        (
+            "CREATE STREAM src (v INT64, secret STRING);
+             CREATE COMPONENT watcher(IN s STREAM (v FLOAT64)) BEGIN
+               DECLARE last_v FLOAT64 DEFAULT 0.0;
+               SET last_v = STREAM_REDUCE(
+                 STREAM_DEBOUNCE(s, 50, partition => r -> r.secret),
+                 avenger.previous.last_v,
+                 (_, r) -> r.v
+               );
+               FROM one_row |> AGGREGATE mark_text(x => 1, y => 1, text => CAST(last_v AS STRING)) AS chart;
+             END;
+             FROM one_row |> AGGREGATE watcher(src) AS chart",
+            "secret",
+        ),
+    ];
+    for (sql, expected) in invalid_cases {
+        let analysis = pass::analysis(sql);
+        assert!(
+            analysis
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains(expected)),
+            "expected `{expected}` in diagnostics for {sql}:\n{:?}",
+            analysis.diagnostics
+        );
+    }
+}

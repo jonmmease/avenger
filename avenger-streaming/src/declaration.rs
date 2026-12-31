@@ -30,6 +30,7 @@ pub struct Stream {
     /// produces only the payload. The runtime supplies the sequence.
     pub plan: LogicalPlan,
     pub recognition: Option<Recognition>,
+    pub debounce: Option<Debounce>,
     pub schema: SchemaRef,
 }
 
@@ -47,6 +48,7 @@ impl Stream {
             align: vec![],
             plan: empty,
             recognition: None,
+            debounce: None,
             schema,
         }
     }
@@ -64,9 +66,24 @@ impl Stream {
             align: vec![],
             plan: empty,
             recognition: None,
+            debounce: None,
             schema,
         }
     }
+}
+
+/// Lodash-style debounce configuration for a derived stream.
+#[derive(Clone, Debug)]
+pub struct Debounce {
+    pub wait_ms: u64,
+    pub max_wait_ms: Option<u64>,
+    pub leading: bool,
+    pub trailing: bool,
+    /// Optional 1-column projection yielding the partition key (`NULL` rows bypass debounce).
+    pub partition: Option<LogicalPlan>,
+    /// Optional 1-column `BOOL` projection (`TRUE` rows flush the partition immediately).
+    pub flush: Option<LogicalPlan>,
+    pub max_partitions: usize,
 }
 
 pub const MAX_PREV_OFFSET: usize = 16;

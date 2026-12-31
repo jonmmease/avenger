@@ -208,9 +208,21 @@ pub(super) fn functions() -> Vec<Function> {
     );
     functions.push(
         Function::table("STREAM_CHANGES", "Observes post-evaluation changes of an expression as a `(value T)` stream.")
-            .description("Usable in stream read positions: `STREAM_NEW(STREAM_CHANGES(expr))`, `STREAM_REDUCE(STREAM_CHANGES(expr), ...)`, `FROM STREAM_CHANGES(expr)` in a derived stream, `STREAM_MERGE(...)`, and `IN` stream component arguments.")
+            .description("Usable in stream read positions: `STREAM_NEW(STREAM_CHANGES(expr))`, `STREAM_REDUCE(STREAM_CHANGES(expr), ...)`, `FROM STREAM_CHANGES(expr)` in a derived stream, `STREAM_MERGE(...)`, `STREAM_DEBOUNCE(...)`, and `IN` stream component arguments.")
             .param("expr", "A scalar expression whose distinct post-evaluation values are emitted.")
             .form("(expr: ANY) -> ANY", planned_by_the_pass),
+    );
+    functions.push(
+        Function::table("STREAM_DEBOUNCE", "Debounces a stream using Lodash-style options, with optional per-partition isolation (`NULL` bypass) and immediate per-partition `flush`.")
+            .description("Usable in stream read positions: `STREAM_NEW(STREAM_DEBOUNCE(...))`, `STREAM_REDUCE(STREAM_DEBOUNCE(...), ...)`, `FROM STREAM_DEBOUNCE(...)` in a derived stream, `STREAM_MERGE(...)`, and `IN` stream component arguments.")
+            .param("source", "A stream name, `avenger.events`, `STREAM_CHANGES(...)`, `STREAM_MERGE(...)`, or a parenthesized streaming query.")
+            .param("wait", "Non-negative debounce delay in milliseconds (`INT64` constant).")
+            .param("leading", "Emit on the leading edge of each burst (default `FALSE`).")
+            .param("trailing", "Emit on the trailing edge of each burst (default `TRUE`).")
+            .param("max_wait", "Optional maximum delay in milliseconds before forcing an emission during a continuous burst (`>= wait`).")
+            .param("partition", "Optional 1-argument lambda `row -> key` giving each partition an independent debounce timer; `NULL` keys bypass debouncing immediately.")
+            .param("flush", "Optional 1-argument lambda `row -> BOOL`; rows returning `TRUE` emit immediately and clear their partition's pending timer.")
+            .form("(source: ANY, wait: INT64, leading: BOOL, trailing: BOOL, max_wait: INT64, partition: ANY, flush: ANY) -> ANY", planned_by_the_pass),
     );
     functions
 }

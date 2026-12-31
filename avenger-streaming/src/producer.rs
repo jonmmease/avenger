@@ -24,6 +24,7 @@ use std::{
     },
 };
 
+mod debounce;
 mod merge;
 mod partitions;
 mod recognition;
@@ -201,6 +202,7 @@ pub struct Producer {
     pub log: EventQueue,
     inputs: Vec<Arc<Producer>>,
     machine: Option<futures::lock::Mutex<Option<recognition::Machine>>>,
+    debounce: Option<std::sync::Mutex<debounce::Debouncer>>,
     program: Program,
     merge: Option<merge::Merge>,
     fault: OnceLock<Arc<str>>,
@@ -233,17 +235,27 @@ impl Producers {
             return plan_err!("A stream must begin with a non-null INT64 seq");
         }
         let payload = Schema::new(fields.to_vec());
-        let (inputs, merge, machine, program) = match spec.source {
+        let (inputs, merge, machine, debounce, program) = match spec.source {
             StreamSource::Writable | StreamSource::Changes => {
-                if !spec.inputs.is_empty() || !spec.align.is_empty() || spec.recognition.is_some() {
+                if !spec.inputs.is_empty()
+                    || !spec.align.is_empty()
+                    || spec.recognition.is_some()
+                    || spec.debounce.is_some()
+                {
                     return plan_err!(
                         "Writable or change stream `{}` cannot have derived inputs or matchers",
                         spec.name
                     );
                 }
-                (vec![], None, None, Program(vec![]))
+                (vec![], None, None, None, Program(vec![]))
             }
             StreamSource::Derived => {
+                if spec.recognition.is_some() && spec.debounce.is_some() {
+                    return plan_err!(
+                        "Stream `{}` cannot combine MATCH_RECOGNIZE and STREAM_DEBOUNCE",
+                        spec.name
+                    );
+                }
                 let merge = if spec.inputs.len() > 1 {
                     if spec.inputs.len() != spec.align.len() {
                         return plan_err!("Each STREAM_MERGE input needs a projection");
@@ -266,14 +278,21 @@ impl Producers {
                     .map(recognition::Machine::new)
                     .transpose()?
                     .map(|m| futures::lock::Mutex::new(Some(m)));
+                let debounce = spec
+                    .debounce
+                    .as_ref()
+                    .map(debounce::Debouncer::new)
+                    .transpose()?
+                    .map(std::sync::Mutex::new);
                 let program = Program::compile(&spec.plan)?;
-                (inputs, merge, machine, program)
+                (inputs, merge, machine, debounce, program)
             }
         };
         let source = Arc::new(Producer {
             spec: spec.clone(),
             inputs,
             machine,
+            debounce,
             program,
             merge,
             log: EventQueue::new(Arc::new(payload))?,
@@ -314,6 +333,16 @@ impl Producer {
 
     pub fn inputs(&self) -> &[Arc<Producer>] {
         &self.inputs
+    }
+
+    pub fn has_debounce(&self) -> bool {
+        self.debounce.is_some()
+    }
+
+    pub fn next_deadline(&self) -> Option<std::time::Duration> {
+        self.debounce
+            .as_ref()
+            .and_then(|d| d.lock().ok()?.next_deadline())
     }
 
     pub fn blocked(&self) -> bool {
@@ -359,6 +388,7 @@ impl Producer {
         &self,
         raw: Option<&Rows>,
         results: &HashMap<String, Rows>,
+        now: Option<std::time::Duration>,
     ) -> Result<Option<Rows>> {
         if self.spec.source != StreamSource::Derived {
             return Ok(results.get(&self.spec.name).cloned());
@@ -374,21 +404,43 @@ impl Producer {
                 Some(parent) => results.get(&parent.spec.name).cloned(),
             },
         };
-        let Some(input) = input else { return Ok(None) };
-        self.executions.fetch_add(1, Ordering::Relaxed);
-        let input = if let Some(machine) = &self.machine {
-            let mut state = machine.lock().await;
-            let Some(output) = state
-                .as_mut()
-                .expect("a healthy matcher")
-                .apply(input)
-                .await?
-            else {
+        let input = if let Some(debounce) = &self.debounce {
+            let emitted = {
+                let mut state = debounce.lock().expect("debounce lock");
+                let has_deadline = state.next_deadline().is_some();
+                if input.is_none() && !has_deadline {
+                    return Ok(None);
+                }
+                if input.is_some()
+                    || state
+                        .next_deadline()
+                        .is_some_and(|d| now.is_some_and(|t| d <= t))
+                {
+                    self.executions.fetch_add(1, Ordering::Relaxed);
+                }
+                state.step(input, now)?
+            };
+            let Some(emitted) = emitted else {
                 return Ok(None);
             };
-            output
+            emitted
         } else {
-            input
+            let Some(input) = input else { return Ok(None) };
+            self.executions.fetch_add(1, Ordering::Relaxed);
+            if let Some(machine) = &self.machine {
+                let mut state = machine.lock().await;
+                let Some(output) = state
+                    .as_mut()
+                    .expect("a healthy matcher")
+                    .apply(input)
+                    .await?
+                else {
+                    return Ok(None);
+                };
+                output
+            } else {
+                input
+            }
         };
         let Some(mut rows) = self.program.apply(input)? else {
             return Ok(None);
@@ -407,6 +459,7 @@ impl Producer {
 pub struct Delivery {
     raw: Option<StreamBatch>,
     produced: HashMap<String, StreamBatch>,
+    now: Option<std::time::Duration>,
 }
 
 impl Delivery {
@@ -414,13 +467,28 @@ impl Delivery {
         Self {
             raw,
             produced: HashMap::new(),
+            now: None,
         }
+    }
+
+    pub fn with_now(mut self, now: Option<std::time::Duration>) -> Self {
+        self.now = now;
+        self
     }
 
     /// Build a [`Delivery`] from numbered host `avenger.events` batches at `tick_id`.
     pub fn from_host_frames(frames: &[RecordBatch], tick_id: i64) -> Result<Self> {
+        Self::from_host_frames_at(frames, tick_id, None)
+    }
+
+    /// Build a [`Delivery`] from numbered host `avenger.events` batches at `tick_id` and clock `now`.
+    pub fn from_host_frames_at(
+        frames: &[RecordBatch],
+        tick_id: i64,
+        now: Option<std::time::Duration>,
+    ) -> Result<Self> {
         if frames.iter().all(|frame| frame.num_rows() == 0) {
-            return Ok(Self::new(None));
+            return Ok(Self::new(None).with_now(now));
         }
         let non_empty: Vec<&RecordBatch> = frames.iter().filter(|f| f.num_rows() > 0).collect();
         let batch = if non_empty.len() == 1 {
@@ -434,7 +502,7 @@ impl Delivery {
             return plan_err!("Event delivery requires a numbered input");
         };
         let origins = host_origin_array(tick_id, host);
-        Ok(Self::new(Some(StreamBatch { batch, origins })))
+        Ok(Self::new(Some(StreamBatch { batch, origins })).with_now(now))
     }
 
     /// Append rows to a writable or `STREAM_CHANGES` stream and expose them to
@@ -477,7 +545,10 @@ impl Delivery {
             }
             return Ok(StepOutcome::Faulted);
         }
-        match source.run(self.raw.as_ref(), &self.produced).await {
+        match source
+            .run(self.raw.as_ref(), &self.produced, self.now)
+            .await
+        {
             Ok(Some(rows)) => {
                 self.produced.insert(source.spec.name.clone(), rows);
                 Ok(StepOutcome::Produced)
@@ -600,6 +671,7 @@ mod tests {
             align: vec![align_a, align_b],
             plan: merged_plan,
             recognition: None,
+            debounce: None,
             schema: a_schema.clone(),
         });
 
@@ -716,6 +788,7 @@ mod tests {
             .build()
             .unwrap(),
             recognition: None,
+            debounce: None,
             schema: s_schema,
         });
         let mut producers = Producers::default();

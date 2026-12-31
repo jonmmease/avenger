@@ -297,6 +297,7 @@ message StreamFile {
     bytes schema = 5;
     RecognitionFile recognition = 6;
     StreamSourceKind source_kind = 7;
+    DebounceFile debounce = 8;
 }
 message InsertFile {
     uint32 statement = 1;
@@ -345,4 +346,13 @@ message RecognitionFile {
     StreamPlanFile measures = 6;
     bool live = 8;
     StreamPlanFile partition = 9;
+}
+message DebounceFile {
+    uint64 wait_ms = 1;
+    optional uint64 max_wait_ms = 2;
+    bool leading = 3;
+    bool trailing = 4;
+    StreamPlanFile partition = 5;
+    StreamPlanFile flush = 6;
+    uint32 max_partitions = 7;
 }

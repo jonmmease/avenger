@@ -1672,6 +1672,7 @@ fn event_streams_are_local_to_their_component() {
     assert!(item(&items, "private_hits").is_none());
     assert!(item(&items, "STREAM_MERGE").is_some());
     assert!(item(&items, "STREAM_CHANGES").is_some());
+    assert!(item(&items, "STREAM_DEBOUNCE").is_some());
     assert!(item(&items, "STREAM_NEW(avenger.events)").is_none());
     let (items, _) = complete(&format!(
         "{script} CREATE TOOL other() BEGIN

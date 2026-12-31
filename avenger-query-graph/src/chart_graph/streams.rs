@@ -3,12 +3,13 @@
 use super::*;
 use avenger_datafusion_transforms::codec::{decode_pattern, encode_pattern};
 use avenger_streaming::{
-    declaration::{MatchOutput, Recognition, Stream, StreamSource},
+    declaration::{Debounce, MatchOutput, Recognition, Stream, StreamSource},
     producer::Producers,
 };
 use datafusion::datasource::empty::EmptyTable;
 use proto::{
-    PreviousColumn, RecognitionFile, StreamFile, StreamPlanFile, StreamReaderFile, StreamSourceKind,
+    DebounceFile, PreviousColumn, RecognitionFile, StreamFile, StreamPlanFile, StreamReaderFile,
+    StreamSourceKind,
 };
 
 struct Plans<'a>(&'a SessionState);
@@ -169,6 +170,7 @@ pub(super) fn encode(
                 projection: None,
                 schema: schema_bytes(&s.schema)?,
                 recognition: None,
+                debounce: None,
                 source_kind: source_kind.into(),
             });
             continue;
@@ -201,6 +203,18 @@ pub(super) fn encode(
             }
             None => None,
         };
+        let debounce = match &s.debounce {
+            Some(d) => Some(DebounceFile {
+                wait_ms: d.wait_ms,
+                max_wait_ms: d.max_wait_ms,
+                leading: d.leading,
+                trailing: d.trailing,
+                partition: d.partition.as_ref().map(|p| codec.encode(p)).transpose()?,
+                flush: d.flush.as_ref().map(|p| codec.encode(p)).transpose()?,
+                max_partitions: d.max_partitions as u32,
+            }),
+            None => None,
+        };
         streams.push(StreamFile {
             name: s.name.clone(),
             sources: source.inputs().iter().map(index).collect::<Result<_>>()?,
@@ -212,6 +226,7 @@ pub(super) fn encode(
             projection: Some(codec.encode(&s.plan)?),
             schema: schema_bytes(&s.schema)?,
             recognition,
+            debounce,
             source_kind: source_kind.into(),
         });
     }
@@ -262,6 +277,7 @@ pub(super) fn decode(
                 || !file.alignment.is_empty()
                 || file.projection.is_some()
                 || file.recognition.is_some()
+                || file.debounce.is_some()
             {
                 return Err(invalid(
                     "writable or change stream cannot carry derived plans",
@@ -384,6 +400,78 @@ pub(super) fn decode(
                 })
             }
         };
+        let debounce = match &file.debounce {
+            None => None,
+            Some(d) => {
+                if recognition.is_some() {
+                    return Err(invalid("stream cannot combine recognition and debounce"));
+                }
+                if inputs.len() > 1 {
+                    return Err(invalid("debounce expects a single input stream"));
+                }
+                if !d.leading && !d.trailing {
+                    return Err(invalid("debounce requires leading or trailing"));
+                }
+                if let Some(mw) = d.max_wait_ms {
+                    if mw < d.wait_ms {
+                        return Err(invalid("debounce max_wait_ms must be >= wait_ms"));
+                    }
+                }
+                if d.max_partitions == 0 {
+                    return Err(invalid("debounce max_partitions must be >= 1"));
+                }
+                let expected_fields = if let Some(input) = inputs.first() {
+                    input.schema.fields()
+                } else {
+                    let mut node = &plan;
+                    while let [child] = node.inputs().as_slice() {
+                        node = child;
+                    }
+                    node.schema().as_arrow().fields()
+                };
+                let partition = d
+                    .partition
+                    .as_ref()
+                    .map(|p| codec.decode(Some(p), false))
+                    .transpose()?;
+                if let Some(part) = &partition {
+                    if !debounce_program_input_matches(part, expected_fields)
+                        || part.schema().fields().len() != 1
+                        || avenger_streaming::producer::partition_key_converter(
+                            part.schema().as_arrow(),
+                        )
+                        .is_err()
+                    {
+                        return Err(invalid("invalid debounce partition plan"));
+                    }
+                }
+                let flush = d
+                    .flush
+                    .as_ref()
+                    .map(|p| codec.decode(Some(p), false))
+                    .transpose()?;
+                if let Some(fl) = &flush {
+                    if !debounce_program_input_matches(fl, expected_fields)
+                        || fl.schema().fields().len() != 1
+                        || !matches!(
+                            fl.schema().field(0).data_type(),
+                            DataType::Boolean | DataType::Null
+                        )
+                    {
+                        return Err(invalid("invalid debounce flush plan"));
+                    }
+                }
+                Some(Debounce {
+                    wait_ms: d.wait_ms,
+                    max_wait_ms: d.max_wait_ms,
+                    leading: d.leading,
+                    trailing: d.trailing,
+                    partition,
+                    flush,
+                    max_partitions: d.max_partitions as usize,
+                })
+            }
+        };
         sources.push(Arc::new(Stream {
             name: file.name.clone(),
             source: StreamSource::Derived,
@@ -392,6 +480,7 @@ pub(super) fn decode(
             plan,
             schema,
             recognition,
+            debounce,
         }));
     }
     let mut producers = Producers::default();
@@ -456,6 +545,26 @@ fn partition_input_matches(partition: &LogicalPlan, input: &LogicalPlan) -> bool
     }
     let scan_fields = node.schema().fields();
     let in_fields = input.schema().fields();
+    scan_fields.len() == in_fields.len()
+        && scan_fields
+            .iter()
+            .zip(in_fields.iter())
+            .all(|(s, i)| s.data_type() == i.data_type() && (s.is_nullable() || !i.is_nullable()))
+}
+
+fn debounce_program_input_matches(
+    program: &LogicalPlan,
+    in_fields: &datafusion::arrow::datatypes::Fields,
+) -> bool {
+    let mut node = program;
+    loop {
+        match node {
+            LogicalPlan::Projection(p) => node = &p.input,
+            LogicalPlan::TableScan(_) => break,
+            _ => return false,
+        }
+    }
+    let scan_fields = node.schema().as_arrow().fields();
     scan_fields.len() == in_fields.len()
         && scan_fields
             .iter()
@@ -628,6 +737,7 @@ mod tests {
                 live: true,
                 partition: None,
             }),
+            debounce: None,
             source_kind: StreamSourceKind::StreamSourceDerived.into(),
         }
     }
@@ -933,6 +1043,7 @@ mod tests {
                     live,
                     partition: None,
                 }),
+                debounce: None,
                 source_kind: StreamSourceKind::StreamSourceDerived.into(),
             }
         };
@@ -1114,6 +1225,7 @@ mod tests {
                     live,
                     partition: partition.map(|p| codec.encode(p).unwrap()),
                 }),
+                debounce: None,
                 source_kind: StreamSourceKind::StreamSourceDerived.into(),
             }
         };
@@ -1402,6 +1514,205 @@ mod tests {
             assert!(
                 decode(&[bad], &readers, Some(&log), &state).is_err(),
                 "expected invalid partitioned RecognitionFile to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn debounce_decode_rejects_invalid_partition_and_flush_plans() {
+        use datafusion::functions_aggregate::sum::sum_udaf;
+        use datafusion::logical_expr::{expr::AggregateFunction, lit};
+
+        let base_schema = Arc::new(Schema::new(vec![
+            Field::new("seq", DataType::Int64, false),
+            Field::new("k", DataType::Utf8, true),
+            Field::new("f", DataType::Boolean, true),
+            Field::new("x", DataType::Int64, true),
+        ]));
+        let log = EventQueue::new(Arc::new(Schema::new(vec![
+            Field::new("k", DataType::Utf8, true),
+            Field::new("f", DataType::Boolean, true),
+            Field::new("x", DataType::Int64, true),
+        ])))
+        .unwrap();
+        let state = avenger_sql::bake::baked_session().unwrap().state();
+        let codec = Plans(&state);
+        let projection = LogicalPlanBuilder::scan(
+            "s",
+            provider_as_source(Arc::new(EmptyTable::new(base_schema.clone()))),
+            None,
+        )
+        .unwrap()
+        .project(vec![col("k"), col("f"), col("x")])
+        .unwrap()
+        .build()
+        .unwrap();
+
+        let make_stream = |part: Option<&LogicalPlan>, flush: Option<&LogicalPlan>| StreamFile {
+            name: "deb".into(),
+            sources: vec![],
+            alignment: vec![],
+            projection: Some(codec.encode(&projection).unwrap()),
+            schema: schema_bytes(&base_schema).unwrap(),
+            recognition: None,
+            debounce: Some(DebounceFile {
+                wait_ms: 100,
+                max_wait_ms: None,
+                leading: false,
+                trailing: true,
+                partition: part.map(|p| codec.encode(p).unwrap()),
+                flush: flush.map(|p| codec.encode(p).unwrap()),
+                max_partitions: 16,
+            }),
+            source_kind: StreamSourceKind::StreamSourceDerived.into(),
+        };
+
+        let valid_part = LogicalPlanBuilder::scan(
+            "p",
+            provider_as_source(Arc::new(EmptyTable::new(base_schema.clone()))),
+            None,
+        )
+        .unwrap()
+        .project(vec![col("k").alias("__partition")])
+        .unwrap()
+        .build()
+        .unwrap();
+        let valid_flush = LogicalPlanBuilder::scan(
+            "fl",
+            provider_as_source(Arc::new(EmptyTable::new(base_schema.clone()))),
+            None,
+        )
+        .unwrap()
+        .project(vec![col("f").alias("__flush")])
+        .unwrap()
+        .build()
+        .unwrap();
+        assert!(decode(
+            &[make_stream(Some(&valid_part), Some(&valid_flush))],
+            &[],
+            Some(&log),
+            &state,
+        )
+        .is_ok());
+
+        let filtered_part = LogicalPlanBuilder::scan(
+            "p",
+            provider_as_source(Arc::new(EmptyTable::new(base_schema.clone()))),
+            None,
+        )
+        .unwrap()
+        .filter(col("x").gt(lit(0i64)))
+        .unwrap()
+        .project(vec![col("k").alias("__partition")])
+        .unwrap()
+        .build()
+        .unwrap();
+        let filtered_flush = LogicalPlanBuilder::scan(
+            "fl",
+            provider_as_source(Arc::new(EmptyTable::new(base_schema.clone()))),
+            None,
+        )
+        .unwrap()
+        .filter(col("x").gt(lit(0i64)))
+        .unwrap()
+        .project(vec![col("f").alias("__flush")])
+        .unwrap()
+        .build()
+        .unwrap();
+        let sum_x = Expr::AggregateFunction(AggregateFunction::new_udf(
+            sum_udaf(),
+            vec![col("x")],
+            false,
+            None,
+            vec![],
+            None,
+        ))
+        .alias("sum_x");
+        let agg_part = LogicalPlanBuilder::scan(
+            "p",
+            provider_as_source(Arc::new(EmptyTable::new(base_schema.clone()))),
+            None,
+        )
+        .unwrap()
+        .aggregate(Vec::<Expr>::new(), vec![sum_x.clone()])
+        .unwrap()
+        .project(vec![col("sum_x").alias("__partition")])
+        .unwrap()
+        .build()
+        .unwrap();
+        let agg_flush = LogicalPlanBuilder::scan(
+            "fl",
+            provider_as_source(Arc::new(EmptyTable::new(base_schema.clone()))),
+            None,
+        )
+        .unwrap()
+        .aggregate(Vec::<Expr>::new(), vec![sum_x])
+        .unwrap()
+        .project(vec![col("sum_x").gt(lit(0i64)).alias("__flush")])
+        .unwrap()
+        .build()
+        .unwrap();
+        let wrong_schema = Arc::new(Schema::new(vec![
+            Field::new("seq", DataType::Int64, false),
+            Field::new("k", DataType::Int64, true),
+            Field::new("f", DataType::Boolean, true),
+            Field::new("x", DataType::Int64, true),
+        ]));
+        let wrong_in_part = LogicalPlanBuilder::scan(
+            "p",
+            provider_as_source(Arc::new(EmptyTable::new(wrong_schema.clone()))),
+            None,
+        )
+        .unwrap()
+        .project(vec![col("k").alias("__partition")])
+        .unwrap()
+        .build()
+        .unwrap();
+        let wrong_in_flush = LogicalPlanBuilder::scan(
+            "fl",
+            provider_as_source(Arc::new(EmptyTable::new(wrong_schema))),
+            None,
+        )
+        .unwrap()
+        .project(vec![col("f").alias("__flush")])
+        .unwrap()
+        .build()
+        .unwrap();
+        let wrong_flush_type = LogicalPlanBuilder::scan(
+            "fl",
+            provider_as_source(Arc::new(EmptyTable::new(base_schema.clone()))),
+            None,
+        )
+        .unwrap()
+        .project(vec![col("x").alias("__flush")])
+        .unwrap()
+        .build()
+        .unwrap();
+
+        for (label, bad) in [
+            (
+                "filtered partition",
+                make_stream(Some(&filtered_part), None),
+            ),
+            ("filtered flush", make_stream(None, Some(&filtered_flush))),
+            ("aggregate partition", make_stream(Some(&agg_part), None)),
+            ("aggregate flush", make_stream(None, Some(&agg_flush))),
+            (
+                "wrong partition schema",
+                make_stream(Some(&wrong_in_part), None),
+            ),
+            (
+                "wrong flush schema",
+                make_stream(None, Some(&wrong_in_flush)),
+            ),
+            (
+                "wrong flush type",
+                make_stream(None, Some(&wrong_flush_type)),
+            ),
+        ] {
+            assert!(
+                decode(&[bad], &[], Some(&log), &state).is_err(),
+                "expected invalid DebounceFile ({label}) to be rejected"
             );
         }
     }

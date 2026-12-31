@@ -199,6 +199,14 @@ impl Panel {
                 avenger_streaming::declaration::MatchOutput::Live(None) => {}
             }
         }
+        if let Some(d) = &mut bound.debounce {
+            if let Some(partition) = &mut d.partition {
+                *partition = self.plan(partition)?;
+            }
+            if let Some(flush) = &mut d.flush {
+                *flush = self.plan(flush)?;
+            }
+        }
         Ok(Arc::new(bound))
     }
 

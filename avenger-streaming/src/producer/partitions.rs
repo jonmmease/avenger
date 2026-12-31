@@ -107,6 +107,10 @@ impl<S> PartitionTable<S> {
         &mut self.slots[id].state
     }
 
+    pub(super) fn iter(&self) -> impl Iterator<Item = &S> {
+        self.slots.iter().map(|slot| &slot.state)
+    }
+
     /// Touches `key` if present, or inserts/evicts a slot for it in deterministic LRU order.
     pub(super) fn get_or_insert<FInit, FIdle, FEvict>(
         &mut self,

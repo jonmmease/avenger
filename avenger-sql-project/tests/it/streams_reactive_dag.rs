@@ -1465,3 +1465,121 @@ async fn streaming_pipe_case_order_and_union_stream_merge() {
     "#;
     assert!(analyze_diagnostics(lazy_sql).is_empty());
 }
+
+#[tokio::test]
+async fn stream_debounce_timers_partition_flush_and_proto_roundtrip() {
+    use avenger_query_graph::chart_graph::NextTick;
+
+    let sql = r#"
+        CREATE STREAM raw AS (
+            FROM avenger.events
+            |> MATCH event WHEN { type: 'click', mark_id, modifiers: { shift, ... }, px, ... } THEN (|> SELECT mark_id, shift, px) END
+        );
+        CREATE STREAM deb AS (
+            FROM STREAM_DEBOUNCE(
+                raw,
+                100,
+                max_wait => 200,
+                partition => r -> r.mark_id,
+                flush => r -> r.shift
+            )
+        );
+        DECLARE seen STRING DEFAULT '';
+        SET seen = STREAM_REDUCE(
+            deb,
+            avenger.previous.seen,
+            (s, r) -> CONCAT(s, IF(s = '', '', ','), COALESCE(r.mark_id, 'NULL'), ':', CAST(CAST(COALESCE(r.px, 0.0) AS INT64) AS STRING))
+        );
+        FROM one_row |> SELECT seen;
+    "#;
+    let (_dir, graph) = run_graph(sql).await;
+    assert!(graph.has_debounced_streams());
+    assert_eq!(graph.next_tick(), None);
+
+    let click = |mark_id: Option<&str>, px: f64, shift: bool| Event {
+        ty: event_types::CLICK.to_owned(),
+        mark_id: mark_id.map(str::to_owned),
+        px: Some(px),
+        shift,
+        ..Default::default()
+    };
+
+    let clauses = BTreeMap::new();
+    let seen_of = |g: &ChartGraph| -> String {
+        match g.scheduled_values().get("seen") {
+            Some(ScalarValue::Utf8(Some(s))) | Some(ScalarValue::Utf8View(Some(s))) => s.clone(),
+            other => panic!("expected seen string, got {other:?}"),
+        }
+    };
+
+    // t=0: 'a' buffered (deadline 100), NULL bypasses immediately.
+    graph
+        .update(
+            vec![event_frame(&[
+                click(Some("a"), 1.0, false),
+                click(None, 99.0, false),
+            ])],
+            Some(Duration::from_millis(0)),
+            true,
+            &clauses,
+        )
+        .await
+        .unwrap();
+    assert_eq!(seen_of(&graph), "NULL:99");
+    assert_eq!(
+        graph.next_tick(),
+        Some(NextTick::At(Duration::from_millis(100)))
+    );
+
+    // t=60: 'a' updated (deadline 160), 'b' buffered (deadline 160).
+    graph
+        .update(
+            vec![event_frame(&[
+                click(Some("a"), 2.0, false),
+                click(Some("b"), 10.0, false),
+            ])],
+            Some(Duration::from_millis(60)),
+            true,
+            &clauses,
+        )
+        .await
+        .unwrap();
+    assert_eq!(seen_of(&graph), "NULL:99");
+    assert_eq!(
+        graph.next_tick(),
+        Some(NextTick::At(Duration::from_millis(160)))
+    );
+
+    // t=80: flushing 'a' emits immediately and leaves 'b' pending at 160.
+    graph
+        .update(
+            vec![event_frame(&[click(Some("a"), 3.0, true)])],
+            Some(Duration::from_millis(80)),
+            true,
+            &clauses,
+        )
+        .await
+        .unwrap();
+    assert_eq!(seen_of(&graph), "NULL:99,a:3");
+    assert_eq!(
+        graph.next_tick(),
+        Some(NextTick::At(Duration::from_millis(160)))
+    );
+
+    // t=160: timer flush emits 'b' and graph returns to idle (next_tick() == None).
+    graph
+        .update(vec![], Some(Duration::from_millis(160)), false, &clauses)
+        .await
+        .unwrap();
+    assert_eq!(seen_of(&graph), "NULL:99,a:3,b:10");
+    assert_eq!(graph.next_tick(), None);
+
+    // Protobuf encode/decode round-trip preserves STREAM_DEBOUNCE.
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let baked = graph.bake(&session.state()).await.unwrap();
+    let encoded = baked.encode().await.unwrap();
+    assert!(encoded.warnings.is_empty(), "{:?}", encoded.warnings);
+    let decoded = ChartGraph::decode(&encoded.bytes, &session.state()).unwrap();
+    assert!(decoded.has_debounced_streams());
+    assert_eq!(decoded.next_tick(), None);
+}

@@ -159,6 +159,10 @@ impl GraphSession {
         self.graph.has_input_statements()
     }
 
+    pub fn has_debounced_streams(&self) -> bool {
+        self.graph.has_debounced_streams()
+    }
+
     /// Capture inputs after the worker applies all reports for the batch.
     pub fn advance(&self, at: Option<f64>, input: bool) -> Tick {
         Tick {
