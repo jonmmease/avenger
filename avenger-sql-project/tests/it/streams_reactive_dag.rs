@@ -1588,14 +1588,14 @@ async fn stream_debounce_timers_partition_flush_and_proto_roundtrip() {
 async fn mark_datashade_zoom_debounce_pan_immediate_settle_flush_and_bake() {
     use avenger_chart::{charts_from_arrow, Decode};
     use avenger_query_graph::chart_graph::NextTick;
-    use datafusion::arrow::{array::AsArray, datatypes::Float64Type};
+    use datafusion::arrow::{array::AsArray, datatypes::Float64Type, datatypes::Int64Type};
 
     let sql = r#"
         IMPORT MODULE avenger.raster.mark_datashade;
         FROM UNNEST([
-            STRUCT(0.0 AS x, 0.0 AS y, 'a' AS grp),
-            STRUCT(50.0 AS x, 50.0 AS y, 'a' AS grp),
-            STRUCT(100.0 AS x, 100.0 AS y, 'b' AS grp)
+            STRUCT(0.0 AS x, 0.0 AS y),
+            STRUCT(50.0 AS x, 50.0 AS y),
+            STRUCT(100.0 AS x, 100.0 AS y)
         ])
         |> AGGREGATE mark_datashade(x => x, y => y, scatter_threshold => 0) AS chart;
     "#;
@@ -1620,11 +1620,16 @@ async fn mark_datashade_zoom_debounce_pan_immediate_settle_flush_and_bake() {
         ],
         ..Default::default()
     };
-    let clauses = BTreeMap::new();
-    let raster_info = |runs: Vec<Vec<RecordBatch>>| -> (i64, i64, Vec<f64>, Vec<f64>) {
+    async fn send(g: &ChartGraph, ev: Option<Event>, at_ms: u64) -> (i64, i64, Vec<f64>, Vec<f64>) {
+        let clauses = BTreeMap::new();
+        let input = ev.is_some();
+        let frames = ev.map_or_else(Vec::new, |e| vec![event_frame(&[e])]);
+        g.update(frames, Some(Duration::from_millis(at_ms)), input, &clauses)
+            .await
+            .unwrap();
+        let runs = g.run(&clauses, None).await.unwrap();
         let charts = charts_from_arrow(runs[0][0].column(0), Decode::Auto).unwrap();
-        let chart = charts[0].as_ref().expect("chart");
-        let resolved = chart.resolve();
+        let resolved = charts[0].as_ref().expect("chart").resolve();
         let layer = resolved
             .tree
             .layers
@@ -1632,187 +1637,84 @@ async fn mark_datashade_zoom_debounce_pan_immediate_settle_flush_and_bake() {
             .find(|l| l.table.column_by_name("r").is_some())
             .expect("raster layer");
         let r = layer.table.column_by_name("r").unwrap().as_struct();
-        let w = r
-            .column_by_name("width")
-            .unwrap()
-            .as_primitive::<datafusion::arrow::datatypes::Int64Type>()
-            .value(0);
-        let h = r
-            .column_by_name("height")
-            .unwrap()
-            .as_primitive::<datafusion::arrow::datatypes::Int64Type>()
-            .value(0);
-        let x_dom = r
-            .column_by_name("x_domain")
-            .unwrap()
-            .as_list::<i32>()
-            .value(0);
-        let y_dom = r
-            .column_by_name("y_domain")
-            .unwrap()
-            .as_list::<i32>()
-            .value(0);
-        (
-            w,
-            h,
-            x_dom.as_primitive::<Float64Type>().values().to_vec(),
-            y_dom.as_primitive::<Float64Type>().values().to_vec(),
-        )
-    };
-    async fn deliver(
-        g: &ChartGraph,
-        clauses: &BTreeMap<String, Vec<Clause>>,
-        events: Vec<Event>,
-        at_ms: u64,
-        input: bool,
-    ) {
-        let frames = if events.is_empty() {
-            Vec::new()
-        } else {
-            vec![event_frame(&events)]
+        let i64_col = |name| {
+            r.column_by_name(name)
+                .unwrap()
+                .as_primitive::<Int64Type>()
+                .value(0)
         };
-        g.update(frames, Some(Duration::from_millis(at_ms)), input, clauses)
-            .await
-            .unwrap();
+        let dom_col = |name| {
+            r.column_by_name(name)
+                .unwrap()
+                .as_list::<i32>()
+                .value(0)
+                .as_primitive::<Float64Type>()
+                .values()
+                .to_vec()
+        };
+        (
+            i64_col("width"),
+            i64_col("height"),
+            dom_col("x_domain"),
+            dom_col("y_domain"),
+        )
     }
+    let at = |ms: u64| Some(NextTick::At(Duration::from_millis(ms)));
 
     // Initial mount (t=0, settled=true): updates immediately with no timer.
-    deliver(
-        &graph,
-        &clauses,
-        vec![vp("0.0", "100.0", "0.0", "100.0", true)],
-        0,
-        true,
-    )
-    .await;
+    let r0 = send(&graph, Some(vp("0.0", "100.0", "0.0", "100.0", true)), 0).await;
     assert_eq!(graph.next_tick(), None);
-    let r0 = raster_info(graph.run(&clauses, None).await.unwrap());
-    assert_eq!(r0.2, vec![0.0, 100.0]);
-    assert_eq!(r0.3, vec![0.0, 100.0]);
+    assert_eq!((r0.2, r0.3), (vec![0.0, 100.0], vec![0.0, 100.0]));
 
-    // Unsettled zoom 1 (t=10ms) and zoom 2 (t=80ms): held until settle or 210ms deadline.
-    deliver(
-        &graph,
-        &clauses,
-        vec![vp("10.0", "90.0", "10.0", "90.0", false)],
-        10,
-        true,
-    )
-    .await;
-    assert_eq!(
-        graph.next_tick(),
-        Some(NextTick::At(Duration::from_millis(210)))
-    );
-    let held1 = raster_info(graph.run(&clauses, None).await.unwrap());
+    // Unsettled zooms (t=10ms, 80ms) are held until settle or the 210ms deadline.
+    let held1 = send(&graph, Some(vp("10.0", "90.0", "10.0", "90.0", false)), 10).await;
+    assert_eq!(graph.next_tick(), at(210));
     assert_eq!(held1.2, vec![0.0, 100.0]);
-
-    deliver(
-        &graph,
-        &clauses,
-        vec![vp("20.0", "80.0", "20.0", "80.0", false)],
-        80,
-        true,
-    )
-    .await;
-    assert_eq!(
-        graph.next_tick(),
-        Some(NextTick::At(Duration::from_millis(210)))
-    );
-    let held2 = raster_info(graph.run(&clauses, None).await.unwrap());
+    let held2 = send(&graph, Some(vp("20.0", "80.0", "20.0", "80.0", false)), 80).await;
+    assert_eq!(graph.next_tick(), at(210));
     assert_eq!(held2.2, vec![0.0, 100.0]);
 
     // Settle (t=120ms): flushes immediately, cancels timer, native step (0.15, 0.2) with 15% overscan.
-    deliver(
-        &graph,
-        &clauses,
-        vec![vp("20.0", "80.0", "20.0", "80.0", true)],
-        120,
-        true,
-    )
-    .await;
+    let (w, h, xd, yd) = send(&graph, Some(vp("20.0", "80.0", "20.0", "80.0", true)), 120).await;
     assert_eq!(graph.next_tick(), None);
-    let (w, h, xd, yd) = raster_info(graph.run(&clauses, None).await.unwrap());
-    let dx = (xd[1] - xd[0]) / w as f64;
-    let dy = (yd[1] - yd[0]) / h as f64;
-    assert!((dx - 0.15).abs() < 1e-9, "expected dx=0.15, got {dx}");
-    assert!((dy - 0.2).abs() < 1e-9, "expected dy=0.2, got {dy}");
+    assert!(((xd[1] - xd[0]) / w as f64 - 0.15).abs() < 1e-9);
+    assert!(((yd[1] - yd[0]) / h as f64 - 0.2).abs() < 1e-9);
     assert!(xd[0] <= 11.0 + 1e-9 && xd[1] >= 89.0 - 1e-9, "xd={xd:?}");
     assert!(yd[0] <= 11.0 + 1e-9 && yd[1] >= 89.0 - 1e-9, "yd={yd:?}");
 
     // Continuous zoom: held at 300ms and 400ms, flushed by max_wait=200ms timer at t=500ms.
-    deliver(
-        &graph,
-        &clauses,
-        vec![vp("25.0", "75.0", "25.0", "75.0", false)],
-        300,
-        true,
-    )
-    .await;
-    assert_eq!(
-        graph.next_tick(),
-        Some(NextTick::At(Duration::from_millis(500)))
-    );
-    deliver(
-        &graph,
-        &clauses,
-        vec![vp("30.0", "70.0", "30.0", "70.0", false)],
-        400,
-        true,
-    )
-    .await;
-    assert_eq!(
-        graph.next_tick(),
-        Some(NextTick::At(Duration::from_millis(500)))
-    );
-    let still_held = raster_info(graph.run(&clauses, None).await.unwrap());
-    assert_eq!((still_held.2, still_held.3), (xd, yd));
+    let _ = send(&graph, Some(vp("25.0", "75.0", "25.0", "75.0", false)), 300).await;
+    assert_eq!(graph.next_tick(), at(500));
+    let held_c = send(&graph, Some(vp("30.0", "70.0", "30.0", "70.0", false)), 400).await;
+    assert_eq!(graph.next_tick(), at(500));
+    assert_eq!((held_c.2, held_c.3), (xd, yd));
 
-    deliver(&graph, &clauses, vec![], 500, false).await;
+    let (zw, zh, zxd, zyd) = send(&graph, None, 500).await;
     assert_eq!(graph.next_tick(), None);
-    let (zw, zh, zxd, zyd) = raster_info(graph.run(&clauses, None).await.unwrap());
-    let zdx = (zxd[1] - zxd[0]) / zw as f64;
-    let zdy = (zyd[1] - zyd[0]) / zh as f64;
-    assert!((zdx - 0.1).abs() < 1e-9, "expected zdx=0.1, got {zdx}");
-    assert!(
-        (zdy - 40.0 / 300.0).abs() < 1e-9,
-        "expected zdy={}, got {zdy}",
-        40.0 / 300.0
-    );
+    assert!(((zxd[1] - zxd[0]) / zw as f64 - 0.1).abs() < 1e-9);
+    assert!(((zyd[1] - zyd[0]) / zh as f64 - 40.0 / 300.0).abs() < 1e-9);
 
     // Small unsettled pan (span unchanged at 40, inside overscan buffer): no timer, reuses cache.
-    deliver(
-        &graph,
-        &clauses,
-        vec![vp("31.0", "71.0", "30.0", "70.0", false)],
-        600,
-        true,
-    )
-    .await;
+    let pan_small = send(&graph, Some(vp("31.0", "71.0", "30.0", "70.0", false)), 600).await;
     assert_eq!(graph.next_tick(), None);
-    let pan_small = raster_info(graph.run(&clauses, None).await.unwrap());
     assert_eq!(pan_small.2, zxd);
 
     // Large unsettled pan (outside overscan buffer): flushes immediately on the same cell lattice.
-    deliver(
-        &graph,
-        &clauses,
-        vec![vp("50.0", "90.0", "30.0", "70.0", false)],
-        620,
-        true,
-    )
-    .await;
+    let (pw, _, pxd, _) = send(&graph, Some(vp("50.0", "90.0", "30.0", "70.0", false)), 620).await;
     assert_eq!(graph.next_tick(), None);
-    let (pw, _, pxd, _) = raster_info(graph.run(&clauses, None).await.unwrap());
-    let pdx = (pxd[1] - pxd[0]) / pw as f64;
-    assert!(
-        (pdx - 0.1).abs() < 1e-9,
-        "expected preserved pdx=0.1, got {pdx}"
-    );
+    assert!(((pxd[1] - pxd[0]) / pw as f64 - 0.1).abs() < 1e-9);
     assert!(
         pxd[0] <= 50.0 + 1e-9 && pxd[1] >= 90.0 - 1e-9,
         "pxd={pxd:?}"
     );
     assert_ne!(pxd, zxd);
+
+    // Unsettled pan arriving while a zoom timer is pending flushes immediately and cancels it.
+    let _ = send(&graph, Some(vp("55.0", "85.0", "35.0", "65.0", false)), 700).await;
+    assert_eq!(graph.next_tick(), at(900));
+    let cancel_pan = send(&graph, Some(vp("10.0", "40.0", "35.0", "65.0", false)), 750).await;
+    assert_eq!(graph.next_tick(), None);
+    assert!(cancel_pan.2[0] <= 10.0 + 1e-9 && cancel_pan.2[1] >= 40.0 - 1e-9);
 
     // Faceted mark_datashade analyzes and executes cleanly.
     let faceted_sql = r#"
@@ -1837,14 +1739,6 @@ async fn mark_datashade_zoom_debounce_pan_immediate_settle_flush_and_bake() {
     let baked = graph.bake(&session.state()).await.unwrap();
     assert!(baked.has_debounced_streams());
     assert_eq!(baked.next_tick(), None);
-    deliver(
-        &baked,
-        &clauses,
-        vec![vp("0.0", "100.0", "0.0", "100.0", true)],
-        0,
-        true,
-    )
-    .await;
-    let r_baked = raster_info(baked.run(&clauses, None).await.unwrap());
+    let r_baked = send(&baked, Some(vp("0.0", "100.0", "0.0", "100.0", true)), 0).await;
     assert_eq!(r_baked, (400, 300, vec![0.0, 100.0], vec![0.0, 100.0]));
 }

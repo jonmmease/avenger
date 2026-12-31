@@ -523,27 +523,27 @@ async fn run_with_viewport(
             .await
             .unwrap();
         assert!(!faulted, "derived stream faulted during viewport delivery");
+        let to_table =
+            |schema, batches: Vec<RecordBatch>| -> Arc<dyn datafusion::catalog::TableProvider> {
+                if batches.is_empty() {
+                    Arc::new(datafusion::datasource::empty::EmptyTable::new(schema))
+                } else {
+                    Arc::new(MemTable::try_new(schema, vec![batches]).unwrap())
+                }
+            };
         for p in &order {
             let pos = p.log.position();
             let plain = p.log.unread(0, pos).unwrap();
             let has_rows = !plain.is_empty();
-            let plain_tbl: Arc<dyn datafusion::catalog::TableProvider> = if !has_rows {
-                Arc::new(datafusion::datasource::empty::EmptyTable::new(
-                    p.log.schema(),
-                ))
-            } else {
-                Arc::new(MemTable::try_new(p.log.schema(), vec![plain]).unwrap())
-            };
             let with_origin = p.log.unread_with_origin(0, pos).unwrap();
-            let origin_tbl: Arc<dyn datafusion::catalog::TableProvider> = if with_origin.is_empty()
-            {
-                Arc::new(datafusion::datasource::empty::EmptyTable::new(
-                    p.log.origin_schema(),
-                ))
-            } else {
-                Arc::new(MemTable::try_new(p.log.origin_schema(), vec![with_origin]).unwrap())
-            };
-            stream_tables.insert(p.spec.name.clone(), (plain_tbl, origin_tbl, has_rows));
+            stream_tables.insert(
+                p.spec.name.clone(),
+                (
+                    to_table(p.log.schema(), plain),
+                    to_table(p.log.origin_schema(), with_origin),
+                    has_rows,
+                ),
+            );
         }
     }
     for stmt in &mut updated.statements {

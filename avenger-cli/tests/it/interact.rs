@@ -3851,9 +3851,11 @@ fn viewport_plot_area_and_domain_pair_after_navigate() {
         &script,
         "show variable pw
 show variable dx_low
+show events
 scroll 220 150 4
 show variable pw
-show variable dx_low",
+show variable dx_low
+show events",
     )
     .unwrap();
     let out = interact()
@@ -3868,15 +3870,30 @@ show variable dx_low",
         String::from_utf8_lossy(&out.stderr)
     );
     let lines: Vec<Value> = json_lines(&String::from_utf8(out.stdout).unwrap()).collect();
+    let vp_settled = |line: &Value| -> Vec<bool> {
+        line["events"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|e| e["type"] == "viewport")
+            .map(|e| e["settled"].as_bool().unwrap_or(false))
+            .collect()
+    };
     let pw0 = lines[0]["variables"]["pw"].as_f64().unwrap();
     let dx0 = lines[1]["variables"]["dx_low"].as_f64().unwrap();
     assert!(pw0 > 0.0 && pw0 < 400.0, "got pw0={pw0}");
-    let pw1 = lines[2]["variables"]["pw"].as_f64().unwrap();
-    let dx1 = lines[3]["variables"]["dx_low"].as_f64().unwrap();
+    assert!(vp_settled(&lines[2]).contains(&true), "mount: {}", lines[2]);
+    let pw1 = lines[3]["variables"]["pw"].as_f64().unwrap();
+    let dx1 = lines[4]["variables"]["dx_low"].as_f64().unwrap();
     assert!(pw1 > 0.0 && pw1 < 400.0, "got pw1={pw1}");
     assert!(
         (dx1 - dx0).abs() > 1e-6,
         "domain should update after wheel zoom: {dx0} -> {dx1}"
+    );
+    assert!(
+        vp_settled(&lines[5]).contains(&false),
+        "scroll: {}",
+        lines[5]
     );
 }
 
@@ -3920,81 +3937,6 @@ fn viewport_oscillation_warns_after_max_settle_passes() {
         stderr.contains("viewport layout did not settle after 2 passes for: osc"),
         "expected oscillation warning, got stdout: {}\nstderr: {stderr}",
         String::from_utf8_lossy(&out.stdout)
-    );
-}
-
-#[test]
-fn mark_datashade_interact_scroll_throttle_and_settle() {
-    let dir = project();
-    let target = dir.path().join("ds.av.sql");
-    fs::write(
-        &target,
-        "IMPORT MODULE avenger.raster.mark_datashade;
-         IMPORT MODULE avenger.tools.navigate;
-         FROM UNNEST([
-           STRUCT(0.0 AS x, 0.0 AS y),
-           STRUCT(25.0 AS x, 50.0 AS y),
-           STRUCT(50.0 AS x, 25.0 AS y),
-           STRUCT(75.0 AS x, 75.0 AS y),
-           STRUCT(100.0 AS x, 100.0 AS y)
-         ])
-         |> AGGREGATE mark_datashade(
-              x => x, y => y, scatter_threshold => 0, tools => [navigate()]
-            ) AS chart",
-    )
-    .unwrap();
-    let script = dir.path().join("steps.txt");
-    fs::write(
-        &script,
-        "show events
-scroll 200 150 4
-show events
-wait 150ms
-show events
-move 200 150
-down
-move 280 150
-up
-show events",
-    )
-    .unwrap();
-    let out = interact()
-        .arg(&target)
-        .args(["--json", "--size", "400x300", "--script"])
-        .arg(&script)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let lines: Vec<Value> = json_lines(&String::from_utf8(out.stdout).unwrap()).collect();
-    let vp_settled = |line: &Value| -> Vec<bool> {
-        line["events"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|e| e["type"] == "viewport")
-            .map(|e| e["settled"].as_bool().unwrap_or(false))
-            .collect()
-    };
-    // Initial mount emits settled=true.
-    let mount = vp_settled(&lines[0]);
-    assert!(mount.contains(&true), "mount events: {}", lines[0]);
-    // Unsettled scroll emits settled=false.
-    let scroll_ev = vp_settled(&lines[1]);
-    assert!(scroll_ev.contains(&false), "scroll events: {}", lines[1]);
-    // After 150ms WheelStop, emits settled=true.
-    let settle_ev = vp_settled(&lines[2]);
-    assert!(settle_ev.contains(&true), "settle events: {}", lines[2]);
-    // Drag pan emits settled=true upon release (and settled=false during drag).
-    let drag_ev = vp_settled(&lines[3]);
-    assert!(
-        drag_ev.contains(&false) && drag_ev.contains(&true),
-        "drag events: {}",
-        lines[3]
     );
 }
 

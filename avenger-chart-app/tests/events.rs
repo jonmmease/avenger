@@ -2478,10 +2478,14 @@ async fn viewport_settled_flag_tracks_navigation_gestures() {
     let mut now = std::time::Instant::now();
     papp.refresh_at(now).await;
 
-    let mount: Vec<_> = events(&mut papp)
-        .into_iter()
-        .filter(|e| e.ty == types::VIEWPORT)
-        .collect();
+    let vp_events = |app: &mut AvengerApp<ChartAppState>| -> Vec<Event> {
+        events(app)
+            .into_iter()
+            .filter(|e| e.ty == types::VIEWPORT)
+            .collect()
+    };
+
+    let mount = vp_events(&mut papp);
     assert_eq!(mount.len(), 1);
     assert!(mount[0].settled);
     let home_domain = mount[0].domain_texts.clone();
@@ -2491,10 +2495,7 @@ async fn viewport_settled_flag_tracks_navigation_gestures() {
     now += Duration::from_millis(10);
     papp.update_at(&wheel(2.0), now).await;
     assert!(!papp.state().has_pending_viewport_settle());
-    let wheel_rows: Vec<_> = events(&mut papp)
-        .into_iter()
-        .filter(|e| e.ty == types::VIEWPORT)
-        .collect();
+    let wheel_rows = vp_events(&mut papp);
     assert_eq!(wheel_rows.len(), 1);
     assert!(!wheel_rows[0].settled);
     assert_ne!(wheel_rows[0].domain_texts, home_domain);
@@ -2504,10 +2505,7 @@ async fn viewport_settled_flag_tracks_navigation_gestures() {
     now += Duration::from_millis(150);
     papp.refresh_at(now).await;
     assert!(!papp.state().has_pending_viewport_settle());
-    let wheel_settled: Vec<_> = events(&mut papp)
-        .into_iter()
-        .filter(|e| e.ty == types::VIEWPORT)
-        .collect();
+    let wheel_settled = vp_events(&mut papp);
     assert_eq!(wheel_settled.len(), 1);
     assert!(wheel_settled[0].settled);
     assert_eq!(wheel_settled[0].domain_texts, zoomed_domain);
@@ -2516,10 +2514,7 @@ async fn viewport_settled_flag_tracks_navigation_gestures() {
     papp.update_at(&mouse(ElementState::Pressed), now).await;
     now += Duration::from_millis(10);
     papp.update_at(&moved([at[0] + 30.0, at[1]]), now).await;
-    let drag_rows: Vec<_> = events(&mut papp)
-        .into_iter()
-        .filter(|e| e.ty == types::VIEWPORT)
-        .collect();
+    let drag_rows = vp_events(&mut papp);
     assert_eq!(drag_rows.len(), 1);
     assert!(!drag_rows[0].settled);
     let panned_domain = drag_rows[0].domain_texts.clone();
@@ -2527,10 +2522,7 @@ async fn viewport_settled_flag_tracks_navigation_gestures() {
 
     now += Duration::from_millis(10);
     papp.update_at(&mouse(ElementState::Released), now).await;
-    let release_rows: Vec<_> = events(&mut papp)
-        .into_iter()
-        .filter(|e| e.ty == types::VIEWPORT)
-        .collect();
+    let release_rows = vp_events(&mut papp);
     assert_eq!(release_rows.len(), 1);
     assert!(release_rows[0].settled);
     assert_eq!(release_rows[0].domain_texts, panned_domain);
@@ -2540,10 +2532,7 @@ async fn viewport_settled_flag_tracks_navigation_gestures() {
         now += Duration::from_millis(10);
         papp.update_at(&ev, now).await;
     }
-    let home_rows: Vec<_> = events(&mut papp)
-        .into_iter()
-        .filter(|e| e.ty == types::VIEWPORT)
-        .collect();
+    let home_rows = vp_events(&mut papp);
     assert_eq!(home_rows.len(), 1);
     assert!(home_rows[0].settled);
     assert_eq!(home_rows[0].domain_texts, home_domain);
@@ -2552,10 +2541,7 @@ async fn viewport_settled_flag_tracks_navigation_gestures() {
         now += Duration::from_millis(10);
         papp.update_at(&ev, now).await;
     }
-    let noop_rows: Vec<_> = events(&mut papp)
-        .into_iter()
-        .filter(|e| e.ty == types::VIEWPORT)
-        .collect();
+    let noop_rows = vp_events(&mut papp);
     assert!(
         noop_rows.is_empty(),
         "expected no event at home, got {noop_rows:?}"

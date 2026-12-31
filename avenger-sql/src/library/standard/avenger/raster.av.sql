@@ -46,6 +46,21 @@ CREATE PRIVATE FUNCTION _parse_domain<T: FLOAT64 | DATETIME | TIMESTAMP>(
   )
 );
 
+CREATE PRIVATE FUNCTION _domain_span(d ARRAY<STRING>) RETURNS FLOAT64 AS (
+  IF(
+    d IS NOT NULL,
+    COALESCE(
+      SAFE_CAST(d[OFFSET(1)] AS FLOAT64) - SAFE_CAST(d[OFFSET(0)] AS FLOAT64),
+      CAST(
+        UNIX_MICROS(SAFE_CAST(d[OFFSET(1)] AS TIMESTAMP))
+          - UNIX_MICROS(SAFE_CAST(d[OFFSET(0)] AS TIMESTAMP))
+        AS FLOAT64
+      )
+    ),
+    CAST(NULL AS FLOAT64)
+  )
+);
+
 CREATE PRIVATE FUNCTION _snap_axis(
   step FLOAT64,
   prev_step FLOAT64,
@@ -154,8 +169,8 @@ OPTIONS (
 )
 BEGIN
   DECLARE vp_state STRUCT<w FLOAT64, h FLOAT64, x ARRAY<STRING>, y ARRAY<STRING>>;
-  DECLARE plot_w FLOAT64 DEFAULT 600.0;
-  DECLARE plot_h FLOAT64 DEFAULT 400.0;
+  DECLARE plot_w FLOAT64;
+  DECLARE plot_h FLOAT64;
   DECLARE vp_x ARRAY<STRING>;
   DECLARE vp_y ARRAY<STRING>;
   DECLARE full_x ARRAY<STRING>;
@@ -207,30 +222,8 @@ BEGIN
          size.raster.plot_area.height AS h,
          x_str AS x,
          y_str AS y,
-         IF(
-           x_str IS NOT NULL,
-           COALESCE(
-             SAFE_CAST(x_str[OFFSET(1)] AS FLOAT64) - SAFE_CAST(x_str[OFFSET(0)] AS FLOAT64),
-             CAST(
-               UNIX_MICROS(SAFE_CAST(x_str[OFFSET(1)] AS TIMESTAMP))
-                 - UNIX_MICROS(SAFE_CAST(x_str[OFFSET(0)] AS TIMESTAMP))
-               AS FLOAT64
-             )
-           ),
-           CAST(NULL AS FLOAT64)
-         ) AS span_x,
-         IF(
-           y_str IS NOT NULL,
-           COALESCE(
-             SAFE_CAST(y_str[OFFSET(1)] AS FLOAT64) - SAFE_CAST(y_str[OFFSET(0)] AS FLOAT64),
-             CAST(
-               UNIX_MICROS(SAFE_CAST(y_str[OFFSET(1)] AS TIMESTAMP))
-                 - UNIX_MICROS(SAFE_CAST(y_str[OFFSET(0)] AS TIMESTAMP))
-               AS FLOAT64
-             )
-           ),
-           CAST(NULL AS FLOAT64)
-         ) AS span_y,
+         _domain_span(x_str) AS span_x,
+         _domain_span(y_str) AS span_y,
          event.settled AS settled
     |> MATCH_RECOGNIZE(
          MEASURES
@@ -238,16 +231,12 @@ BEGIN
          ALL ROWS PER MATCH
          PATTERN (zoom | immediate)
          DEFINE
-           zoom AS NOT COALESCE(settled, FALSE)
+           zoom AS NOT settled
              AND (
-               COALESCE(PREV(span_x) > 0.0 AND ABS(span_x - PREV(span_x)) > PREV(span_x) * 1e-4, FALSE)
-               OR COALESCE(PREV(span_y) > 0.0 AND ABS(span_y - PREV(span_y)) > PREV(span_y) * 1e-4, FALSE)
+               (PREV(span_x) > 0.0 AND ABS(span_x - PREV(span_x)) > PREV(span_x) * 1e-4)
+               OR (PREV(span_y) > 0.0 AND ABS(span_y - PREV(span_y)) > PREV(span_y) * 1e-4)
              ),
-           immediate AS COALESCE(settled, FALSE)
-             OR (
-               NOT COALESCE(PREV(span_x) > 0.0 AND ABS(span_x - PREV(span_x)) > PREV(span_x) * 1e-4, FALSE)
-               AND NOT COALESCE(PREV(span_y) > 0.0 AND ABS(span_y - PREV(span_y)) > PREV(span_y) * 1e-4, FALSE)
-             )
+           immediate AS TRUE
        )
   );
   SET vp_state = STREAM_REDUCE(
