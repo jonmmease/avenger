@@ -35,6 +35,7 @@ runs:
           echo "RUSTC_WRAPPER=sccache"
           echo "SCCACHE_GHA_ENABLED=true"
           echo "SCCACHE_BASEDIRS_GIT_ROOT=1"
+          echo "SCCACHE_IDLE_TIMEOUT=0"
           echo "CARGO_INCREMENTAL=0"
         } >> "$GITHUB_ENV"
 

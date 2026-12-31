@@ -64,7 +64,7 @@ pixi run bump-version # Bump version numbers
 
 ## Testing
 
-Tests include unit tests and image baseline comparisons. Note: CI tests are currently disabled due to `MakeWgpuAdapterError` on Linux.
+Tests include unit tests and image baseline comparisons.
 
 ```bash
 # Run all tests
@@ -73,6 +73,14 @@ cargo test
 # Run specific crate tests
 cd avenger-wgpu && cargo test
 ```
+
+## Quarto 2 Wasm Runtime
+
+**Do not rebuild or commit `avenger-cli/quarto2/runtime/` on feature PRs.** GitHub Actions (`.github/workflows/runtime.yml`) automatically rebuilds and commits the embedded Wasm runtime to `main` after merges touching any crate listed in `avenger-cli/quarto2/scripts/runtime-crates.txt` (or `Cargo.lock`).
+
+- PR checks still verify the JS glue files, `datafusion` version, chart `FORMAT_VERSION`, and gzip magic bytes.
+- The strict 33-crate `HEAD:<crate>` tree-hash check (`the_runtime_matches_the_crate_trees_of_this_checkout`) is marked `#[ignore]` so PRs touching unrelated files inside those crates are not blocked waiting on a 20 MB LFS rebuild. Run it with `-- --ignored` if you need to check exact tree parity locally.
+- Only run `avenger-cli/quarto2/scripts/build-runtime.sh` locally when actively changing and testing browser/Wasm runtime behavior before merge (requires `wasm-pack`, Binaryen `version_134.a`, and `brotli`).
 
 ## Avenger SQL project fixtures
 
