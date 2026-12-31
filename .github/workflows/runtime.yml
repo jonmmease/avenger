@@ -1,33 +1,61 @@
 name: Quarto 2 Runtime
 
 on:
+  schedule:
+    - cron: "0 7 * * *"
   workflow_dispatch:
 
 permissions:
   contents: write
-  pull-requests: write
 
 concurrency:
-  group: quarto2-runtime-main
+  group: quarto2-runtime-nightly
   cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
+  RUNTIME_TAG: quarto2-runtime-nightly
 
 jobs:
-  rebuild-runtime:
+  publish-runtime:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           lfs: false
           fetch-depth: 1
+      - name: Check if runtime sources changed
+        id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            echo "needs_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          avenger-cli/quarto2/scripts/build-runtime.sh --manifest > "$RUNNER_TEMP/current-RUNTIME"
+          url="https://github.com/${REPO}/releases/download/${RUNTIME_TAG}/RUNTIME"
+          if curl -fsSL "$url" -o "$RUNNER_TEMP/published-RUNTIME"; then
+            grep -v '^commit ' "$RUNNER_TEMP/published-RUNTIME" > "$RUNNER_TEMP/published-manifest" || true
+            if cmp -s "$RUNNER_TEMP/current-RUNTIME" "$RUNNER_TEMP/published-manifest"; then
+              echo "Runtime sources unchanged since last nightly release."
+              echo "needs_build=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          else
+            echo "No existing published RUNTIME manifest found; building."
+          fi
+          echo "needs_build=true" >> "$GITHUB_OUTPUT"
       - name: Pull required LFS assets
-        run: git lfs pull --include "*.wasm,*.wasm.gz"
+        if: steps.check.outputs.needs_build == 'true'
+        run: git lfs pull --include "*.wasm"
       - uses: ./.github/actions/rust-env
+        if: steps.check.outputs.needs_build == 'true'
         with:
           targets: wasm32-unknown-unknown
       - name: Install wasm-pack, Binaryen, wasi-sdk, and brotli
+        if: steps.check.outputs.needs_build == 'true'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends brotli
@@ -56,31 +84,34 @@ jobs:
             | tar -xz --strip-components=1 -C "$wasm_pack_dir"
           echo "$wasm_pack_dir" >> "$GITHUB_PATH"
           "$wasm_pack_dir/wasm-pack" --version
-      - name: Rebuild quarto2 Wasm runtime
-        run: avenger-cli/quarto2/scripts/build-runtime.sh
-      - name: Update rolling runtime PR
+      - name: Build quarto2 Wasm runtime
+        if: steps.check.outputs.needs_build == 'true'
+        run: avenger-cli/quarto2/scripts/build-runtime.sh target/quarto2-runtime
+      - name: Verify embed-runtime CLI build
+        if: steps.check.outputs.needs_build == 'true'
+        run: cargo check --release --locked -p avenger-cli --features embed-runtime
+      - name: Pack and publish nightly runtime release
+        if: steps.check.outputs.needs_build == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ -z "$(git status --porcelain -- avenger-cli/quarto2/runtime)" ]]; then
-            echo "Runtime is already up to date."
-            exit 0
-          fi
-          branch="automation/quarto2-runtime"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add avenger-cli/quarto2/runtime
-          git commit -m "chore(quarto2): rebuild wasm runtime"
-          git push --force origin "HEAD:refs/heads/$branch"
-          existing=$(gh pr list --base main --head "$branch" --state open --json number --jq '.[0].number // empty')
-          if [[ -n "$existing" ]]; then
-            echo "Updated existing runtime PR #$existing."
+          tar -czf "$RUNNER_TEMP/quarto2-runtime.tar.gz" -C target/quarto2-runtime .
+          notes=$(printf 'Rolling nightly build of the Quarto 2 Wasm runtime from `main` commit `%s`.\n\nDownload locally with `avenger-cli/quarto2/scripts/fetch-runtime.sh`.' "$GITHUB_SHA")
+          if gh release view "$RUNTIME_TAG" >/dev/null 2>&1; then
+            gh release edit "$RUNTIME_TAG" --target "$GITHUB_SHA" --notes "$notes"
+            gh release upload "$RUNTIME_TAG" \
+              "$RUNNER_TEMP/quarto2-runtime.tar.gz" \
+              target/quarto2-runtime/RUNTIME \
+              --clobber
           else
-            body=$(printf 'Automated rebuild of `avenger-cli/quarto2/runtime/` from `main` commit `%s`.\n\nTriggered manually via `workflow_dispatch`. Merge when you want `main`'\''s embedded runtime refreshed.' "$GITHUB_SHA")
-            gh pr create --base main --head "$branch" \
-              --title "chore(quarto2): rebuild wasm runtime" \
-              --body "$body"
+            gh release create "$RUNTIME_TAG" \
+              "$RUNNER_TEMP/quarto2-runtime.tar.gz" \
+              target/quarto2-runtime/RUNTIME \
+              --target "$GITHUB_SHA" \
+              --prerelease \
+              --title "Quarto 2 Wasm Runtime (nightly)" \
+              --notes "$notes"
           fi
       - name: Show sccache stats
-        if: always()
+        if: always() && steps.check.outputs.needs_build == 'true'
         run: sccache --show-stats

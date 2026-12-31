@@ -14,10 +14,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # The CLI embeds the grammar of avenger-sql and the runtime of interactive charts, wasm
-      # modules in Git LFS.
+      # The CLI embeds the grammar of avenger-sql, a wasm module in Git LFS.
       - name: Pull the wasm modules from Git LFS
-        run: git lfs pull --include "*.wasm,*.wasm.gz"
+        run: git lfs pull --include "*.wasm"
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
@@ -47,6 +46,20 @@ jobs:
       - uses: ./.github/actions/rust-env
       - name: Build avenger
         run: cargo build --release -p avenger-cli --locked
+      - name: Create stub Quarto 2 Wasm runtime
+        run: |
+          node --input-type=module <<'JS'
+          import { mkdirSync, writeFileSync } from "node:fs";
+          import { join } from "node:path";
+          import { gzipSync } from "node:zlib";
+          const dir = join(process.env.RUNNER_TEMP, "quarto2-runtime");
+          mkdirSync(dir, { recursive: true });
+          writeFileSync(join(dir, "avenger_chart_web.js"), "export default async function () {};\n");
+          writeFileSync(join(dir, "avenger_chart_web_bg.wasm.gz"), gzipSync("avenger-chart-web-stub"));
+          writeFileSync(join(dir, "avenger_query_web.js"), "export default async function () {};\n// query\n");
+          writeFileSync(join(dir, "avenger_query_web_bg.wasm.gz"), gzipSync("avenger-query-web-stub"));
+          JS
+          echo "AVENGER_QUARTO2_RUNTIME_DIR=$RUNNER_TEMP/quarto2-runtime" >> "$GITHUB_ENV"
       - name: Render a document with the extension
         working-directory: avenger-cli/quarto2
         env:
@@ -87,7 +100,7 @@ jobs:
           import { readFileSync } from "node:fs";
           const html = readFileSync("_output/index.av.html", "utf8");
           const { wasm } = JSON.parse(html.match(/id="avenger-runtime">([\s\S]*?)<\/script>/)[1]);
-          const runtime = process.env.GITHUB_WORKSPACE + "/avenger-cli/quarto2/runtime";
+          const runtime = process.env.AVENGER_QUARTO2_RUNTIME_DIR;
           assert(readFileSync("_output/" + wasm).equals(readFileSync(runtime + "/avenger_chart_web_bg.wasm.gz")));
           JS
       - name: Show sccache stats

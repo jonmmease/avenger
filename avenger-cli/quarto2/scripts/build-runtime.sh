@@ -1,41 +1,49 @@
 #!/usr/bin/env bash
-# Builds avenger-chart-web, which draws charts, and avenger-query-web, which holds its library and
-# runs the documents' graphs, and writes the runtime that the CLI embeds into runtime/: each
-# WebAssembly module as gzip, with wasm-bindgen's glue, avenger-chart-web's `<avenger-chart>`
-# element, and RUNTIME, the Git trees of the libraries and of the crates that read the CLI's
-# graphs, which survive a rebase, DataFusion's version, and the chart format's version, which the
-# CLI's tests check against its checkout. Commit the changes of those crates first. The files are
-# one snapshot, so the glue, the element, the client, the worker, and the modules always match.
+# Builds avenger-chart-web (for size) and avenger-query-web (for speed) and writes the compiled
+# WebAssembly modules (gzipped), their wasm-bindgen glue, and a RUNTIME manifest to OUT_DIR
+# (default: ${AVENGER_QUARTO2_RUNTIME_DIR:-target/quarto2-runtime}).
 #
-# Usage: scripts/build-runtime.sh
+# Usage:
+#   scripts/build-runtime.sh [OUT_DIR]
+#   scripts/build-runtime.sh --manifest
 #
-# Rebuild after a change of one of those crates or of the chart format. The build needs wasm-pack
-# and wasm-opt. See avenger-chart-web/README.md for tool selection.
+# Plain JavaScript files (avenger-chart.js, avenger-views.js, avenger-query.js,
+# avenger-query-worker.js) are embedded directly by avenger-cli from their source folders and are
+# not copied here.
+#
+# The build needs wasm-pack, wasm-opt (Binaryen version_134.a), wasi-sdk on Linux, and brotli.
+# See avenger-chart-web/README.md for tool selection.
 set -euo pipefail
 
 quarto2="$(cd "$(dirname "$0")/.." && pwd)"
 repo="$(cd "$quarto2/../.." && pwd)"
-out="$quarto2/runtime"
-# The library, the crates that read the graphs that the CLI writes and run their events, and the
-# crates that evaluate and draw a chart, its widgets, its maps, and its images, whose trees
-# RUNTIME records.
+
 trees=()
 while IFS= read -r name; do
-  trees+=("$name")
+  [[ -n "$name" ]] && trees+=("$name")
 done <"$quarto2/scripts/runtime-crates.txt"
-dirty=$(git -C "$repo" status --porcelain -- "${trees[@]}" | head -n 1)
-if [[ -n "$dirty" ]]; then
-  echo "build-runtime.sh: commit the changes of ${trees[*]} first" >&2
-  exit 1
+
+emit_manifest() {
+  for name in "${trees[@]}"; do
+    printf '%s %s\n' "$name" "$(git -C "$repo" rev-parse "HEAD:$name")"
+  done
+  local format datafusion
+  format=$(sed -n 's/^pub const FORMAT_VERSION: u32 = \([0-9]*\);/\1/p' "$repo/avenger-chart/src/codec.rs")
+  datafusion=$(awk '/^name = "datafusion"$/ { getline; gsub(/version = |"/, ""); print; exit }' "$repo/Cargo.lock")
+  printf 'datafusion %s\nformat %s\n' "$datafusion" "$format"
+}
+
+if [[ "${1:-}" == "--manifest" ]]; then
+  emit_manifest
+  exit 0
 fi
+
+out="${1:-${AVENGER_QUARTO2_RUNTIME_DIR:-$repo/target/quarto2-runtime}}"
+mkdir -p "$out"
+
 build="$(mktemp -d)"
 trap 'rm -rf "$build"' EXIT
 
-# A page whose charts run again in it loads avenger-query-web's library, which runs the documents'
-# graphs, so its charts filter by their selections without a server. The other pages load
-# avenger-chart-web's, which is smaller. avenger-chart-web builds for size, since a page loads it
-# to draw its charts. avenger-query-web builds for speed, since its graphs run again at each
-# interaction and at each frame of a chart that reads its events.
 for build_of in avenger-chart-web:size avenger-query-web:speed; do
   crate="${build_of%%:*}"
   stem="${crate//-/_}"
@@ -43,13 +51,14 @@ for build_of in avenger-chart-web:size avenger-query-web:speed; do
   gzip -9n -c "$build/$crate/${stem}_bg.wasm" >"$out/${stem}_bg.wasm.gz"
   cp "$build/$crate/$stem.js" "$out/$stem.js"
 done
-cp "$repo/avenger-chart-web/element/avenger-chart.js" "$out/"
-cp "$build/avenger-query-web/"{avenger-query,avenger-query-worker,avenger-views}.js "$out/"
-format=$(sed -n 's/^pub const FORMAT_VERSION: u32 = \([0-9]*\);/\1/p' "$repo/avenger-chart/src/codec.rs")
-datafusion=$(awk '/^name = "datafusion"$/ { getline; gsub(/version = |"/, ""); print; exit }' "$repo/Cargo.lock")
-: >"$out/RUNTIME"
-for name in "${trees[@]}"; do
-  printf '%s %s\n' "$name" "$(git -C "$repo" rev-parse "HEAD:$name")" >>"$out/RUNTIME"
-done
-printf 'datafusion %s\nformat %s\n' "$datafusion" "$format" >>"$out/RUNTIME"
+
+commit="$(git -C "$repo" rev-parse HEAD)"
+if [[ -n "$(git -C "$repo" status --porcelain -- "${trees[@]}")" ]]; then
+  commit="${commit}-dirty"
+fi
+{
+  printf 'commit %s\n' "$commit"
+  emit_manifest
+} >"$out/RUNTIME"
 cat "$out/RUNTIME"
+echo "wrote Quarto 2 runtime to $out"
