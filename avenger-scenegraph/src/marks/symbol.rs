@@ -47,34 +47,22 @@ pub struct SceneSymbolMark {
 
 impl SceneSymbolMark {
     pub fn x_iter(&self) -> Box<dyn Iterator<Item = f32> + '_> {
-        match (self.x_adjustment, self.x_wrap) {
-            (Some(adjustment), Some(wrap)) => {
-                let scale = adjustment.scale;
-                let offset = adjustment.offset;
-                Box::new(
-                    self.x
-                        .as_iter(self.len as usize, self.indices.as_ref())
-                        .map(move |x| wrap.apply(scale * x + offset)),
-                )
-            }
-            (Some(adjustment), None) => {
-                let scale = adjustment.scale;
-                let offset = adjustment.offset;
-                Box::new(
-                    self.x
-                        .as_iter(self.len as usize, self.indices.as_ref())
-                        .map(move |x| scale * x + offset),
-                )
-            }
-            (None, Some(wrap)) => Box::new(
-                self.x
-                    .as_iter_owned(self.len as usize, self.indices.as_ref())
-                    .map(move |x| wrap.apply(x)),
-            ),
-            (None, None) => self
+        if self.x_adjustment.is_none() && self.x_wrap.is_none() {
+            return self
                 .x
-                .as_iter_owned(self.len as usize, self.indices.as_ref()),
+                .as_iter_owned(self.len as usize, self.indices.as_ref());
         }
+        let scale = self.x_adjustment.map_or(1.0, |a| a.scale);
+        let offset = self.x_adjustment.map_or(0.0, |a| a.offset);
+        let wrap = self.x_wrap;
+        Box::new(
+            self.x
+                .as_iter(self.len as usize, self.indices.as_ref())
+                .map(move |x| {
+                    let p = scale * x + offset;
+                    wrap.map_or(p, |w| w.apply(p))
+                }),
+        )
     }
 
     pub fn x_vec(&self) -> Vec<f32> {

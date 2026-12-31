@@ -1113,16 +1113,19 @@ impl ChartEvaluator {
                 };
                 // A mark at places on a geo plot draws the rows whose places the projection keeps.
                 // Orthogonal geo symbol layers skip viewport culling so GPU buffers stay cached.
-                let ortho_geo_symbol = matches!(
-                    layer.layer,
+                let ortho_geo_scales = match layer.layer {
                     LayerRef::Geo(geo_layer)
                         if matches!(
                             geo_layer.mark,
                             Some(avenger_chart::proto::geo_layer::Mark::Symbol(_))
-                        )
-                ) && geo_fit.is_some_and(|fit| fit.is_orthogonal());
+                        ) =>
+                    {
+                        geo_fit.and_then(|fit| fit.orthogonal_scales())
+                    }
+                    _ => None,
+                };
                 let mut points = None;
-                let located = if ortho_geo_symbol {
+                let located = if ortho_geo_scales.is_some() {
                     None
                 } else {
                     geo_fit.map(|fit| fit.locate(&rows)).transpose()?
@@ -1202,10 +1205,11 @@ impl ChartEvaluator {
                     (false, LayerRef::Geo(layer), _) => {
                         let mark = layer.mark.as_ref().expect("a valid layer has a mark");
                         let fit = geo_fit.expect("a geo plot fits its projection");
-                        if ortho_geo_symbol {
+                        if let Some(scales) = ortho_geo_scales {
                             geo::symbols_cached(
                                 &rows,
                                 fit,
+                                scales,
                                 &mut self.geo_symbol_cache[index],
                                 self.selection_revision,
                             )?

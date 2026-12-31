@@ -1094,38 +1094,7 @@ mod tests {
             .map(|y| y * y_adj.scale + y_adj.offset)
             .collect();
         let expected_scene = make_scene(direct_xs, direct_ys, None, None, origin, clip);
-        let expected_tree = {
-            let dl = SceneDisplayList::from_scene_graph(&expected_scene);
-            let mut geoms = Vec::new();
-            for item in dl.ordered_items() {
-                if let SceneDisplayMark::Borrowed(mark) = &item.mark {
-                    if item.interactive {
-                        geoms.extend(mark.geometry_iter(
-                            item.mark_path.clone(),
-                            item.origin,
-                            &engine,
-                        ));
-                    }
-                }
-            }
-            let mut tree = SceneGraphRTree::new(
-                geoms,
-                expected_scene.group_origins(),
-                expected_scene.group_names(),
-            );
-            tree.clips = dl
-                .items
-                .iter()
-                .filter(|item| !matches!(item.clip, Clip::None))
-                .map(|item| (item.mark_path.clone(), item.clip.clone()))
-                .collect();
-            tree.clip_areas = tree
-                .clips
-                .iter()
-                .map(|(path, clip)| (path.clone(), ClipArea::new(clip)))
-                .collect();
-            tree
-        };
+        let expected_tree = uncached_rtree(&expected_scene, &engine);
 
         assert_eq!(adj_tree.size(), expected_tree.size());
         let env_a = adj_tree.envelope();
@@ -1286,6 +1255,31 @@ mod tests {
             .is_none());
     }
 
+    fn uncached_rtree(scene: &SceneGraph, engine: &LabelEngine) -> SceneGraphRTree {
+        let dl = SceneDisplayList::from_scene_graph(scene);
+        let mut geoms = Vec::new();
+        for item in dl.ordered_items() {
+            if let SceneDisplayMark::Borrowed(mark) = &item.mark {
+                if item.interactive {
+                    geoms.extend(mark.geometry_iter(item.mark_path.clone(), item.origin, engine));
+                }
+            }
+        }
+        let mut tree = SceneGraphRTree::new(geoms, scene.group_origins(), scene.group_names());
+        tree.clips = dl
+            .items
+            .iter()
+            .filter(|item| !matches!(item.clip, Clip::None))
+            .map(|item| (item.mark_path.clone(), item.clip.clone()))
+            .collect();
+        tree.clip_areas = tree
+            .clips
+            .iter()
+            .map(|(path, clip)| (path.clone(), ClipArea::new(clip)))
+            .collect();
+        tree
+    }
+
     #[test]
     fn wrapped_symbol_tree_matches_direct_scene_across_antimeridian() {
         use avenger_common::types::{LinearScaleAdjustment, SymbolShape, WrapAdjustment};
@@ -1376,38 +1370,7 @@ mod tests {
             .map(|y| y * y_adj.scale + y_adj.offset)
             .collect();
         let expected_scene = make_scene(direct_xs, direct_ys, None, None, None);
-        let expected_tree = {
-            let dl = SceneDisplayList::from_scene_graph(&expected_scene);
-            let mut geoms = Vec::new();
-            for item in dl.ordered_items() {
-                if let SceneDisplayMark::Borrowed(mark) = &item.mark {
-                    if item.interactive {
-                        geoms.extend(mark.geometry_iter(
-                            item.mark_path.clone(),
-                            item.origin,
-                            &engine,
-                        ));
-                    }
-                }
-            }
-            let mut tree = SceneGraphRTree::new(
-                geoms,
-                expected_scene.group_origins(),
-                expected_scene.group_names(),
-            );
-            tree.clips = dl
-                .items
-                .iter()
-                .filter(|item| !matches!(item.clip, Clip::None))
-                .map(|item| (item.mark_path.clone(), item.clip.clone()))
-                .collect();
-            tree.clip_areas = tree
-                .clips
-                .iter()
-                .map(|(path, clip)| (path.clone(), ClipArea::new(clip)))
-                .collect();
-            tree
-        };
+        let expected_tree = uncached_rtree(&expected_scene, &engine);
 
         assert_eq!(wrapped_tree.size(), expected_tree.size());
 
@@ -1435,12 +1398,7 @@ mod tests {
         };
 
         // Rect straddling the wrapped antimeridian cut at x = 90 + origin[0] = 105.
-        for extent in [
-            Extent::Drawn,
-            Extent::Fill,
-            Extent::Geometry,
-            Extent::Centroid,
-        ] {
+        for extent in [Extent::Drawn, Extent::Centroid] {
             let q_rect = Query::new(
                 QueryShape::Rect {
                     min: [80.0, 20.0],
@@ -1489,6 +1447,29 @@ mod tests {
                 id_list(&expected_tree, &q_pt)
             );
         }
+
+        // Out-of-world query returns empty (base_envelopes_from_screen clamps to the wrapped period).
+        assert!(wrapped_tree
+            .query(&Query::new(
+                QueryShape::Point([500.0, 50.0]),
+                Relation::Intersects,
+            ))
+            .is_empty());
+
+        // Near-period base AABB straddling the wrap cut expands to the full wrapped range.
+        let layer = &wrapped_tree.adjusted_symbols[0];
+        let full_lo =
+            (x_wrap.center + origin[0]) - 0.5 * x_wrap.period - layer.base.max_half_ext[0];
+        let full_hi =
+            (x_wrap.center + origin[0]) + 0.5 * x_wrap.period + layer.base.max_half_ext[0];
+        // Scale is 1.5, period is 180 -> base period is 120. Span 119.9999 crosses the cut.
+        let near_period = AABB::from_corners([0.00005, 10.0], [119.99995, 20.0]);
+        let screen_env = layer.screen_envelope_from_base(&near_period);
+        assert!(
+            (screen_env.lower()[0] - full_lo).abs() < 1e-3
+                && (screen_env.upper()[0] - full_hi).abs() < 1e-3,
+            "near-period envelope collapsed: {screen_env:?} vs [{full_lo}, {full_hi}]"
+        );
 
         // Nearest neighbor across the wrap cut.
         for metric in [

@@ -120,7 +120,7 @@ impl GeoFit {
         match *self {}
     }
 
-    pub(crate) fn is_orthogonal(&self) -> bool {
+    pub(crate) fn orthogonal_scales(&self) -> Option<[avenger_scales::scales::ConfiguredScale; 2]> {
         match *self {}
     }
 
@@ -136,6 +136,7 @@ impl GeoFit {
 pub(crate) fn symbols_cached(
     _rows: &LayerRows,
     fit: &GeoFit,
+    _scales: [avenger_scales::scales::ConfiguredScale; 2],
     _cache: &mut Option<CachedGeoSymbolLayer>,
     _selection_revision: u64,
 ) -> Result<Vec<Drawn>> {

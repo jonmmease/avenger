@@ -1338,13 +1338,7 @@ mod instanced_cache_tests {
         use avenger_common::types::{LinearScaleAdjustment, SymbolShape, WrapAdjustment};
         use avenger_scenegraph::marks::group::Clip;
 
-        use crate::offscreen::{OffscreenTarget, OffscreenTargetDescriptor};
-
-        let (device, queue) = pollster::block_on(async {
-            let instance = make_wgpu_instance();
-            let adapter = make_wgpu_adapter(&instance, None).await.unwrap();
-            request_wgpu_device(&adapter).await.unwrap()
-        });
+        let (device, queue) = test_device();
         let dimensions = CanvasDimensions {
             size: [220.0, 160.0],
             scale: 1.0,
@@ -1352,7 +1346,6 @@ mod instanced_cache_tests {
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let ctx = crate::context::AvengerGpuContext::new(&device);
         let engine = avenger_typst_label::bundled_label_engine();
-        let target_desc = OffscreenTargetDescriptor::new(dimensions, format);
 
         let base_xs: Vec<f32> = (0..120).map(|i| 5.0 + (i % 12) as f32 * 10.0).collect();
         let base_ys: Vec<f32> = (0..120).map(|i| 16.0 + (i / 12) as f32 * 12.0).collect();
@@ -1406,17 +1399,6 @@ mod instanced_cache_tests {
                 ..Default::default()
             }
             .into()],
-        };
-
-        let read_pixels = |r: &mut AvengerWgpuRenderer| {
-            let target = OffscreenTarget::new(&device, &target_desc);
-            r.render_to_offscreen(&device, &queue, &target).unwrap();
-            let readback = crate::readback::TextureReadback::new(&device, target.extent);
-            let mut enc =
-                device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-            readback.encode_copy_from_texture(&mut enc, &target.texture);
-            queue.submit(Some(enc.finish()));
-            pollster::block_on(readback.read_rgba8(&device, 220, 160)).unwrap()
         };
 
         // Test both single-sample SDF circles and Lyon triangles.
@@ -1479,13 +1461,20 @@ mod instanced_cache_tests {
                 "shape {shape:?} did not reuse renderer"
             );
 
-            let actual = read_pixels(&mut renderer);
+            let actual = read_pixels(&device, &queue, &mut renderer, dimensions, format, 1);
             let mut expected_renderer =
                 AvengerWgpuRenderer::new(&ctx, AvengerRendererConfig::new(dimensions, format));
             expected_renderer
                 .set_scene(&device, &queue, &expected_scene, &engine)
                 .unwrap();
-            let expected = read_pixels(&mut expected_renderer);
+            let expected = read_pixels(
+                &device,
+                &queue,
+                &mut expected_renderer,
+                dimensions,
+                format,
+                1,
+            );
 
             let max_diff = actual
                 .as_raw()

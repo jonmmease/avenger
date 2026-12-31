@@ -259,17 +259,16 @@ impl AdjustedSymbolLayer {
                 let (ux0, ux1) = (x0.min(x1), x0.max(x1));
                 let full_lo = wrap.center - 0.5 * wrap.period;
                 let full_hi = wrap.center + 0.5 * wrap.period;
-                if ux1 - ux0 >= wrap.period {
-                    (full_lo, full_hi)
+                let k0 = ((ux0 - wrap.center) / wrap.period + 0.5).floor();
+                let k1 = ((ux1 - wrap.center) / wrap.period + 0.5).floor();
+                if k0 == k1 {
+                    (
+                        (ux0 - k0 * wrap.period).clamp(full_lo, full_hi),
+                        (ux1 - k0 * wrap.period).clamp(full_lo, full_hi),
+                    )
                 } else {
-                    let wx0 = wrap.apply(ux0);
-                    let wx1 = wrap.apply(ux1);
-                    if wx0 <= wx1 {
-                        (wx0, wx1)
-                    } else {
-                        // The box straddles the wrap cut; bound conservatively to the full period.
-                        (full_lo, full_hi)
-                    }
+                    // The box straddles a wrap cut or spans >= period; bound to the full period.
+                    (full_lo, full_hi)
                 }
             }
         };
@@ -290,25 +289,36 @@ impl AdjustedSymbolLayer {
         let [sx, sy] = self.scale;
         let [tx, ty] = self.translate;
         let [hx, hy] = self.base.max_half_ext;
-        let (sx0, sx1) = (lo_x - hx, hi_x + hx);
+        let (mut sx0, mut sx1) = (lo_x - hx, hi_x + hx);
         let (sy0, sy1) = (lo_y - hy, hi_y + hy);
         let (by0, by1) = ((sy0 - ty) / sy, (sy1 - ty) / sy);
         let (min_y, max_y) = (by0.min(by1), by0.max(by1));
         let pad_y = 1e-4 + (max_y.abs().max(min_y.abs())) * 1e-5;
         let (by_lo, by_hi) = (min_y - pad_y, max_y + pad_y);
 
-        let (bx0, bx1) = ((sx0 - tx) / sx, (sx1 - tx) / sx);
-        let (min_x, max_x) = (bx0.min(bx1), bx0.max(bx1));
-        // Small pad guards against f32 rounding on inverse scale/translate.
-        let pad_x = 1e-4 + (max_x.abs().max(min_x.abs())) * 1e-5;
-        let (bx_lo, bx_hi) = (min_x - pad_x, max_x + pad_x);
+        let invert_x = |s0: f32, s1: f32| {
+            let (bx0, bx1) = ((s0 - tx) / sx, (s1 - tx) / sx);
+            let (min_x, max_x) = (bx0.min(bx1), bx0.max(bx1));
+            // Small pad guards against f32 rounding on inverse scale/translate.
+            let pad_x = 1e-4 + (max_x.abs().max(min_x.abs())) * 1e-5;
+            (min_x - pad_x, max_x + pad_x)
+        };
 
         let Some(wrap) = self.x_wrap else {
+            let (bx_lo, bx_hi) = invert_x(sx0, sx1);
             return vec![AABB::from_corners([bx_lo, by_lo], [bx_hi, by_hi])];
         };
         if self.base.rtree.size() == 0 {
             return Vec::new();
         }
+        let full_lo = wrap.center - 0.5 * wrap.period;
+        let full_hi = wrap.center + 0.5 * wrap.period;
+        sx0 = sx0.max(full_lo);
+        sx1 = sx1.min(full_hi);
+        if sx0 > sx1 {
+            return Vec::new();
+        }
+        let (bx_lo, bx_hi) = invert_x(sx0, sx1);
         let root_env = self.base.rtree.root().envelope();
         let (rmin, rmax) = (root_env.lower()[0], root_env.upper()[0]);
         if (sx1 - sx0) >= wrap.period {

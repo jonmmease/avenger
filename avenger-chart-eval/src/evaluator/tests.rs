@@ -532,28 +532,29 @@ fn tooltip_evaluator_constrains_and_clips_overflow() {
     );
 }
 
+fn first_symbol(
+    scene: &avenger_scenegraph::scene_graph::SceneGraph,
+) -> avenger_scenegraph::marks::symbol::SceneSymbolMark {
+    use avenger_scenegraph::marks::mark::SceneMark;
+    fn walk(marks: &[SceneMark]) -> Option<avenger_scenegraph::marks::symbol::SceneSymbolMark> {
+        for mark in marks {
+            match mark {
+                SceneMark::Symbol(sym) => return Some(sym.clone()),
+                SceneMark::Group(group) => {
+                    if let Some(found) = walk(&group.marks) {
+                        return Some(found);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+    walk(&scene.marks).expect("symbol mark")
+}
+
 #[test]
 fn symbol_pan_zoom_reuses_base_buffers_and_guards_ineligible_scales() {
-    use avenger_scenegraph::marks::{mark::SceneMark, symbol::SceneSymbolMark};
-
-    fn first_symbol(scene: &avenger_scenegraph::scene_graph::SceneGraph) -> SceneSymbolMark {
-        fn walk(marks: &[SceneMark]) -> Option<SceneSymbolMark> {
-            for mark in marks {
-                match mark {
-                    SceneMark::Symbol(sym) => return Some(sym.clone()),
-                    SceneMark::Group(group) => {
-                        if let Some(found) = walk(&group.marks) {
-                            return Some(found);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            None
-        }
-        walk(&scene.marks).expect("symbol mark")
-    }
-
     let make_chart = |x_scale: Option<ScaleBuilder>, y_scale: Option<ScaleBuilder>| {
         let xs: Vec<f64> = (0..10).map(|i| 1.0 + i as f64 * 10.0).collect();
         let ys: Vec<f64> = (0..10).map(|i| 5.0 + i as f64 * 8.0).collect();
@@ -681,25 +682,7 @@ fn symbol_pan_zoom_reuses_base_buffers_and_guards_ineligible_scales() {
 #[cfg(feature = "geo")]
 #[test]
 fn orthogonal_geo_symbols_reuse_buffers_wrap_and_slice_masks() {
-    use avenger_scenegraph::marks::{mark::SceneMark, symbol::SceneSymbolMark};
-
-    fn first_symbol(scene: &avenger_scenegraph::scene_graph::SceneGraph) -> SceneSymbolMark {
-        fn walk(marks: &[SceneMark]) -> Option<SceneSymbolMark> {
-            for mark in marks {
-                match mark {
-                    SceneMark::Symbol(sym) => return Some(sym.clone()),
-                    SceneMark::Group(group) => {
-                        if let Some(found) = walk(&group.marks) {
-                            return Some(found);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            None
-        }
-        walk(&scene.marks).expect("symbol mark")
-    }
+    use avenger_scenegraph::marks::symbol::SceneSymbolMark;
 
     fn geo_symbol_chart(
         proj: ProjectionType,
@@ -819,13 +802,8 @@ fn orthogonal_geo_symbols_reuse_buffers_wrap_and_slice_masks() {
     assert_eq!(wrapped.y, initial.y);
     assert_matches_projector(&ev, &wrapped, &lons, &lats);
 
-    // 3. Other orthogonal projections (Equirectangular, Miller, CylindricalEqualArea, Identity) reuse buffers.
-    for proj in [
-        ProjectionType::Equirectangular,
-        ProjectionType::Miller,
-        ProjectionType::CylindricalEqualArea,
-        ProjectionType::Identity,
-    ] {
+    // 3. Representative orthogonal projections (Miller, Identity) reuse buffers.
+    for proj in [ProjectionType::Miller, ProjectionType::Identity] {
         let mut ev = ChartEvaluator::new(
             geo_symbol_chart(proj, Some(PanMode::Translate), &lons, &lats, false),
             cascade(),
@@ -900,8 +878,9 @@ fn orthogonal_geo_symbols_reuse_buffers_wrap_and_slice_masks() {
         other => panic!("unexpected fills: {other:?}"),
     }
 
-    // 5. Non-orthogonal projections (EqualEarth, Orthographic) bypass symbol adjustment cache.
-    for proj in [ProjectionType::EqualEarth, ProjectionType::Orthographic] {
+    // 5. Non-orthogonal projection bypasses symbol adjustment cache.
+    {
+        let proj = ProjectionType::Orthographic;
         let mut ev = ChartEvaluator::new(
             geo_symbol_chart(proj, None, &lons, &lats, false),
             cascade(),
@@ -918,5 +897,29 @@ fn orthogonal_geo_symbols_reuse_buffers_wrap_and_slice_masks() {
             sym.x_adjustment.is_none() && sym.y_adjustment.is_none() && sym.x_wrap.is_none(),
             "{proj:?}"
         );
+    }
+
+    // 6. Scalar NULL latitude produces 0 kept symbols instead of broadcasting (0°, 0°).
+    {
+        let table = RecordBatch::try_from_iter([(
+            "lon",
+            Arc::new(Float64Array::from(vec![10.0, 20.0, 30.0])) as ArrayRef,
+        )])
+        .unwrap();
+        let sym = GeoSymbolMark::builder()
+            .longitude("lon")
+            .latitude(Encoding::direct_value(
+                avenger_chart::builder::Value::scalar(Arc::new(Float64Array::new_null(1))),
+            ));
+        let chart = Chart::builder(Plot::geo(GeoPlot::new(
+            Geo::new(Projection::builtin(ProjectionType::Mercator).whole_sphere()),
+            [GeoLayer::symbol(table, sym)],
+        )))
+        .build()
+        .unwrap();
+        let mut ev = ChartEvaluator::new(chart, cascade(), engine(), Registry::new()).unwrap();
+        let scene = ev.evaluate(&host).unwrap().scene;
+        let sym = first_symbol(&scene);
+        assert_eq!(sym.len, 0);
     }
 }

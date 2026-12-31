@@ -214,7 +214,7 @@ impl InstancedMarkRenderer {
         ];
         let (x_wrap_center, x_wrap_period) = params
             .x_wrap
-            .filter(|w| w.period > 0.0 && w.period.is_finite())
+            .filter(|w| w.period > 0.0 && w.period.is_finite() && w.center.is_finite())
             .map_or((0.0, 0.0), |w| (w.center, w.period));
         let mark_uniform = MarkUniform {
             adjustment_scale,
