@@ -414,14 +414,9 @@ impl Pass<'_> {
         range: TextRange,
         scope: super::expr::Scope,
     ) {
-        self.record_tool_selections(
-            list,
-            forwarded_selects,
-            generated,
-            range,
-            scope,
-            |_, _| None,
-        );
+        self.record_tool_selections(list, forwarded_selects, generated, range, scope, |_, _| {
+            None
+        });
     }
 
     /// Records `select(...)` tool writes (direct and forwarded) for a mark or `layer(...)` call.

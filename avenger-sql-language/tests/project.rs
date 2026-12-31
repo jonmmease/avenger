@@ -477,7 +477,9 @@ fn module_and_component_stylesheet_diagnostics_and_definition() {
     let diags = project.diagnostics("modules/team/ui.av.sql");
     assert_eq!(diags.len(), 2, "{diags:#?}");
     assert!(diags.iter().any(|d| d.message.contains("./nope.css")));
-    assert!(diags.iter().any(|d| d.message.contains("../../outside.css")));
+    assert!(diags
+        .iter()
+        .any(|d| d.message.contains("../../outside.css")));
 
     let mod_link = project
         .definition(

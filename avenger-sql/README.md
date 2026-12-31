@@ -417,8 +417,8 @@ OPTIONS (every = 'frame') AS (
   |> WHERE y < 400
   |> UNION ALL (
        FROM STREAM_NEW(avenger.events)
-       |> WHERE type = 'click'
-       |> SELECT seq AS id, px AS x, py AS y, 0.0 AS speed
+       |> WHERE event.type = 'click'
+       |> SELECT seq AS id, event.px AS x, event.py AS y, 0.0 AS speed
      )
 );
 

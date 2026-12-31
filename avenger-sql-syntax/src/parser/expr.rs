@@ -1607,15 +1607,7 @@ impl Parser<'_> {
     fn alias_boundary(&self) -> bool {
         matches!(
             self.current(),
-            GT | COMMA
-                | SEMICOLON
-                | EOF
-                | L_BRACE
-                | R_BRACE
-                | L_PAREN
-                | R_PAREN
-                | PIPE
-                | R_BRACK
+            GT | COMMA | SEMICOLON | EOF | L_BRACE | R_BRACE | L_PAREN | R_PAREN | PIPE | R_BRACK
         ) || self.keyword_at(0, "AS")
     }
 

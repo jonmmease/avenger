@@ -843,8 +843,14 @@ fn a_chart_that_reads_the_variable_of_a_widget_follows_it_in_the_page() {
         exclude_end: false,
         cells: None,
     });
-    let brushed = BTreeMap::from([("brush".to_string(), vec![clause])]);
-    let brushed = block(graph.run(&brushed, None));
+    let brushed_clauses = BTreeMap::from([("brush".to_string(), vec![clause])]);
+    assert!(block(graph.update(
+        Vec::new(),
+        None,
+        true,
+        &brushed_clauses,
+    )));
+    let brushed = block(graph.run(&brushed_clauses, None));
     for (cell, follows) in [false, false, true, false, true].into_iter().enumerate() {
         let same = chart(&moved[cell]) == chart(&brushed[cell]);
         assert_eq!(same, !follows, "cell {}", cell + 1);

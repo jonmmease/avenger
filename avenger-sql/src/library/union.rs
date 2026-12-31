@@ -30,7 +30,10 @@ use datafusion::{
 };
 
 use super::{
-    form::{cast_to_field, null_of_field, preserve_field, same_type, unique_min_cost, unique_union_variant},
+    form::{
+        cast_to_field, null_of_field, preserve_field, same_type, unique_min_cost,
+        unique_union_variant,
+    },
     inference::Input,
     null, Ty,
 };
@@ -252,8 +255,7 @@ pub(crate) fn upcast_expr(expr: Expr, from_ty: &Ty, to_ty: &Ty) -> Option<Expr> 
                 ));
             }
             use datafusion::{
-                functions_nested::expr_fn::array_transform,
-                logical_expr::expr::Lambda,
+                functions_nested::expr_fn::array_transform, logical_expr::expr::Lambda,
             };
             let var_id = unique_lambda_id("$u_arr_el");
             let from_field = from_el.field(&var_id);
@@ -395,42 +397,38 @@ pub(crate) fn cast_expr(value: Expr, from: &Ty, to: &Ty, safe: bool) -> Option<E
         };
         let from_field = from.field("");
         let err_msg = format!("Cannot cast union value to {to}");
-        let remap_tagged_union = |value: Expr,
-                                  tags: &[usize],
-                                  build_branch: &dyn Fn(Expr, usize) -> Expr|
-         -> Expr {
-            let null_out = null_of_field(&to_field);
-            let res = bind_once("$u_cast", value, &from_field, |u| {
-                let mut whens = Vec::with_capacity(tags.len() + 1);
-                whens.push((Box::new(u.clone().is_null()), Box::new(null_out.clone())));
-                for (pos, &tag) in tags.iter().enumerate() {
-                    whens.push((
-                        Box::new(get_field(u.clone(), "__tag").eq(lit(tag as i8))),
-                        Box::new(build_branch(u.clone(), pos)),
-                    ));
-                }
-                let projected = preserve_field(
-                    Expr::Case(Case::new(None, whens, Some(Box::new(null_out)))),
-                    &to_field,
-                );
-                if safe {
-                    projected
-                } else {
-                    let tag_lits = tags.iter().map(|&i| lit(i as i8)).collect();
-                    let invalid = u.clone().is_not_null().and(Expr::InList(InList::new(
-                        Box::new(get_field(u, "__tag")),
-                        tag_lits,
-                        true,
-                    )));
-                    super::error::error_when(invalid, projected, &err_msg, vec![])
-                }
-            });
-            preserve_field(res, &to_field)
-        };
+        let remap_tagged_union =
+            |value: Expr, tags: &[usize], build_branch: &dyn Fn(Expr, usize) -> Expr| -> Expr {
+                let null_out = null_of_field(&to_field);
+                let res = bind_once("$u_cast", value, &from_field, |u| {
+                    let mut whens = Vec::with_capacity(tags.len() + 1);
+                    whens.push((Box::new(u.clone().is_null()), Box::new(null_out.clone())));
+                    for (pos, &tag) in tags.iter().enumerate() {
+                        whens.push((
+                            Box::new(get_field(u.clone(), "__tag").eq(lit(tag as i8))),
+                            Box::new(build_branch(u.clone(), pos)),
+                        ));
+                    }
+                    let projected = preserve_field(
+                        Expr::Case(Case::new(None, whens, Some(Box::new(null_out)))),
+                        &to_field,
+                    );
+                    if safe {
+                        projected
+                    } else {
+                        let tag_lits = tags.iter().map(|&i| lit(i as i8)).collect();
+                        let invalid = u.clone().is_not_null().and(Expr::InList(InList::new(
+                            Box::new(get_field(u, "__tag")),
+                            tag_lits,
+                            true,
+                        )));
+                        super::error::error_when(invalid, projected, &err_msg, vec![])
+                    }
+                });
+                preserve_field(res, &to_field)
+            };
         // 1a. Tagged-struct union -> pure string-literal enum or STRING (e.g. Align | FLOAT64 -> Align or STRING)
-        if to.is_string_enum()
-            || (*to == Ty::String && !from_vs.iter().any(|fv| *fv == Ty::String))
-        {
+        if to.is_string_enum() || (*to == Ty::String && !from_vs.contains(&Ty::String)) {
             let matches: Vec<(usize, &str)> = from_vs
                 .iter()
                 .enumerate()
@@ -455,9 +453,7 @@ pub(crate) fn cast_expr(value: Expr, from: &Ty, to: &Ty, safe: bool) -> Option<E
         }
         // 1b. Tagged-struct union -> tagged-struct union (upcast or downcast/sub-union)
         if to.is_tagged_union() {
-            let Ty::Union(to_vs) = to else {
-                unreachable!()
-            };
+            let Ty::Union(to_vs) = to else { unreachable!() };
             let matches: Vec<(usize, usize)> = from_vs
                 .iter()
                 .enumerate()
@@ -548,7 +544,12 @@ pub(crate) fn cast_expr(value: Expr, from: &Ty, to: &Ty, safe: bool) -> Option<E
                     lits,
                     true,
                 )));
-                super::error::error_when(invalid, cast_to_field(s.clone(), &to_field), &err_msg, vec![s])
+                super::error::error_when(
+                    invalid,
+                    cast_to_field(s.clone(), &to_field),
+                    &err_msg,
+                    vec![s],
+                )
             }
         });
         return Some(cast_to_field(res, &to_field));
@@ -556,9 +557,7 @@ pub(crate) fn cast_expr(value: Expr, from: &Ty, to: &Ty, safe: bool) -> Option<E
 
     // 4. Target is tagged-struct union
     if to.is_tagged_union() {
-        let Ty::Union(to_vs) = to else {
-            unreachable!()
-        };
+        let Ty::Union(to_vs) = to else { unreachable!() };
         // Dynamic STRING or partially overlapping string enum -> mixed tagged-struct union
         let is_str_like = *from == Ty::String || from.is_string_enum();
         let has_lit_variants = to_vs.iter().any(|tv| matches!(tv, Ty::StringLiteral(_)));
@@ -602,7 +601,10 @@ pub(crate) fn cast_expr(value: Expr, from: &Ty, to: &Ty, safe: bool) -> Option<E
                 if safe {
                     packed
                 } else {
-                    let lits = lit_variants.iter().map(|(_, lit_s)| lit_utf8view(lit_s)).collect();
+                    let lits = lit_variants
+                        .iter()
+                        .map(|(_, lit_s)| lit_utf8view(lit_s))
+                        .collect();
                     let invalid = s.clone().is_not_null().and(Expr::InList(InList::new(
                         Box::new(s.clone()),
                         lits,
@@ -724,7 +726,7 @@ pub(crate) fn type_test_expr(
     // 3. Dynamic STRING operand tested against STRING, StringLiteral, or union containing literals
     if *from_ty == Ty::String {
         let covers_all = *target_ty == Ty::String
-            || matches!(target_ty, Ty::Union(vs) if vs.iter().any(|v| *v == Ty::String));
+            || matches!(target_ty, Ty::Union(vs) if vs.contains(&Ty::String));
         if covers_all {
             return Ok(finish(lhs.is_not_null()));
         }
@@ -763,8 +765,7 @@ pub(crate) fn shared_field_ty(types: &[Ty]) -> Option<Ty> {
         }
         Ty::union(unique).ok()
     } else {
-        let observed: Vec<(Ty, Option<&Expr>)> =
-            types.iter().map(|t| (t.clone(), None)).collect();
+        let observed: Vec<(Ty, Option<&Expr>)> = types.iter().map(|t| (t.clone(), None)).collect();
         super::structure::positional_supertype(&observed)
     }
 }
@@ -885,11 +886,7 @@ fn mask_outer_nulls(child: &ArrayRef, outer: Option<&NullBuffer>) -> Result<Arra
         return Ok(Arc::clone(child));
     }
     let combined = NullBuffer::union(Some(outer), child.nulls());
-    let data = child
-        .to_data()
-        .into_builder()
-        .nulls(combined)
-        .build()?;
+    let data = child.to_data().into_builder().nulls(combined).build()?;
     Ok(make_array(data))
 }
 

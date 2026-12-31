@@ -543,9 +543,7 @@ fn files(definition: &Definition) -> Option<&Files> {
 /// A Markdown list of the columns of `schema` with their types.
 fn columns(schema: &datafusion::arrow::datatypes::Schema) -> String {
     (schema.fields().iter())
-        .map(|field| {
-            format!("- `{}`: {}", field.name(), field_name(field))
-        })
+        .map(|field| format!("- `{}`: {}", field.name(), field_name(field)))
         .collect::<Vec<_>>()
         .join("\n")
 }

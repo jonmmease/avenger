@@ -363,13 +363,13 @@ mod marks {
     use std::{collections::BTreeMap, sync::Arc};
 
     use avenger_query_graph::{
-        Inputs, QueryGraph, ResultStore, SourceOptions, StoreConfig,
         chart_graph::{ChartGraph, ChartSelection},
+        Inputs, QueryGraph, ResultStore, SourceOptions, StoreConfig,
     };
     use avenger_selection::{Clause, Condition, FocusDimension, Resolution, SelectionState};
     use avenger_selection_datafusion::preaggregate::Focus;
     use avenger_sql::{
-        analysis::{Options, Overrides, PlannedQuery, analyze, selection_placeholder},
+        analysis::{analyze, selection_placeholder, Options, Overrides, PlannedQuery},
         catalog::MemoryCatalog,
         library::Library,
     };

@@ -99,7 +99,7 @@ pub enum Outcome {
     /// keeps the result before.
     Failed(Vec<String>),
     /// The project's stylesheets changed, with their new load.
-    Restyled(ProjectStylesheet),
+    Restyled(Box<ProjectStylesheet>),
     /// A stylesheet edit failed. Keep the last good cascade and SQL result.
     StyleFailed(String),
 }
@@ -1143,7 +1143,7 @@ impl Session {
                 vec![outcome]
             }
             Ok((session, outcome)) => {
-                let restyled = Outcome::Restyled(session.target.stylesheet.clone());
+                let restyled = Outcome::Restyled(Box::new(session.target.stylesheet.clone()));
                 *self = session;
                 vec![restyled, outcome]
             }
@@ -1185,21 +1185,13 @@ impl Session {
         };
         for path in paths {
             if *path == self.target.file {
-                let doc_before = self
-                    .target
-                    .analysis
-                    .project()
-                    .document(&self.target.script);
+                let doc_before = self.target.analysis.project().document(&self.target.script);
                 let before = doc_before.and_then(|doc| style_edit(doc.parse()));
                 let before_components = component_keys(doc_before);
                 if let Err(error) = self.own_text_changed(path) {
                     return vec![Outcome::Failed(vec![error])];
                 }
-                let doc_after = self
-                    .target
-                    .analysis
-                    .project()
-                    .document(&self.target.script);
+                let doc_after = self.target.analysis.project().document(&self.target.script);
                 let after = doc_after.and_then(|doc| style_edit(doc.parse()));
                 let after_components = component_keys(doc_after);
                 restyle |= self.target.stylesheet.script_entry.is_some()
@@ -1254,9 +1246,8 @@ impl Session {
                                 return self.reopen().await;
                             };
                             let target = &mut self.target;
-                            let before_components = component_keys(
-                                target.analysis.project().document(&target.script),
-                            );
+                            let before_components =
+                                component_keys(target.analysis.project().document(&target.script));
                             match target.loader.reload(&relative, text.clone()).await {
                                 Ok((tables, state)) => {
                                     target.analysis.project_mut().set_texts([(relative, text)]);
@@ -1322,7 +1313,7 @@ impl Session {
             match styles {
                 Ok(stylesheet) => {
                     self.target.stylesheet = stylesheet.clone();
-                    outcomes.push(Outcome::Restyled(stylesheet));
+                    outcomes.push(Outcome::Restyled(Box::new(stylesheet)));
                 }
                 Err(error) => outcomes.push(Outcome::StyleFailed(error.to_string())),
             }

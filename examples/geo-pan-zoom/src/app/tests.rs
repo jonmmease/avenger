@@ -29,7 +29,6 @@ fn moved(position: [f32; 2]) -> WindowEvent {
 /// The scene indices of the brushes, the readouts, and the tooltips, in z-order after the maps.
 const BRUSHES_SCENE: usize = 1;
 const READOUTS_SCENE: usize = 2;
-const TOOLTIPS_SCENE: usize = 4;
 
 /// The readout of the map at `index`.
 fn readout(app: &AvengerApp<AppState>, index: usize) -> String {
@@ -54,7 +53,7 @@ fn a_drag_keeps_the_readout_on_its_place() {
     let start = [rect.x + rect.width / 2.0, rect.y + rect.height / 2.0];
     std::thread::sleep(Duration::from_millis(20));
     let hover = pollster::block_on(app.update(&moved(start), Instant::now()));
-    assert_eq!(hover.scenes, [READOUTS_SCENE, TOOLTIPS_SCENE]);
+    assert_eq!(hover.scenes, [READOUTS_SCENE]);
     let place = readout(&app, 1);
     assert_ne!(place, app.state().plots[1].spec.hint);
 

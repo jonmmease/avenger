@@ -751,7 +751,8 @@ fn hover_resolves_columns_from_bare_select_views_and_ctes() {
     let (_, md) = hover(&view_doc, "a", 1).unwrap();
     assert!(md.contains("a: INT64"), "{md}");
 
-    let cte_doc = document("FROM penguins |> WITH c AS (SELECT 1 AS a) |> JOIN c ON TRUE |> SELECT c.a");
+    let cte_doc =
+        document("FROM penguins |> WITH c AS (SELECT 1 AS a) |> JOIN c ON TRUE |> SELECT c.a");
     assert!(
         cte_doc.diagnostics().is_empty(),
         "{:?}",

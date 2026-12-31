@@ -16,26 +16,27 @@
 
 use std::sync::Arc;
 
-use avenger_datafusion_aggregate_state::{Family, merge, state};
+use avenger_datafusion_aggregate_state::{merge, state, Family};
 use avenger_datafusion_shared::as_shared;
 use avenger_selection::SelectionState;
 use datafusion::{
     common::{
-        Column, DFSchema, Result, plan_err,
+        plan_err,
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
+        Column, DFSchema, Result,
     },
     logical_expr::{
-        Aggregate, Expr, ExprFunctionExt, ExprSchemable, Filter, LogicalPlan, LogicalPlanBuilder,
-        Projection, ScalarUDF, SubqueryAlias, Volatility,
         expr::{AggregateFunction, AggregateFunctionParams, ScalarFunction},
         lit,
         utils::{conjunction, split_conjunction_owned},
+        Aggregate, Expr, ExprFunctionExt, ExprSchemable, Filter, LogicalPlan, LogicalPlanBuilder,
+        Projection, ScalarUDF, SubqueryAlias, Volatility,
     },
 };
 
 use crate::{
     functions::{InKeys, KeyKind, PixelCell, SelectedFunction},
-    lower::{Options, fold_options, is_selected, selected_function},
+    lower::{fold_options, is_selected, selected_function, Options},
     selection_reads,
 };
 
@@ -973,10 +974,7 @@ fn analyze(aggregate: &Aggregate, focus: &Focus) -> Result<Option<(Vec<LogicalPl
             let total_focus = direct_focus_count + proj_focus_count;
             if total_focus == 0 {
                 Some(condition.as_ref().clone())
-            } else if direct_liftable && total_focus == 1 {
-                agg_lifted = true;
-                conjunction(kept_conjuncts)
-            } else if proj_focus_count == 1 && total_focus == 1 {
+            } else if (direct_liftable || proj_focus_count == 1) && total_focus == 1 {
                 agg_lifted = true;
                 conjunction(kept_conjuncts)
             } else if direct_unaffected == total_focus {

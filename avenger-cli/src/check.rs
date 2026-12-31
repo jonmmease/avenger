@@ -161,7 +161,10 @@ async fn declared_styles(
         return Ok(vec![]);
     };
     let files = &project.files;
-    if files.declared_component_stylesheets(path, &doc.root()).is_empty() {
+    if files
+        .declared_component_stylesheets(path, &doc.root())
+        .is_empty()
+    {
         return Ok(vec![]);
     }
     let error = |error: &dyn std::fmt::Display| format!("{}: {error}", file.display());
@@ -196,11 +199,16 @@ async fn imported_styles(
         .load_document_styles(path, analysis)
         .await
         .map_err(|e| error(&e))?;
-    let mut reports = collect_checked_style_reports(project, analysis, path, file, doc, styles).await?;
+    let mut reports =
+        collect_checked_style_reports(project, analysis, path, file, doc, styles).await?;
     if checks_modules {
         // Errors from module-declared stylesheets have range 0..0 on the caller and are reported
         // at their real OPTIONS range when checking the module file itself.
-        reports.retain(|r| !(r.source == "style" && r.path == file && r.range.as_ref().is_some_and(|rg| rg.bytes == (0, 0))));
+        reports.retain(|r| {
+            !(r.source == "style"
+                && r.path == file
+                && r.range.as_ref().is_some_and(|rg| rg.bytes == (0, 0)))
+        });
     }
     Ok(reports)
 }

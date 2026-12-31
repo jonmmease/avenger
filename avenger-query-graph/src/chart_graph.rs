@@ -5913,14 +5913,15 @@ fn flush_staged(
 }
 
 type PopupKey = (Option<Vec<u8>>, Option<String>);
+type PopupSessions = BTreeMap<PopupKey, String>;
 
 /// Drops events carrying a `popup_session` token that is not currently open,
 /// tracking active sessions per `(panel, mark_id)` trigger so separate triggers
 /// (such as a form popup and a select popup transitioning asynchronously) do not collide.
 fn filter_popup_sessions(
     frame: &RecordBatch,
-    open_popups: &BTreeMap<PopupKey, String>,
-) -> Result<Option<(RecordBatch, Option<BTreeMap<PopupKey, String>>)>> {
+    open_popups: &PopupSessions,
+) -> Result<Option<(RecordBatch, Option<PopupSessions>)>> {
     use avenger_chart::events::{MARK_ID, PANEL, POPUP_SESSION, TYPE};
     let schema = frame.schema();
     let Ok(session_idx) = schema.index_of(POPUP_SESSION) else {

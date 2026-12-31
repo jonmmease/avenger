@@ -1015,7 +1015,8 @@ pub fn coercion_value(
             coercion(a, false, b)?
         }
         (Ty::Array(a), Ty::Array(b))
-            if matches!(b.as_ref(), Ty::Union(_)) || (a.is_narrow_string() && **b == Ty::String) =>
+            if matches!(b.as_ref(), Ty::Union(_))
+                || (a.is_narrow_string() && **b == Ty::String) =>
         {
             coercion_value(a, literal, None, b)? + 1
         }
@@ -1118,7 +1119,7 @@ fn flatten_variants<'a>(ty: &'a Ty, out: &mut Vec<&'a Ty>) {
     }
 }
 
-fn literal_set<'a>(ty: &'a Ty) -> Option<Vec<&'a str>> {
+fn literal_set(ty: &Ty) -> Option<Vec<&str>> {
     match ty {
         Ty::StringLiteral(s) => Some(vec![s.as_str()]),
         Ty::Union(vs) if ty.is_string_enum() => Some(
@@ -1511,16 +1512,19 @@ impl<'a> Parser<'a> {
             let ty = self.ty()?;
             self.expect(">")?;
             Accept::Columns(Some(ty))
-        } else if {
-            self.skip_space();
-            self.rest().starts_with("COLUMNS")
-                && !self.rest()["COLUMNS".len()..]
-                    .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-        } {
-            self.position += "COLUMNS".len();
-            Accept::Columns(None)
         } else {
-            Accept::Value(self.ty()?)
+            let bare_columns = {
+                self.skip_space();
+                self.rest().starts_with("COLUMNS")
+                    && !self.rest()["COLUMNS".len()..]
+                        .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            };
+            if bare_columns {
+                self.position += "COLUMNS".len();
+                Accept::Columns(None)
+            } else {
+                Accept::Value(self.ty()?)
+            }
         };
         let arity = match self.eat("...") {
             true => Arity::Repeated,
@@ -1756,7 +1760,10 @@ mod union_tests {
         assert_eq!(Ty::of_field(&align_field), Some(align.clone()));
 
         let status = Ty::union(vec![
-            Ty::Struct(vec![("kind".into(), Ty::StringLiteral("ready".into())), ("n".into(), Ty::Int64)]),
+            Ty::Struct(vec![
+                ("kind".into(), Ty::StringLiteral("ready".into())),
+                ("n".into(), Ty::Int64),
+            ]),
             Ty::Struct(vec![("kind".into(), Ty::StringLiteral("idle".into()))]),
         ])
         .unwrap();

@@ -498,6 +498,7 @@ pub struct Having {
 
 /// What a mapping plans a call to.
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum Planned {
     Scalar(Expr),
     Aggregate {
@@ -1295,9 +1296,7 @@ impl Function {
             enums: (binding.iter().enumerate())
                 .filter_map(|(at, &slot)| {
                     let arg = &form.signature.args[slot];
-                    arg.accept
-                        .is_string_enum()
-                        .then(|| (at, arg.param.clone()))
+                    arg.accept.is_string_enum().then(|| (at, arg.param.clone()))
                 })
                 .collect(),
         };

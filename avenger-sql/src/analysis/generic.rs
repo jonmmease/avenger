@@ -33,10 +33,7 @@ impl TypeScope {
     }
 
     pub(super) fn has_bound_ty(&self, ty: &Ty) -> bool {
-        self.0
-            .values()
-            .flatten()
-            .any(|bound| same_type(bound, ty))
+        self.0.values().flatten().any(|bound| same_type(bound, ty))
     }
 
     pub(super) fn binds_chart(&self) -> bool {
@@ -235,12 +232,7 @@ fn instantiate_with_defaults<'a>(
             Ty::OpenStruct(
                 fields
                     .iter()
-                    .map(|(n, t)| {
-                        Ok((
-                            n.clone(),
-                            instantiate(t, lookup, left, depth + 1, at)?,
-                        ))
-                    })
+                    .map(|(n, t)| Ok((n.clone(), instantiate(t, lookup, left, depth + 1, at)?)))
                     .collect::<Result<_, TypeError>>()?,
             ),
             StructDefaults::None,

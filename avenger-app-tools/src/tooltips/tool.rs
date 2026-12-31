@@ -83,6 +83,7 @@ impl<State> TooltipPresenter<State> for DefaultTablePresenter {
 
 /// The targets of a tooltip tool, from the app state.
 type Targets<State> = Arc<dyn Fn(&State) -> Vec<InstanceTarget> + Send + Sync>;
+type OnClear<State> = Arc<dyn Fn(&State) + Send + Sync>;
 
 /// Displays a tooltip and outline for the first target that finds an instance.
 ///
@@ -97,7 +98,7 @@ pub struct Tooltips<State> {
     presenter: Arc<dyn TooltipPresenter<State>>,
     suppressed: fn(&State) -> bool,
     refresh_when: fn(&State) -> bool,
-    on_clear: Option<Arc<dyn Fn(&State) + Send + Sync>>,
+    on_clear: Option<OnClear<State>>,
 }
 
 /// The style of the tooltips from the app's state.
@@ -227,7 +228,7 @@ impl<State: 'static> Tooltips<State> {
             Hide,
             Clear,
             Move([f32; 2]),
-            Set(RetainedTooltip, SceneGraph),
+            Set(Box<RetainedTooltip>, SceneGraph),
         }
         let viewport = [bounds[2], bounds[3]];
         let action = 'pick: {
@@ -321,7 +322,7 @@ impl<State: 'static> Tooltips<State> {
                         height: viewport[1],
                         origin: [0.0; 2],
                     };
-                    break 'pick Action::Set(retained, scene);
+                    break 'pick Action::Set(Box::new(retained), scene);
                 }
             }
             Action::Clear
@@ -370,7 +371,7 @@ impl<State: 'static> Tooltips<State> {
                 Ok(())
             }
             Action::Set(retained, scene) => {
-                own.retained = Some(retained);
+                own.retained = Some(*retained);
                 scenes.set(&self.scene, scene.into())
             }
         }
@@ -397,12 +398,12 @@ fn content(
         None => None,
     };
     let rows = fields_of(target, mark, datum)
-    .iter()
-    .map(|field| {
-        let text = value(datum, field, target.values.as_ref(), engine)?;
-        Ok((field.title().to_string(), text))
-    })
-    .collect::<Result<_, AvengerTooltipError>>()?;
+        .iter()
+        .map(|field| {
+            let text = value(datum, field, target.values.as_ref(), engine)?;
+            Ok((field.title().to_string(), text))
+        })
+        .collect::<Result<_, AvengerTooltipError>>()?;
     Ok(TooltipContent {
         title,
         swatch,

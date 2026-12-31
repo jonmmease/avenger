@@ -32,8 +32,7 @@ use super::{
     group_rows,
     lifting::{self, Lifting},
     model::{Definition, PlaceKind},
-    narrow,
-    print, recursive,
+    narrow, print, recursive,
     rows::{self, plan_name, Col, Item, RangeVar, Rows},
     Pass,
 };
@@ -122,7 +121,10 @@ impl Pass<'_> {
     }
 
     /// The rows of `query` together with the active pipe narrowings at its exit.
-    pub(super) fn query_with_narrowing(&mut self, query: &ast::Query) -> (Rows, narrow::Narrowings) {
+    pub(super) fn query_with_narrowing(
+        &mut self,
+        query: &ast::Query,
+    ) -> (Rows, narrow::Narrowings) {
         // The names of the pipe `WITH`s of the query are in scope until its end.
         let with_names = self.with_names.len();
         self.narrowing_stack.push(narrow::Narrowings::default());
@@ -1635,9 +1637,8 @@ impl Pass<'_> {
                 return Rows::failed(columns, vars);
             }
         };
-        let type_of = |col: &Col| -> Option<Ty> {
-            Ty::of_field(schema.field_from_column(&col.column).ok()?)
-        };
+        let type_of =
+            |col: &Col| -> Option<Ty> { Ty::of_field(schema.field_from_column(&col.column).ok()?) };
         let mut conditions = Vec::new();
         let mut items = Vec::new();
         for (lk, rk, at) in &keys {

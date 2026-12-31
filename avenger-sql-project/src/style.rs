@@ -214,7 +214,9 @@ impl ProjectFiles {
         analysis: &crate::Analysis,
     ) -> Result<CheckedStyles, ProjectError> {
         let Some(doc) = analysis.project().document(path) else {
-            return self.check_styles_with_components(Vec::new(), Vec::new()).await;
+            return self
+                .check_styles_with_components(Vec::new(), Vec::new())
+                .await;
         };
         let components = self.declared_component_stylesheets(path, &doc.root());
         self.check_styles_with_components(Vec::new(), components)
@@ -326,8 +328,8 @@ impl ProjectFiles {
             }
             for (declaring_file, url, range) in imports {
                 let base = declaring_file.as_deref().unwrap_or("entry.css");
-                let path = resolve_sql_stylesheet(&url, base, &style.root, true).and_then(
-                    |resolved| {
+                let path =
+                    resolve_sql_stylesheet(&url, base, &style.root, true).and_then(|resolved| {
                         if resolved.starts_with("std:") {
                             return Ok(resolved);
                         }
@@ -335,8 +337,7 @@ impl ProjectFiles {
                             return Err("file missing in the project".into());
                         }
                         Ok(resolved)
-                    },
-                );
+                    });
                 match path {
                     Ok(path) => {
                         origins.entry(path.clone()).or_insert(range);
@@ -449,7 +450,10 @@ impl ProjectFiles {
         for (script_path, entry) in components {
             let scope = match &entry.component {
                 None => StylesheetScope::Module {
-                    module: entry.module.clone().expect("module sheet has a module name"),
+                    module: entry
+                        .module
+                        .clone()
+                        .expect("module sheet has a module name"),
                 },
                 Some(type_name) => StylesheetScope::Component {
                     is_tool: entry.is_tool,
@@ -479,15 +483,12 @@ impl ProjectFiles {
                         ));
                         continue;
                     };
-                    let mut no_files =
-                        |url: &str, _: Option<&str>| Err(format!("no file `{url}`"));
+                    let mut no_files = |url: &str, _: Option<&str>| Err(format!("no file `{url}`"));
                     let (sheet, diags) =
                         Sheet::load(text, None, STD_COMPONENT, options, &mut no_files);
                     debug_assert!(diags.is_empty(), "{diags:#?}");
-                    let std_entry = format!(
-                        "std:{mod_name}/{}",
-                        entry.path.trim_start_matches("./")
-                    );
+                    let std_entry =
+                        format!("std:{mod_name}/{}", entry.path.trim_start_matches("./"));
                     loaded.push(LoadedComponentSheet {
                         module: entry.module,
                         component: entry.component,
@@ -513,22 +514,16 @@ impl ProjectFiles {
             let Some(base) = base else {
                 continue;
             };
-            let resolved = match resolve_sql_stylesheet(
-                &entry.path,
-                base,
-                &self.manifest().style.root,
-                false,
-            ) {
-                Ok(path) => path,
-                Err(why) => {
-                    let range = entry.range.unwrap_or_default();
-                    import_errors.push((
-                        range,
-                        format!("stylesheet '{}': {why}", entry.path),
-                    ));
-                    continue;
-                }
-            };
+            let resolved =
+                match resolve_sql_stylesheet(&entry.path, base, &self.manifest().style.root, false)
+                {
+                    Ok(path) => path,
+                    Err(why) => {
+                        let range = entry.range.unwrap_or_default();
+                        import_errors.push((range, format!("stylesheet '{}': {why}", entry.path)));
+                        continue;
+                    }
+                };
             let Some(&entry_index) = indices.get(resolved.as_str()) else {
                 let range = entry.range.unwrap_or_default();
                 import_errors.push((

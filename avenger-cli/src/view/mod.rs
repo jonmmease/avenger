@@ -73,7 +73,7 @@ pub use session::{Column, Outcome, Section, Session};
 /// What the session's thread sends the window.
 pub(crate) enum Message {
     /// The project opened, with its stylesheet, or not.
-    Opened(Result<avenger_sql_project::ProjectStylesheet, String>),
+    Opened(Result<Box<avenger_sql_project::ProjectStylesheet>, String>),
     /// What a change did to the chart, and whether its charts hold their layouts: they hold them
     /// after a gesture, so their plots stay still, and refit them after a change of a file.
     Outcome(Outcome, Layout),
@@ -787,7 +787,7 @@ fn follow(chart: String, sink: Sink) {
     sink.set_files(session.files(), &[]);
     let sheet = session.stylesheet().clone();
     let mut title = session.title();
-    if !send(Message::Opened(Ok(sheet)))
+    if !send(Message::Opened(Ok(Box::new(sheet))))
         || !send(Message::Title(title.clone()))
         || !send(Message::Outcome(outcome, Layout::Refit))
     {

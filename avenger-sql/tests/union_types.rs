@@ -88,7 +88,11 @@ fn alias_union_and_literal_validation_rules() {
         FROM one |> SELECT STRUCT(xs AS xs, s AS s) AS wrapped;
     ";
     let analyzed = pass::analysis(nested);
-    assert!(analyzed.diagnostics.is_empty(), "{:?}", analyzed.diagnostics);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
     let avenger_sql::analysis::StatementPlan::Query(plan) =
         &analyzed.statements.last().expect("query statement").plan
     else {
@@ -100,11 +104,17 @@ fn alias_union_and_literal_validation_rules() {
     let DataType::List(item) = wrapped[0].data_type() else {
         panic!("expected List, got {:?}", wrapped[0]);
     };
-    assert!(types::is_union(item), "expected union element, got {item:?}");
+    assert!(
+        types::is_union(item),
+        "expected union element, got {item:?}"
+    );
     let DataType::Struct(idle_fields) = wrapped[1].data_type() else {
         panic!("expected Struct, got {:?}", wrapped[1]);
     };
-    assert_eq!(types::literal_value(&idle_fields[0]).as_deref(), Some("idle"));
+    assert_eq!(
+        types::literal_value(&idle_fields[0]).as_deref(),
+        Some("idle")
+    );
 }
 
 #[test]
@@ -155,8 +165,16 @@ fn bake_plan_and_proto_codec_preserve_extension_metadata_on_constants() {
         schema: Arc::new(datafusion::common::DFSchema::empty()),
     }))
     .project(vec![
-        cast_literal(ScalarValue::Utf8View(Some("circle".into())), &lit_field, "lit"),
-        cast_literal(ScalarValue::Utf8View(Some("left".into())), &enum_field, "align"),
+        cast_literal(
+            ScalarValue::Utf8View(Some("circle".into())),
+            &lit_field,
+            "lit",
+        ),
+        cast_literal(
+            ScalarValue::Utf8View(Some("left".into())),
+            &enum_field,
+            "align",
+        ),
         cast_literal(ScalarValue::Null, &union_field, "state"),
         cast_literal(ScalarValue::Null, &arr_field, "states"),
         cast_literal(ScalarValue::Null, &struct_field, "wrapper"),
@@ -170,10 +188,15 @@ fn bake_plan_and_proto_codec_preserve_extension_metadata_on_constants() {
     let baked = bake_plan(plan, &HashMap::new(), &state).expect("bake_plan");
     let codec = PlanCodec::new(Hosts::default().with(host()), vec![]);
     let bytes = codec.encode(&baked).expect("encode");
-    let decoded = codec.decode(&bytes, ctx.task_ctx().as_ref()).expect("decode");
+    let decoded = codec
+        .decode(&bytes, ctx.task_ctx().as_ref())
+        .expect("decode");
 
     let schema = decoded.schema();
-    assert_eq!(types::literal_value(schema.field(0)).as_deref(), Some("circle"));
+    assert_eq!(
+        types::literal_value(schema.field(0)).as_deref(),
+        Some("circle")
+    );
     assert_eq!(
         types::enum_values(schema.field(1)),
         Some(vec!["center".into(), "left".into(), "right".into()])
@@ -186,7 +209,7 @@ fn bake_plan_and_proto_codec_preserve_extension_metadata_on_constants() {
     let DataType::List(item) = schema.field(3).data_type() else {
         panic!("expected List");
     };
-    assert!(types::is_union(&item));
+    assert!(types::is_union(item));
     let DataType::Struct(wrapper_fields) = schema.field(4).data_type() else {
         panic!("expected Struct");
     };

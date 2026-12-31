@@ -192,7 +192,9 @@ pub(crate) fn find_covering_union(values: &[Input]) -> Option<Ty> {
     values
         .iter()
         .map(|v| &v.ty)
-        .filter(|t| matches!(t, Ty::Union(_)) || matches!(t, Ty::Array(el) if matches!(**el, Ty::Union(_))))
+        .filter(|t| {
+            matches!(t, Ty::Union(_)) || matches!(t, Ty::Array(el) if matches!(**el, Ty::Union(_)))
+        })
         .find(|u| values.iter().all(|v| v.cost(u).is_some()))
         .cloned()
 }

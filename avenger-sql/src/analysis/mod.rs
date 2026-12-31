@@ -73,18 +73,17 @@ use datafusion::{
     logical_expr::{Expr, LogicalPlan},
 };
 
+pub use crate::aliases::normalize_default_text;
 pub(crate) use data::StatementTarget;
 pub use events::{EventFacet, EventMark};
 pub use held::{
     reads_new_events, reads_origin, replace_held, scheduled_reads, stream_of, Held, NewEvents,
     ScheduledRows, Tick, PREVIOUS,
 };
-pub use crate::aliases::normalize_default_text;
 pub use model::{
-    match_recognize_part, AliasTemplate, BracedDefaults, BracedFieldDoc, BracedShape,
-    CallArgument, CallForm, CallSignature, Column, ConstructorUse, Definition, EnumValue,
-    FieldBase, MatchRecognizePart, Model, ModuleItem, NameUse, OperatorScope, Place, PlaceKind,
-    RangeVariable,
+    match_recognize_part, AliasTemplate, BracedDefaults, BracedFieldDoc, BracedShape, CallArgument,
+    CallForm, CallSignature, Column, ConstructorUse, Definition, EnumValue, FieldBase,
+    MatchRecognizePart, Model, ModuleItem, NameUse, OperatorScope, Place, PlaceKind, RangeVariable,
 };
 pub(crate) use module::analyze_standard;
 pub use module::{analyze_module, Member, MemberKind, ModuleAnalysis};
@@ -1486,56 +1485,56 @@ impl Analysis {
                 initial.extend(initial_assigned.drain(..));
                 at = Some(statement.index);
                 on = match &statement.plan {
-                        StatementPlan::Variable {
-                            enabled: Some(enabled),
-                            ..
-                        }
-                        | StatementPlan::Insert {
-                            enabled: Some(enabled),
-                            ..
-                        } => {
-                            let enabled = with_rows(&with_tables(enabled, tables)?, &held)?;
-                            holds(
-                                writer::bind_reads(enabled, &initial_selections)?,
-                                &values,
-                                ctx,
-                            )
-                            .await?
-                        }
-                        StatementPlan::Table {
-                            name,
-                            schema,
-                            enabled: Some(enabled),
-                            ..
-                        } => {
-                            // The table of the statement has no row before its first run.
-                            let mut held = held.clone();
-                            held.push(PlannedTable {
-                                before: 0,
-                                provider: std::sync::Arc::new(
-                                    datafusion::datasource::MemTable::try_new(
-                                        schema.clone(),
-                                        vec![vec![]],
-                                    )?,
-                                ),
-                                name: name.clone(),
-                                schema: schema.clone(),
-                                plan: enabled.clone(),
-                                every: Every::Frame,
-                                immediate: false,
-                                enabled: None,
-                                rows: Vec::new(),
-                            });
-                            let enabled = with_rows(&with_tables(enabled, tables)?, &held)?;
-                            holds(
-                                writer::bind_reads(enabled, &initial_selections)?,
-                                &values,
-                                ctx,
-                            )
-                            .await?
-                        }
-                        _ => true,
-                    };
+                    StatementPlan::Variable {
+                        enabled: Some(enabled),
+                        ..
+                    }
+                    | StatementPlan::Insert {
+                        enabled: Some(enabled),
+                        ..
+                    } => {
+                        let enabled = with_rows(&with_tables(enabled, tables)?, &held)?;
+                        holds(
+                            writer::bind_reads(enabled, &initial_selections)?,
+                            &values,
+                            ctx,
+                        )
+                        .await?
+                    }
+                    StatementPlan::Table {
+                        name,
+                        schema,
+                        enabled: Some(enabled),
+                        ..
+                    } => {
+                        // The table of the statement has no row before its first run.
+                        let mut held = held.clone();
+                        held.push(PlannedTable {
+                            before: 0,
+                            provider: std::sync::Arc::new(
+                                datafusion::datasource::MemTable::try_new(
+                                    schema.clone(),
+                                    vec![vec![]],
+                                )?,
+                            ),
+                            name: name.clone(),
+                            schema: schema.clone(),
+                            plan: enabled.clone(),
+                            every: Every::Frame,
+                            immediate: false,
+                            enabled: None,
+                            rows: Vec::new(),
+                        });
+                        let enabled = with_rows(&with_tables(enabled, tables)?, &held)?;
+                        holds(
+                            writer::bind_reads(enabled, &initial_selections)?,
+                            &values,
+                            ctx,
+                        )
+                        .await?
+                    }
+                    _ => true,
+                };
             }
             if let StatementPlan::Clause(plan) = &statement.plan {
                 let writer = writer::PlannedWriter::bind(
@@ -3860,9 +3859,7 @@ impl Pass<'_> {
             qualifiers: Vec::new(),
             definition: None,
             ty: match arg {
-                Expr::Placeholder(placeholder) => {
-                    placeholder.field.as_deref().cloned()
-                }
+                Expr::Placeholder(placeholder) => placeholder.field.as_deref().cloned(),
                 Expr::Cast(cast) => Some(cast.field.as_ref().clone()),
                 _ => None,
             },
@@ -3921,6 +3918,7 @@ impl Pass<'_> {
                 || !self.params.is_empty()
                 || !self.outers.is_empty(),
             aggregates: scope.aggregates,
+            rasterize: scope.aggregates && self.raster_domains.is_some(),
             windows: scope.windows,
             match_recognize,
             expected,
@@ -3935,6 +3933,7 @@ impl Pass<'_> {
             kind,
             columns: kind == model::PlaceKind::ColumnList,
             aggregates: false,
+            rasterize: false,
             windows: false,
             match_recognize: None,
             expected: None,

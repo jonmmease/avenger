@@ -62,13 +62,15 @@ pub(super) const CONDITION: &str = "Pipe CASE condition expression";
 const PER_ROW_REFERENCE: &str = "A per-row CASE takes no input that reads the recursive reference";
 
 /// The error of an `IN` or `EXISTS` of a subquery in a per-row condition.
-pub(super) const PER_ROW_PREDICATE: &str = "A per-row condition of CASE takes no IN or EXISTS of a subquery";
+pub(super) const PER_ROW_PREDICATE: &str =
+    "A per-row condition of CASE takes no IN or EXISTS of a subquery";
 
 /// The error of a subquery of a condition that reads a column of the input.
 const CORRELATED: &str = "CASE runs no condition with a subquery that reads a column of its input";
 
 /// The error of a `CASE` that reads a column of an enclosing query.
-pub(super) const ENCLOSING: &str = "avenger-sql runs no pipe CASE that reads a column of an enclosing query";
+pub(super) const ENCLOSING: &str =
+    "avenger-sql runs no pipe CASE that reads a column of an enclosing query";
 
 /// The error of a read of a range variable of the input after the `CASE`.
 pub(super) const ENDED: &str = "CASE ends the range variables of its input";
@@ -157,10 +159,16 @@ impl Pass<'_> {
             self.place(condition_range, PlaceKind::Filter, &scope, None);
             let planned = self.condition(condition, scope, CONDITION);
             let (t_narrow, f_narrow) = self.extract_narrowings(condition, scope);
-            branch_narrowings.push(super::narrow::Narrowings::intersect(&else_narrow, &t_narrow));
+            branch_narrowings.push(super::narrow::Narrowings::intersect(
+                &else_narrow,
+                &t_narrow,
+            ));
             else_narrow = super::narrow::Narrowings::intersect(&else_narrow, &f_narrow);
             if let Some(planned) = planned {
-                if self.scalar(&planned, condition_range, rows.schema()).is_none() {
+                if self
+                    .scalar(&planned, condition_range, rows.schema())
+                    .is_none()
+                {
                     ok = false;
                 }
                 conditions.push(planned);
@@ -187,10 +195,9 @@ impl Pass<'_> {
                 Body::Pipeline(subpipeline) => {
                     let with_names = self.with_names.len();
                     let branch_frame = match self.narrowing_stack.last() {
-                        Some(top) => super::narrow::Narrowings::intersect(
-                            top,
-                            &branch_narrowings[index],
-                        ),
+                        Some(top) => {
+                            super::narrow::Narrowings::intersect(top, &branch_narrowings[index])
+                        }
                         None => branch_narrowings[index].clone(),
                     };
                     self.narrowing_stack.push(branch_frame);
@@ -228,11 +235,10 @@ impl Pass<'_> {
         // Validate WHEN conditions directly so disallowed volatile expressions (e.g. RAND()) are
         // still rejected even when all branches fold to identical expressions.
         for cond in &conditions {
-            if let Ok(check) = LogicalPlanBuilder::from(
-                base_rows.plan.clone().unwrap_or_else(|| input.clone()),
-            )
-            .filter(cond.clone())
-            .and_then(|b| b.build())
+            if let Ok(check) =
+                LogicalPlanBuilder::from(base_rows.plan.clone().unwrap_or_else(|| input.clone()))
+                    .filter(cond.clone())
+                    .and_then(|b| b.build())
             {
                 if let Err(reason) = super::streams::check_ops(&check) {
                     self.error(at, reason);
@@ -309,7 +315,8 @@ impl Pass<'_> {
                     ));
                     crate::library::conditional::preserve_case_field(case_expr, ty, plan.schema())
                 };
-                proj_exprs.push(value.alias_qualified(Some(qualifier.clone()), output_name(col_idx)));
+                proj_exprs
+                    .push(value.alias_qualified(Some(qualifier.clone()), output_name(col_idx)));
             }
             LogicalPlanBuilder::from(plan).project(proj_exprs)?.build()
         })();
@@ -353,7 +360,10 @@ impl Pass<'_> {
             self.place(condition_range, PlaceKind::Filter, &scope, None);
             let planned = self.condition(condition, scope, CONDITION);
             let (t_narrow, f_narrow) = self.extract_narrowings(condition, scope);
-            branch_narrowings.push(super::narrow::Narrowings::intersect(&else_narrow, &t_narrow));
+            branch_narrowings.push(super::narrow::Narrowings::intersect(
+                &else_narrow,
+                &t_narrow,
+            ));
             else_narrow = super::narrow::Narrowings::intersect(&else_narrow, &f_narrow);
             let scalar = planned
                 .as_ref()
@@ -451,10 +461,9 @@ impl Pass<'_> {
                 Body::Pipeline(subpipeline) => {
                     let with_names = self.with_names.len();
                     let branch_frame = match self.narrowing_stack.last() {
-                        Some(top) => super::narrow::Narrowings::intersect(
-                            top,
-                            &branch_narrowings[index],
-                        ),
+                        Some(top) => {
+                            super::narrow::Narrowings::intersect(top, &branch_narrowings[index])
+                        }
                         None => branch_narrowings[index].clone(),
                     };
                     self.narrowing_stack.push(branch_frame);
@@ -716,7 +725,11 @@ impl Pass<'_> {
 
     /// Whether the branches have the same names of columns, in the same order, with an error at
     /// the first branch that differs from the first.
-    pub(super) fn same_names(&mut self, branches: &[(Rows, TextRange)], implicit: Option<TextRange>) -> bool {
+    pub(super) fn same_names(
+        &mut self,
+        branches: &[(Rows, TextRange)],
+        implicit: Option<TextRange>,
+    ) -> bool {
         let first = &branches[0].0.columns;
         for (index, (branch, at)) in branches.iter().enumerate().skip(1) {
             let n = index + 1;
@@ -795,9 +808,11 @@ impl Pass<'_> {
             let mut observed = Vec::new();
             let mut arrows = Vec::new();
             for (branch, _) in branches {
-                let field = branch
-                    .schema()
-                    .and_then(|s| s.field_from_column(&branch.columns[index].column).ok().cloned())?;
+                let field = branch.schema().and_then(|s| {
+                    s.field_from_column(&branch.columns[index].column)
+                        .ok()
+                        .cloned()
+                })?;
                 let arrow = field.data_type().clone();
                 arrows.push(arrow.clone());
                 match Ty::of_field(&field) {
@@ -819,9 +834,9 @@ impl Pass<'_> {
                     types.push((ty, arrow));
                 }
                 None => {
-                    if let Some(end) = implicit
-                        .filter(|_| case_column_supertype(&observed[..observed.len() - 1]).is_some())
-                    {
+                    if let Some(end) = implicit.filter(|_| {
+                        case_column_supertype(&observed[..observed.len() - 1]).is_some()
+                    }) {
                         self.error(end, format!("Omitting ELSE passes through the input. Add an ELSE with a compatible type for {what}"));
                         return None;
                     }
@@ -1145,9 +1160,7 @@ pub(super) fn collapse_linear_branch(plan: &LogicalPlan) -> Result<(Option<Expr>
                 .collect::<Result<Vec<_>>>()?;
             Ok((child_filter, exprs))
         }
-        _ => datafusion::common::plan_err!(
-            "Only row-local expressions can define a stream."
-        ),
+        _ => datafusion::common::plan_err!("Only row-local expressions can define a stream."),
     }
 }
 

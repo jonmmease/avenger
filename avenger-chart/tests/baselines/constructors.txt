@@ -59,7 +59,7 @@ track(value, length, fr, max)
   length: number
   fr: number
   max: number
-resolve(x, y, theta, radius, color, fill, stroke, opacity, fill_opacity, stroke_opacity, stroke_width, stroke_dasharray, size, shape, angle, pattern, projection)
+resolve(x, y, theta, radius, color, fill, stroke, opacity, fill_opacity, stroke_opacity, stroke_width, stroke_dasharray, size, shape, angle, pattern, weight, projection)
   x: one of shared, independent
   y: one of shared, independent
   theta: one of shared, independent
@@ -76,6 +76,7 @@ resolve(x, y, theta, radius, color, fill, stroke, opacity, fill_opacity, stroke_
   shape: one of shared, independent
   angle: one of shared, independent
   pattern: one of shared, independent
+  weight: one of shared, independent
   projection: one of shared, independent
 tool(value, navigate, tooltip, select)
   value (positional): one of navigate, tooltip
@@ -88,14 +89,15 @@ select(selection, type, scope, modes, throttle)
   scope: array of string
   modes: array of string
   throttle: integer
-lasso_select(channels, keyed)
-  channels: array of one of x, y, x2, y2, theta, radius, theta2, radius2, longitude, latitude, longitude2, latitude2, geometry, text, image, path, color, fill, stroke, opacity, fill_opacity, stroke_opacity, stroke_width, stroke_dasharray, size, shape, angle, pattern, font_weight, font_style, width, height, order
+lasso_select(channels, keyed, cell)
+  channels: array of one of x, y, x2, y2, theta, radius, theta2, radius2, longitude, latitude, longitude2, latitude2, geometry, text, image, path, color, fill, stroke, opacity, fill_opacity, stroke_opacity, stroke_width, stroke_dasharray, size, shape, angle, pattern, font_weight, font_style, width, height, order, raster, weight
   keyed: Boolean
+  cell: number
 point_select(channels, toggle)
-  channels: array of one of x, y, x2, y2, theta, radius, theta2, radius2, longitude, latitude, longitude2, latitude2, geometry, text, image, path, color, fill, stroke, opacity, fill_opacity, stroke_opacity, stroke_width, stroke_dasharray, size, shape, angle, pattern, font_weight, font_style, width, height, order
+  channels: array of one of x, y, x2, y2, theta, radius, theta2, radius2, longitude, latitude, longitude2, latitude2, geometry, text, image, path, color, fill, stroke, opacity, fill_opacity, stroke_opacity, stroke_width, stroke_dasharray, size, shape, angle, pattern, font_weight, font_style, width, height, order, raster, weight
   toggle: Boolean
 interval_select(channels, cell)
-  channels: array of one of x, y, x2, y2, theta, radius, theta2, radius2, longitude, latitude, longitude2, latitude2, geometry, text, image, path, color, fill, stroke, opacity, fill_opacity, stroke_opacity, stroke_width, stroke_dasharray, size, shape, angle, pattern, font_weight, font_style, width, height, order
+  channels: array of one of x, y, x2, y2, theta, radius, theta2, radius2, longitude, latitude, longitude2, latitude2, geometry, text, image, path, color, fill, stroke, opacity, fill_opacity, stroke_opacity, stroke_width, stroke_dasharray, size, shape, angle, pattern, font_weight, font_style, width, height, order, raster, weight
   cell: number
 tooltip(nearest, max_radius, metric, title, fields, anchor, hide_swatch, modes)
   nearest: Boolean
@@ -116,7 +118,7 @@ tooltip_title(column, format, markup)
   format: format pattern
   markup: Typst markup
 navigate(channels, modes)
-  channels: array of one of x, y, x2, y2, theta, radius, theta2, radius2, longitude, latitude, longitude2, latitude2, geometry, text, image, path, color, fill, stroke, opacity, fill_opacity, stroke_opacity, stroke_width, stroke_dasharray, size, shape, angle, pattern, font_weight, font_style, width, height, order
+  channels: array of one of x, y, x2, y2, theta, radius, theta2, radius2, longitude, latitude, longitude2, latitude2, geometry, text, image, path, color, fill, stroke, opacity, fill_opacity, stroke_opacity, stroke_width, stroke_dasharray, size, shape, angle, pattern, font_weight, font_style, width, height, order, raster, weight
   modes: array of string
 attribution(credits, orient, text_align, separator, separator_space, font_family, font_size, font_weight, color, line_gap, background, border_color, border_radius, padding)
   credits: array of Typst markup
@@ -276,7 +278,7 @@ domain_pin(value, position)
   position (required): one of low, mid, high
 selection_domain(selection, channel, fallback)
   selection (required): string
-  channel (required): one of x, y, x2, y2, theta, radius, theta2, radius2, longitude, latitude, longitude2, latitude2, geometry, text, image, path, color, fill, stroke, opacity, fill_opacity, stroke_opacity, stroke_width, stroke_dasharray, size, shape, angle, pattern, font_weight, font_style, width, height, order
+  channel (required): one of x, y, x2, y2, theta, radius, theta2, radius2, longitude, latitude, longitude2, latitude2, geometry, text, image, path, color, fill, stroke, opacity, fill_opacity, stroke_opacity, stroke_width, stroke_dasharray, size, shape, angle, pattern, font_weight, font_style, width, height, order, raster, weight
   fallback: Boolean -> explicit; integer -> explicit; float -> explicit; string -> explicit; array -> explicit; struct -> explicit; other -> explicit; fallback(...)
 custom_scale(name, options)
   name (positional, required): string
@@ -511,17 +513,6 @@ facet_wrap(chart, key, id, resolve, min_column_width, max_columns, row_height, g
   facet: Boolean -> display; facet(...)
   classes: array of string
   role: string
-text_input(target, submissions, placeholder, update, clear_on_submit, initial_text, autofocus, id, title, width, orient, classes)
-  placeholder: string
-  update: one of input, submit
-  clear_on_submit: Boolean
-  initial_text: string
-  autofocus: Boolean
-  id: string
-  title: Boolean -> display; Typst markup -> text; title(...)
-  width: number
-  orient: one of bottom, top, left, right
-  classes: array of string
 lifts
   Axis.display
   CustomProjection.name

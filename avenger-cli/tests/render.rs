@@ -951,14 +951,20 @@ fn component_default_css_renders_and_missing_module_css_reports_on_module() {
         "IMPORT MODULE team.ui; FROM one_row |> SELECT ui.badge() AS chart;\n",
     )
     .unwrap();
-    let (status, stdout, stderr) =
-        avenger(&root, &["render", "charts/use_badge.av.sql", "-o", "badge.svg"]);
+    let (status, stdout, stderr) = avenger(
+        &root,
+        &["render", "charts/use_badge.av.sql", "-o", "badge.svg"],
+    );
     assert_eq!(status, 0, "{stdout}{stderr}");
     let svg = std::fs::read_to_string(root.join("badge.svg")).unwrap();
     assert!(svg.contains("#00aa55") || svg.contains("00aa55"), "{svg}");
 
     // Author CSS overrides component default CSS.
-    std::fs::write(root.join("styles/override.css"), "mark { fill: #cc0000; }\n").unwrap();
+    std::fs::write(
+        root.join("styles/override.css"),
+        "mark { fill: #cc0000; }\n",
+    )
+    .unwrap();
     std::fs::write(
         root.join("charts/use_badge_override.av.sql"),
         "IMPORT STYLESHEET 'override.css'; IMPORT MODULE team.ui; FROM one_row |> SELECT ui.badge() AS chart;\n",

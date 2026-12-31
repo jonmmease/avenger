@@ -323,7 +323,8 @@ impl Pass<'_> {
                             rest_refs[0].syntax().text_range(),
                         )?;
                         for (field, name_ref) in rest_names[1..].iter().zip(rest_refs[1..].iter()) {
-                            next = pass.field(next, field, name_ref.syntax().text_range(), scope)?;
+                            next =
+                                pass.field(next, field, name_ref.syntax().text_range(), scope)?;
                         }
                         return Some(next);
                     }

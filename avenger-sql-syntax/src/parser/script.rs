@@ -1684,8 +1684,8 @@ impl Parser<'_> {
             return;
         }
         loop {
-            let named = self.at_ident()
-                && !matches!(self.nth(1), DOT | COMMA | GT | L_PAREN | LT | BIT_OR);
+            let named =
+                self.at_ident() && !matches!(self.nth(1), DOT | COMMA | GT | L_PAREN | LT | BIT_OR);
             let field = self.start();
             if self.keyword_at(0, "COLUMN") && self.nth(1) == L_PAREN {
                 self.column_alias();

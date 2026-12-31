@@ -7,12 +7,12 @@ title: Independent event readers
 CREATE COMPONENT failed_count()
 BEGIN
     DECLARE held INT64 DEFAULT 0;
-    CREATE EVENT STREAM presses AS (
+    CREATE STREAM presses AS (
         FROM avenger.events
         |> WHERE event.type = 'click'
         |> SELECT CAST(event.type AS INT64) AS invalid
     );
-    SET held = held + (FROM NEW_EVENTS(presses) |> AGGREGATE COUNT(*));
+    SET held = avenger.previous.held + (FROM STREAM_NEW(presses) |> AGGREGATE COUNT(*));
     FROM one_row
     |> AGGREGATE mark_text(text => CONCAT('Held ', CAST(held AS STRING)), width => 240, height => 80) AS chart;
 END;
@@ -24,7 +24,7 @@ FROM one_row |> SELECT failed_count(id => 'broken') AS chart
 CREATE COMPONENT gesture_count()
 BEGIN
     DECLARE transitions INT64 DEFAULT 0;
-    CREATE EVENT STREAM phases AS (
+    CREATE STREAM phases AS (
         FROM avenger.events
         |> WHERE event.type IN ('mouse_down', 'mouse_up')
         |> SELECT event.type AS type
@@ -34,8 +34,8 @@ BEGIN
             DEFINE press AS type = 'mouse_down', release AS type = 'mouse_up'
         )
     );
-    CREATE EVENT STREAM starts AS (FROM phases |> WHERE phase = 'press' |> SELECT seq);
-    CREATE EVENT STREAM pairs AS (
+    CREATE STREAM starts AS (FROM phases |> WHERE phase = 'press' |> SELECT seq);
+    CREATE STREAM pairs AS (
         FROM phases
         |> MATCH_RECOGNIZE(
             MEASURES FIRST(seq) AS began
@@ -43,8 +43,8 @@ BEGIN
             DEFINE a AS phase = 'press', b AS phase = 'release'
         )
     );
-    CREATE EVENT STREAM changes AS (FROM MERGE_EVENTS(starts, pairs));
-    SET transitions = transitions + (FROM NEW_EVENTS(changes) |> AGGREGATE COUNT(*));
+    CREATE STREAM changes AS (FROM STREAM_MERGE(starts, pairs));
+    SET transitions = avenger.previous.transitions + (FROM STREAM_NEW(changes) |> AGGREGATE COUNT(*));
     FROM one_row
     |> AGGREGATE mark_text(text => CONCAT('Transitions ', CAST(transitions AS STRING)), width => 240, height => 80) AS chart;
 END;

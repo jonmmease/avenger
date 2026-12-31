@@ -9,9 +9,7 @@ use avenger_sql::{
         match_recognize_part, BracedDefaults, BracedFieldDoc, Column, Definition, OperatorScope,
         Place, PlaceKind, RangeVariable,
     },
-    data::{
-        options_description, Compression, DefinitionKind, FileOption, Format, OptionType,
-    },
+    data::{options_description, Compression, DefinitionKind, FileOption, Format, OptionType},
     library::{entry, Arity, Family, FormArg, Function, FunctionKind, Need, Over},
     types::{field_name, googlesql_name},
 };
@@ -1199,7 +1197,8 @@ impl Document {
                 context.alias(ty_ref.field.as_ref(), None)
             } else {
                 matches!(context, AliasContext::Any | AliasContext::Constructor)
-                    && (context != AliasContext::Constructor || ty_ref.expansion.contains("STRUCT<"))
+                    && (context != AliasContext::Constructor
+                        || ty_ref.expansion.contains("STRUCT<"))
             };
             if !fits {
                 continue;
@@ -1214,8 +1213,7 @@ impl Document {
                     "{}{} AS {}",
                     ty_ref.short_name, ty_ref.parameters, ty_ref.expansion
                 )),
-                documentation: (!ty_ref.description.is_empty())
-                    .then(|| ty_ref.description.clone()),
+                documentation: (!ty_ref.description.is_empty()).then(|| ty_ref.description.clone()),
             });
         }
     }
@@ -2251,7 +2249,12 @@ impl Document {
             return;
         }
         for name in params {
-            items.simple(name, CompletionKind::Variable, Some("TOOLS".to_string()), rank::ARGUMENT);
+            items.simple(
+                name,
+                CompletionKind::Variable,
+                Some("TOOLS".to_string()),
+                rank::ARGUMENT,
+            );
         }
         for helper in ["plot_tools", "layer_tools"] {
             if let Some(function) = self.library.get(helper) {
@@ -2353,7 +2356,9 @@ impl Document {
     /// library, or a comparison operand against a string-enum or tagged-union discriminant, the
     /// values of the set that its parameter or peer expression takes.
     fn enum_values(&self, string: &SyntaxToken, items: &mut Items) {
-        if let Some(peer) = comparison_peer_for_node(&string.parent().unwrap_or_else(|| self.root())) {
+        if let Some(peer) =
+            comparison_peer_for_node(&string.parent().unwrap_or_else(|| self.root()))
+        {
             if self.push_expr_enum_values(&peer, items) {
                 return;
             }
@@ -2443,15 +2448,16 @@ impl Document {
             ast::Expr::FieldExpr(f) => f.name_ref(),
             _ => return None,
         }?;
-        let field = model
-            .name_at(name_ref.range().start())
-            .and_then(|usage| match &usage.definition {
-                Definition::Column(col) => col.ty.as_ref(),
-                Definition::Variable { ty, .. }
-                | Definition::Field { ty, .. }
-                | Definition::Constant { ty, .. } => ty.as_ref(),
-                _ => None,
-            });
+        let field =
+            model
+                .name_at(name_ref.range().start())
+                .and_then(|usage| match &usage.definition {
+                    Definition::Column(col) => col.ty.as_ref(),
+                    Definition::Variable { ty, .. }
+                    | Definition::Field { ty, .. }
+                    | Definition::Constant { ty, .. } => ty.as_ref(),
+                    _ => None,
+                });
         if let Some(ty) = field.and_then(Ty::of_field) {
             if let Some(values) = string_enum_values(&ty) {
                 return Some(values);
@@ -2526,10 +2532,9 @@ impl Document {
                     n.eq_ignore_ascii_case(&fname)
                         && match t {
                             Ty::StringLiteral(s) => s == &val,
-                            Ty::Union(vs) if t.is_string_enum() => {
-                                vs.iter()
-                                    .any(|v| matches!(v, Ty::StringLiteral(s) if s == &val))
-                            }
+                            Ty::Union(vs) if t.is_string_enum() => vs
+                                .iter()
+                                .any(|v| matches!(v, Ty::StringLiteral(s) if s == &val)),
                             _ => true,
                         }
                 })
@@ -2577,7 +2582,9 @@ impl Document {
                         return if base_variants.len() == 1 {
                             Some(Ty::Struct(base_variants.pop().unwrap()))
                         } else {
-                            Some(Ty::Union(base_variants.into_iter().map(Ty::Struct).collect()))
+                            Some(Ty::Union(
+                                base_variants.into_iter().map(Ty::Struct).collect(),
+                            ))
                         };
                     }
                     cur = parent;
@@ -2593,13 +2600,11 @@ impl Document {
                     continue;
                 }
                 SyntaxKind::MATCH_ARM | SyntaxKind::PIPE_MATCH_ARM => {
-                    let scrutinee = parent
-                        .parent()
-                        .and_then(|m| {
-                            ast::MatchExpr::cast(m.clone())
-                                .and_then(|e| e.scrutinee())
-                                .or_else(|| ast::PipeMatch::cast(m).and_then(|e| e.scrutinee()))
-                        })?;
+                    let scrutinee = parent.parent().and_then(|m| {
+                        ast::MatchExpr::cast(m.clone())
+                            .and_then(|e| e.scrutinee())
+                            .or_else(|| ast::PipeMatch::cast(m).and_then(|e| e.scrutinee()))
+                    })?;
                     let target_expr = if let (Some(idx), ast::Expr::TupleExpr(t)) =
                         (tuple_idx, scrutinee.clone())
                     {
@@ -2610,10 +2615,11 @@ impl Document {
                     let mut ty = self.expr_ty_for_completion(&target_expr)?;
                     for fname in field_chain.iter().rev() {
                         ty = match ty {
-                            Ty::Struct(fs) => fs
-                                .into_iter()
-                                .find(|(n, _)| n.eq_ignore_ascii_case(fname))?
-                                .1,
+                            Ty::Struct(fs) => {
+                                fs.into_iter()
+                                    .find(|(n, _)| n.eq_ignore_ascii_case(fname))?
+                                    .1
+                            }
                             Ty::Union(vs) => vs.into_iter().find_map(|v| match v {
                                 Ty::Struct(fs) => fs
                                     .into_iter()
@@ -2793,11 +2799,7 @@ impl Document {
 
     /// The parameters of a temporary function called by `call` at `at`, skipping the table
     /// parameter bound by a pipe `CALL`.
-    fn temporary_parameters(
-        &self,
-        call: &SyntaxNode,
-        at: Offset,
-    ) -> Option<Vec<ast::Parameter>> {
+    fn temporary_parameters(&self, call: &SyntaxNode, at: Offset) -> Option<Vec<ast::Parameter>> {
         if (self.called(call)).is_some_and(|called| called.fills.is_some()) {
             return None;
         }
@@ -4339,11 +4341,11 @@ fn filter_union_struct_variant_indices(
     }
 }
 
-fn union_field_doc<'a>(
-    defaults: &'a BracedDefaults,
+fn union_field_doc(
+    defaults: &BracedDefaults,
     variant_idx: usize,
     field_idx: usize,
-) -> Option<&'a BracedFieldDoc> {
+) -> Option<&BracedFieldDoc> {
     let vdef = match defaults {
         BracedDefaults::Union(vs) => vs.get(variant_idx)?,
         _ => return None,
@@ -4438,7 +4440,10 @@ fn union_constructor_fields(
             let doc = union_field_doc(defaults, vi, fi);
             let def = doc.and_then(|d| d.default.clone());
             let desc = doc.and_then(|d| d.description.clone());
-            if let Some(entry) = merged.iter_mut().find(|m| m.name.eq_ignore_ascii_case(name)) {
+            if let Some(entry) = merged
+                .iter_mut()
+                .find(|m| m.name.eq_ignore_ascii_case(name))
+            {
                 if !entry.tys.contains(&ty_str) {
                     entry.tys.push(ty_str);
                 }
@@ -4491,7 +4496,9 @@ fn braced_fields_from_ty(
                 fs.iter()
                     .enumerate()
                     .map(|(i, (k, t))| {
-                        let doc = fdefs.and_then(|ds| ds.get(i)).and_then(|(_, d, _)| d.as_ref());
+                        let doc = fdefs
+                            .and_then(|ds| ds.get(i))
+                            .and_then(|(_, d, _)| d.as_ref());
                         ConstructorField {
                             name: k.clone(),
                             ty: t.to_string(),
@@ -4528,10 +4535,8 @@ fn collect_pattern_binding_names(pat: &ast::Pattern, out: &mut Vec<ast::Name>) {
                 if let ast::StructPatternEntry::StructPatternField(fe) = entry {
                     if let Some(sub) = fe.pattern() {
                         collect_pattern_binding_names(&sub, out);
-                    } else if let Some(name) = fe
-                        .alias()
-                        .and_then(|a| a.name())
-                        .or_else(|| fe.name())
+                    } else if let Some(name) =
+                        fe.alias().and_then(|a| a.name()).or_else(|| fe.name())
                     {
                         out.push(name);
                     }
@@ -4673,7 +4678,10 @@ pub(crate) fn constructor_shape(
                                         .enumerate()
                                         .find(|(_, (k, _))| k.eq_ignore_ascii_case(&name))
                                         .map(|(fi, (_, t))| {
-                                            Shape::Pattern(t, struct_child_defaults(&inner_defs, fi))
+                                            Shape::Pattern(
+                                                t,
+                                                struct_child_defaults(&inner_defs, fi),
+                                            )
                                         }),
                                     Shape::Data(ref inner_field, inner_defs) => {
                                         struct_field_list(inner_field).and_then(|inner| {
@@ -4720,7 +4728,9 @@ pub(crate) fn constructor_shape(
                 fs.iter()
                     .enumerate()
                     .map(|(i, f)| {
-                        let doc = fdefs.and_then(|ds| ds.get(i)).and_then(|(_, d, _)| d.as_ref());
+                        let doc = fdefs
+                            .and_then(|ds| ds.get(i))
+                            .and_then(|(_, d, _)| d.as_ref());
                         ConstructorField {
                             name: f.name().clone(),
                             ty: field_name(f),

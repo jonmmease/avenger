@@ -1718,9 +1718,10 @@ fn component_origin_ranks_between_base_and_user_and_inline() {
     assert_eq!(hex(s[mark].color(Property::Stroke)), "#aa0000");
 
     // Author stylesheet overrides :root custom property AND wins over high-specificity component rule.
-    let author_table = base_table
-        .clone()
-        .with_author(sheet(":root { --accent: #00aa00; } mark { stroke: #0000aa; }"), Env::new());
+    let author_table = base_table.clone().with_author(
+        sheet(":root { --accent: #00aa00; } mark { stroke: #0000aa; }"),
+        Env::new(),
+    );
     let s = styles(&author_table, &tree, &theme_host);
     assert_eq!(hex(s[mark].color(Property::Fill)), "#00aa00");
     assert_eq!(hex(s[mark].color(Property::Stroke)), "#0000aa");
@@ -1735,7 +1736,9 @@ fn component_origin_ranks_between_base_and_user_and_inline() {
     assert_eq!(hex(s[mark].color(Property::Stroke)), "#ff00ff");
 
     // std:reset.css in Author clears normal component defaults.
-    let reset_table = base_table.clone().with_author(table::reset().clone(), Env::new());
+    let reset_table = base_table
+        .clone()
+        .with_author(table::reset().clone(), Env::new());
     let s = styles(&reset_table, &tree, &HostInputs::default());
     assert_eq!(s[mark].keyword(Property::Fill), Some("auto"));
 }
@@ -1772,7 +1775,10 @@ fn component_forced_colors_important_and_adjust_none() {
 
     let table = StyleTable::new()
         .with_component(comp_sheet, Env::new())
-        .with_author(sheet("mark[role=face] { fill: #cc0000 !important; }"), Env::new());
+        .with_author(
+            sheet("mark[role=face] { fill: #cc0000 !important; }"),
+            Env::new(),
+        );
 
     let forced_host = HostInputs {
         preferences: Preferences {
@@ -1922,7 +1928,10 @@ fn component_and_module_scope_isolation_tools_local_and_import_propagation() {
     let s = styles(&table, &tree, &HostInputs::sized(400.0, 300.0));
     // Cross-module isolation: mod.a matches mod.a, not mod.b.
     assert_eq!(hex(s[mark_a].color(Property::Fill)), "#00aa00");
-    assert_ne!(s[mark_b].color(Property::Fill), s[mark_a].color(Property::Fill));
+    assert_ne!(
+        s[mark_b].color(Property::Fill),
+        s[mark_a].color(Property::Fill)
+    );
     // Script-local component stylesheet matches only when [module] is absent.
     assert_eq!(hex(s[mark_local].color(Property::Fill)), "#aa00aa");
     // Tool stylesheet targets tool[module="mod.a"][type="cross"].

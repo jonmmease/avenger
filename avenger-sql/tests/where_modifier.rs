@@ -7,7 +7,7 @@ mod pass;
 
 use std::sync::Arc;
 
-use avenger_chart::{Chart, Decode, charts_from_arrow};
+use avenger_chart::{charts_from_arrow, Chart, Decode};
 use avenger_chart_datafusion::codec::{Hosts, PlanCodec};
 use avenger_selection::{Clause, Condition, Resolution, SelectionState};
 use avenger_sql::{

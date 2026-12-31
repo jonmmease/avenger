@@ -109,11 +109,9 @@ pub(super) fn table(
     let mut text = Vec::new();
     if let Some(first) = batches.first() {
         let (schema, formatted) = display_union_batches(&first.schema(), shown)?;
-        let pretty = datafusion::arrow::util::pretty::pretty_format_batches_with_schema(
-            schema,
-            &formatted,
-        )
-        .map_err(|e| e.to_string())?;
+        let pretty =
+            datafusion::arrow::util::pretty::pretty_format_batches_with_schema(schema, &formatted)
+                .map_err(|e| e.to_string())?;
         text.push(pretty.to_string());
     }
     if let Some(hint) = hint {
@@ -528,7 +526,11 @@ mod tests {
         let idle_col: ArrayRef = Arc::new(
             StructArray::try_new(
                 idle_fields.clone(),
-                vec![Arc::new(StringViewArray::from(vec![Some("idle"), None, None]))],
+                vec![Arc::new(StringViewArray::from(vec![
+                    Some("idle"),
+                    None,
+                    None,
+                ]))],
                 Some(NullBuffer::from(vec![true, false, false])),
             )
             .unwrap(),
@@ -584,9 +586,10 @@ mod tests {
         let DataType::Struct(u_fields) = union_field.data_type() else {
             unreachable!()
         };
-        let u_fields: Fields = std::iter::once(Arc::new(u_fields[0].as_ref().clone().with_nullable(true)))
-            .chain(u_fields.iter().skip(1).cloned())
-            .collect();
+        let u_fields: Fields =
+            std::iter::once(Arc::new(u_fields[0].as_ref().clone().with_nullable(true)))
+                .chain(u_fields.iter().skip(1).cloned())
+                .collect();
         let union_field = Field::new("item", DataType::Struct(u_fields.clone()), true)
             .with_metadata(union_field.metadata().clone());
         let DataType::Struct(anon_fields) = u_fields[1].data_type() else {
@@ -660,10 +663,13 @@ mod tests {
             vec![union_field, list_field, lv_field],
             meta,
         ));
-        let batch = RecordBatch::try_new(schema.clone(), vec![edge_union, list_arr, lv_arr])
-            .unwrap();
+        let batch =
+            RecordBatch::try_new(schema.clone(), vec![edge_union, list_arr, lv_arr]).unwrap();
         let (out_schema, out_batches) = display_union_batches(&schema, &[batch]).unwrap();
-        assert_eq!(out_schema.metadata().get("k").map(String::as_str), Some("v"));
+        assert_eq!(
+            out_schema.metadata().get("k").map(String::as_str),
+            Some("v")
+        );
         let u_col = out_batches[0].column(0).as_string::<i32>();
         assert_eq!(u_col.value(0), "STRUCT(7)");
         assert_eq!(u_col.value(1), "NULL");

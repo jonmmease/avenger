@@ -2,11 +2,7 @@
 //! bare type patterns, `AS` bindings, tuple patterns, or-patterns, literals, `NULL`, and `_`.
 
 use super::{CompletedMarker, Parser};
-use crate::{
-    diagnostic::DiagnosticCode,
-    NameRole,
-    SyntaxKind::*,
-};
+use crate::{diagnostic::DiagnosticCode, NameRole, SyntaxKind::*};
 
 impl Parser<'_> {
     /// Parse a value pattern: `p1 | p2 | ... [AS <name>]`.
@@ -98,7 +94,7 @@ impl Parser<'_> {
                 WILDCARD_PATTERN
             }
             WORD if matches!(self.nth(1), STRING | BYTES)
-                && super::expr::is_typed_literal_keyword(&self.nth_text(0)) =>
+                && super::expr::is_typed_literal_keyword(self.nth_text(0)) =>
             {
                 let tl = self.start();
                 self.bump_keyword();

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use arrow::array::{ArrayRef, Float64Array, Int64Array, ListArray, RecordBatch, StringArray};
 use arrow::buffer::OffsetBuffer;
 use arrow::datatypes::{DataType, Field, Schema};
-use avenger_chart::{Chart, Decode, charts_from_arrow, layer::LayerRef, proto};
+use avenger_chart::{charts_from_arrow, layer::LayerRef, proto, Chart, Decode};
 use avenger_sql::catalog::MemoryCatalog;
 use datafusion::datasource::MemTable;
 use datafusion::prelude::SessionContext;

@@ -71,6 +71,35 @@ pub(super) fn order_scope_statements(stmts: &[ast::Stmt]) -> Vec<ast::Stmt> {
     let mut updates = Vec::new();
     let mut queries = Vec::new();
 
+    // Names introduced by declarations/relations in this scope; functions that
+    // reference any of them must be ordered after them in `defs`.
+    let mut deferred_names = std::collections::HashSet::new();
+    for stmt in stmts {
+        match stmt {
+            ast::Stmt::DeclareStmt(d) => {
+                for n in d.names().filter_map(|n| n.text()) {
+                    deferred_names.insert(n.to_ascii_lowercase());
+                }
+            }
+            ast::Stmt::CreateStreamStmt(s) => {
+                if let Some(n) = s.path().and_then(|p| p.names()) {
+                    deferred_names.insert(n.join(".").to_ascii_lowercase());
+                }
+            }
+            ast::Stmt::CreateViewStmt(v) => {
+                if let Some(n) = v.name_path().and_then(|p| p.names()) {
+                    deferred_names.insert(n.join(".").to_ascii_lowercase());
+                }
+            }
+            ast::Stmt::CreateTableStmt(t) => {
+                if let Some(n) = t.name_path().and_then(|p| p.names()) {
+                    deferred_names.insert(n.join(".").to_ascii_lowercase());
+                }
+            }
+            _ => {}
+        }
+    }
+
     for stmt in stmts {
         match stmt {
             ast::Stmt::ImportStmt(_)
@@ -81,8 +110,16 @@ pub(super) fn order_scope_statements(stmts: &[ast::Stmt]) -> Vec<ast::Stmt> {
             | ast::Stmt::LoadDataStmt(_)
             | ast::Stmt::AlterTableStmt(_)
             | ast::Stmt::AlterViewStmt(_)
-            | ast::Stmt::CreateConstantStmt(_)
-            | ast::Stmt::CreateFunctionStmt(_) => setup.push(stmt.clone()),
+            | ast::Stmt::CreateConstantStmt(_) => setup.push(stmt.clone()),
+            ast::Stmt::CreateFunctionStmt(f) => {
+                let mut refs = syntactic_path_refs(f.syntax());
+                refs.extend(syntactic_relation_refs(f.syntax()));
+                if refs.iter().any(|r| deferred_names.contains(r)) {
+                    defs.push(stmt.clone());
+                } else {
+                    setup.push(stmt.clone());
+                }
+            }
             ast::Stmt::CreateComponentStmt(_) => components.push(stmt.clone()),
             ast::Stmt::DeclareStmt(d) if crate::data::declares_selection(d) => {
                 selections.push(stmt.clone())
@@ -122,6 +159,11 @@ pub(super) fn order_scope_statements(stmts: &[ast::Stmt]) -> Vec<ast::Stmt> {
                 .names()
                 .filter_map(|n| n.text().map(|t| t.to_ascii_lowercase()))
                 .collect(),
+            ast::Stmt::CreateFunctionStmt(f) => f
+                .path()
+                .and_then(|p| p.names())
+                .map(|n| vec![n.join(".").to_ascii_lowercase()])
+                .unwrap_or_default(),
             ast::Stmt::CreateStreamStmt(s) => s
                 .path()
                 .and_then(|p| p.names())
@@ -144,6 +186,11 @@ pub(super) fn order_scope_statements(stmts: &[ast::Stmt]) -> Vec<ast::Stmt> {
                 .expr()
                 .map(|e| syntactic_path_refs(e.syntax()))
                 .unwrap_or_default(),
+            ast::Stmt::CreateFunctionStmt(f) => {
+                let mut refs = syntactic_path_refs(f.syntax());
+                refs.extend(syntactic_relation_refs(f.syntax()));
+                refs
+            }
             ast::Stmt::CreateStreamStmt(s) => s
                 .query()
                 .map(|q| {

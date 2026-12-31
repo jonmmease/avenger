@@ -277,7 +277,12 @@ fn the_model_resolves_each_name_to_its_definition() {
     // Each operator records its input, its range variables and its output, with their types.
     let select = analysis.model.operators.last().unwrap();
     let output: Vec<(&str, Option<&DataType>)> = (select.output.iter())
-        .map(|column| (column.name.as_str(), column.ty.as_ref()))
+        .map(|column| {
+            (
+                column.name.as_str(),
+                column.ty.as_ref().map(Field::data_type),
+            )
+        })
         .collect();
     assert_eq!(
         output,
@@ -349,7 +354,12 @@ fn an_operator_with_an_error_keeps_the_names_after_it() {
     // The operators after the error see `z` and `x`, without types.
     let last = analysis.model.operators.last().unwrap();
     let output: Vec<(&str, Option<&DataType>)> = (last.output.iter())
-        .map(|column| (column.name.as_str(), column.ty.as_ref()))
+        .map(|column| {
+            (
+                column.name.as_str(),
+                column.ty.as_ref().map(Field::data_type),
+            )
+        })
         .collect();
     assert_eq!(output, [("z", None), ("x", None), ("w", None)]);
     let resolved: Vec<&str> = (analysis.model.names.iter())
@@ -387,7 +397,10 @@ fn each_clause_records_the_place_of_its_expressions() {
     };
     let filter = at("x > 1");
     assert_eq!(filter.kind, PlaceKind::Filter);
-    assert_eq!(filter.expected, Some(DataType::Boolean));
+    assert_eq!(
+        filter.expected.as_ref().map(Field::data_type),
+        Some(&DataType::Boolean)
+    );
     assert!(filter.windows && !filter.aggregates);
     assert_eq!(at("x + 1").kind, PlaceKind::SelectItem);
     let item = at("SUM(y)");
@@ -441,7 +454,7 @@ fn a_place_takes_the_functions_that_the_pass_accepts_there() {
         ("SUM", "SUM(x)"),
         ("ROW_NUMBER", "ROW_NUMBER()"),
         ("UPPER", "UPPER(s)"),
-        ("mark_bar", "mark_bar(x => s)"),
+        ("mark_bar", "mark_bar(x => 'a')"),
         ("MATCH_NUMBER", "MATCH_NUMBER()"),
     ];
     // Each text is valid but for the call, so the pass accepts the call when it reports no error.
@@ -488,7 +501,12 @@ fn a_function_body_is_a_scope_of_its_parameters() {
     let offset = text.find("a + 1").unwrap() as u32;
     let scope = analysis.model.operator_at(offset.into()).unwrap();
     let input: Vec<(&str, Option<&DataType>)> = (scope.input.iter())
-        .map(|column| (column.name.as_str(), column.ty.as_ref()))
+        .map(|column| {
+            (
+                column.name.as_str(),
+                column.ty.as_ref().map(Field::data_type),
+            )
+        })
         .collect();
     assert_eq!(input, [("a", Some(&DataType::Int64))]);
 }
@@ -504,7 +522,7 @@ fn a_field_access_records_the_type_before_its_dot() {
     );
     let dot = text.find(").a").unwrap() as u32 + 1;
     let ty = analysis.model.field_base_at(dot.into()).unwrap();
-    let DataType::Struct(fields) = ty else {
+    let DataType::Struct(fields) = ty.data_type() else {
         panic!("{ty:?}")
     };
     let names: Vec<&str> = fields.iter().map(|f| f.name().as_str()).collect();
@@ -765,7 +783,7 @@ fn a_function_a_constant_and_a_module_of_an_import_keep_their_descriptions() {
             ..
         } => {
             assert_eq!(names, ["util", "ten"]);
-            assert_eq!(ty, Some(DataType::Int64));
+            assert_eq!(ty.as_ref().map(Field::data_type), Some(&DataType::Int64));
             assert_eq!(description.as_deref(), Some("The number ten"));
         }
         other => panic!("{other:?}"),

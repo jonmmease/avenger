@@ -823,7 +823,9 @@ fn module_and_component_stylesheet_guardrails() {
         for banned in ["std:base.css", "std:reset.css", "std:vegalite.css"] {
             let (_, diags) = parse_scoped(&format!("@import '{banned}';"), scope.clone());
             assert!(
-                diags.iter().any(|d| d.message.contains("cannot be imported")),
+                diags
+                    .iter()
+                    .any(|d| d.message.contains("cannot be imported")),
                 "{banned}: {diags:#?}"
             );
         }
@@ -861,7 +863,9 @@ fn module_and_component_stylesheet_guardrails() {
     // Component rejects :root and @palette, and supports & nesting.
     let (_, diags) = parse_scoped(":root { --a: red; }", component_scope.clone());
     assert!(
-        diags.iter().any(|d| d.message.contains(":root is not valid")),
+        diags
+            .iter()
+            .any(|d| d.message.contains(":root is not valid")),
         "{diags:#?}"
     );
     let (_, diags) = parse_scoped(

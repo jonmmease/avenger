@@ -72,6 +72,8 @@ pub struct Place {
     pub columns: bool,
     /// Whether an aggregate or a mark can stand here.
     pub aggregates: bool,
+    /// Whether `rasterize` can stand here (inside a pipe `AGGREGATE`).
+    pub rasterize: bool,
     /// Whether a window function, or an aggregate with `OVER`, can stand here.
     pub windows: bool,
     /// The clause of a `MATCH_RECOGNIZE` that holds the place.
@@ -153,10 +155,13 @@ impl Place {
         if self.kind == PlaceKind::ColumnList {
             return false;
         }
+        if function.name.eq_ignore_ascii_case("rasterize") {
+            return self.rasterize;
+        }
         match (function.family, function.kind) {
             (Family::Mark, FunctionKind::Aggregate) => {
                 self.aggregates
-                    || (!matches!(self.kind, PlaceKind::Pivot | PlaceKind::Argument)
+                    || (!matches!(self.kind, PlaceKind::Pivot)
                         && avenger_chart::functions::mark(&function.name).is_some())
             }
             (Family::Mark, FunctionKind::Scalar) => !matches!(self.kind, PlaceKind::Pivot),
@@ -542,7 +547,9 @@ impl Model {
 
     /// The recorded expected target shape for a braced constructor with range `range`.
     pub fn braced_shape_at(&self, range: TextRange) -> Option<&BracedShape> {
-        self.braced_shapes.iter().rfind(|shape| shape.range == range)
+        self.braced_shapes
+            .iter()
+            .rfind(|shape| shape.range == range)
     }
 
     /// The innermost operator whose range holds `offset`.

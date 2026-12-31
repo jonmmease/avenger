@@ -1218,7 +1218,9 @@ async fn previous_tick_controls_and_input_pruning_avoid_false_reactive_cycles() 
     // 5. Genuine self-referencing cycle still reports a cycle.
     let cycle_errors = analyze_diagnostics("DECLARE x INT64 DEFAULT 0; SET x = x + 1;");
     assert!(
-        cycle_errors.iter().any(|e| e.to_lowercase().contains("cycle")),
+        cycle_errors
+            .iter()
+            .any(|e| e.to_lowercase().contains("cycle")),
         "expected reactive cycle error, got: {cycle_errors:?}"
     );
 }

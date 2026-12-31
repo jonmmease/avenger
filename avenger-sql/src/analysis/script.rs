@@ -332,9 +332,7 @@ fn external_type_inner(
         Ty::Struct(fields) => ValueType::Struct(
             fields
                 .iter()
-                .map(|(name, t)| {
-                    Some((name.clone(), external_type_inner(t, allow_string_enum)?))
-                })
+                .map(|(name, t)| Some((name.clone(), external_type_inner(t, allow_string_enum)?)))
                 .collect::<Option<_>>()?,
         ),
         Ty::String => ValueType::String,
@@ -2333,7 +2331,10 @@ impl Pass<'_> {
                         }
                         None => None,
                     };
-                    (ParamTy::Measure(inner), crate::aliases::StructDefaults::None)
+                    (
+                        ParamTy::Measure(inner),
+                        crate::aliases::StructDefaults::None,
+                    )
                 }
                 Some(ast::ParamType::AnyType(_)) => {
                     (ParamTy::Any, crate::aliases::StructDefaults::None)
@@ -2902,6 +2903,7 @@ impl Pass<'_> {
             kind: PlaceKind::Body,
             columns: reads_parameters,
             aggregates: scope.aggregates,
+            rasterize: false,
             windows: scope.windows,
             match_recognize: None,
             expected: None,
@@ -4034,6 +4036,7 @@ impl Pass<'_> {
         let mut hidden_columns: Vec<(String, Expr)> = Vec::new();
         let mut bound_group_cols = Columns::default();
         let mut evidence = Evidence::default();
+        #[allow(clippy::type_complexity)]
         let mut bound_aggs: Vec<(
             usize,
             super::measure_params::BoundMeasureParam,
@@ -4046,7 +4049,7 @@ impl Pass<'_> {
         let mut ok = true;
         for (index, (arg, param)) in raw_bound.into_iter().zip(&function.params).enumerate() {
             if let ParamTy::GroupColumns { ty, default } = &param.ty {
-                let Some((binding, extracted)) = self.bind_group_columns_param(
+                let (binding, extracted) = self.bind_group_columns_param(
                     &param.name,
                     index,
                     ty.as_ref(),
@@ -4056,9 +4059,7 @@ impl Pass<'_> {
                     &mut evidence,
                     reads_rows,
                     range,
-                ) else {
-                    return None;
-                };
+                )?;
                 hidden_columns.extend(extracted);
                 bound_group_cols
                     .0
@@ -4069,7 +4070,7 @@ impl Pass<'_> {
             if let ParamTy::Measure(inner) = &param.ty {
                 let is_generic = inner.as_ref().is_some_and(generic::symbolic);
                 let given_at = arg.as_ref().map(|(_, at)| *at);
-                let Some((b, ext, f, arg_record)) = self.bind_measure_param(
+                let (b, ext, f, arg_record) = self.bind_measure_param(
                     &function.name,
                     &param.name,
                     index,
@@ -4079,9 +4080,7 @@ impl Pass<'_> {
                     inner.as_ref(),
                     is_generic,
                     reads_rows,
-                ) else {
-                    return None;
-                };
+                )?;
                 let agg_record = arg_record.map(|(record, is_new)| {
                     if is_new {
                         made.push(record);
@@ -4109,13 +4108,14 @@ impl Pass<'_> {
             };
             // The record of the argument, before its coercion, which would hide its channel
             // function.
-            let planned = (self.typed_child(&expr, expected_param, arg_scope)).and_then(|planned| {
-                let first = self.records.len();
-                let (value, record) =
-                    self.argument_record(&function.name, &expr, planned, arg_scope)?;
-                made.extend((record >= first).then_some(record));
-                Some(((value, record), at))
-            });
+            let planned =
+                (self.typed_child(&expr, expected_param, arg_scope)).and_then(|planned| {
+                    let first = self.records.len();
+                    let (value, record) =
+                        self.argument_record(&function.name, &expr, planned, arg_scope)?;
+                    made.extend((record >= first).then_some(record));
+                    Some(((value, record), at))
+                });
             if planned.is_none() {
                 ok = false;
             }
@@ -4181,8 +4181,13 @@ impl Pass<'_> {
             }
             self.specialize_group_columns(&mut bound_group_cols, &types, range)?;
             if let Some(t) = &mut function.returns {
-                let (ct, cd) =
-                    generic::concrete_with_defaults(self, t, &function.returns_defaults, &types, range)?;
+                let (ct, cd) = generic::concrete_with_defaults(
+                    self,
+                    t,
+                    &function.returns_defaults,
+                    &types,
+                    range,
+                )?;
                 *t = ct;
                 function.returns_defaults = cd;
             }

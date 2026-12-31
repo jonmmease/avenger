@@ -968,7 +968,8 @@ impl Pass<'_> {
             owned = inner;
         }
         let query = &owned;
-        self.narrowing_stack.push(super::narrow::Narrowings::default());
+        self.narrowing_stack
+            .push(super::narrow::Narrowings::default());
         let result = self.resolve_stream_body(name, query);
         self.narrowing_stack.pop();
         result

@@ -8,22 +8,22 @@
 
 use avenger_selection::Resolution;
 use avenger_sql_syntax::{
-    TextRange,
     ast::{self, AstNode},
+    TextRange,
 };
 use datafusion::{
     arrow::datatypes::DataType,
     common::{
-        ExprSchema, ScalarValue,
         tree_node::{TreeNode, TreeNodeRecursion},
+        ExprSchema, ScalarValue,
     },
     logical_expr::{
-        Expr,
         expr::{Placeholder, ScalarFunction},
+        Expr,
     },
 };
 
-use super::{Pass, StatementPlan, expr::Scope, model::Definition, selection_checks::Read};
+use super::{expr::Scope, model::Definition, selection_checks::Read, Pass, StatementPlan};
 
 /// A selection of a script, by its `DECLARE`.
 #[derive(Clone, Debug, PartialEq)]
@@ -694,7 +694,7 @@ fn restyled(value: &Expr) -> Result<Expr, String> {
 /// The predicate of the condition `when` of a restyle: selections, `selected(...)` calls, and
 /// their combinations with `AND`, `OR`, and `NOT`.
 fn predicate(when: &Expr) -> Result<avenger_chart::proto::Predicate, String> {
-    use avenger_chart::proto::{EmptySelection, PredicateList, Selected, predicate::Predicate};
+    use avenger_chart::proto::{predicate::Predicate, EmptySelection, PredicateList, Selected};
     use datafusion::logical_expr::{BinaryExpr, Operator};
     let list = |exprs: [&Expr; 2]| -> Result<PredicateList, String> {
         Ok(PredicateList {

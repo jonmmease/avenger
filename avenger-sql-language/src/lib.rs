@@ -188,14 +188,16 @@ impl Document {
             }
         };
         let lookup = |module: &[String], item_name: &str| {
-            self.library.standard_builtin(module, item_name).or_else(|| {
-                let path = module.join(".");
-                let full = format!("{path}.{item_name}");
-                self.library.module(&path)?.functions.iter().find(|f| {
-                    f.family == avenger_sql::library::Family::Mark
-                        && f.name.eq_ignore_ascii_case(&full)
+            self.library
+                .standard_builtin(module, item_name)
+                .or_else(|| {
+                    let path = module.join(".");
+                    let full = format!("{path}.{item_name}");
+                    self.library.module(&path)?.functions.iter().find(|f| {
+                        f.family == avenger_sql::library::Family::Mark
+                            && f.name.eq_ignore_ascii_case(&full)
+                    })
                 })
-            })
         };
         let root = self.root();
         let imports: Vec<ast::ImportStmt> = root
