@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use arrow::array::{ArrayRef, RecordBatch, StringArray};
+use arrow::array::{
+    ArrayRef, DictionaryArray, Int32Array, RecordBatch, StringArray, StringViewArray,
+};
 use avenger_chart::prelude::*;
 use avenger_chart_eval::{ChartEvaluator, Registry};
 use avenger_scenegraph::marks::mark::SceneMark;
@@ -405,8 +407,14 @@ fn grouped_sales_batch() -> RecordBatch {
     ]);
     RecordBatch::try_from_iter([
         ("key", Arc::new(keys) as ArrayRef),
-        ("region", Arc::new(StringArray::from(vec!["East", "East", "West", "West"]))),
-        ("product", Arc::new(StringArray::from(vec!["Web", "Store", "Web", "Store"]))),
+        (
+            "region",
+            Arc::new(StringArray::from(vec!["East", "East", "West", "West"])),
+        ),
+        (
+            "product",
+            Arc::new(StringArray::from(vec!["Web", "Store", "Web", "Store"])),
+        ),
         ("sales", numbers(&[3.0, 5.0, 4.0, 2.0])),
     ])
     .unwrap()
@@ -431,8 +439,16 @@ fn grouped_bars_auto_hide_leaf_labels_when_encoded_by_visible_legend() {
     let chart = Chart::builder(Plot::cartesian([bars])).build().unwrap();
     let texts = eval_texts(&chart, "");
     // "Web" and "Store" appear only once each (in the legend), not repeated on the x axis.
-    assert_eq!(texts.iter().filter(|t| t.as_str() == "Web").count(), 1, "{texts:?}");
-    assert_eq!(texts.iter().filter(|t| t.as_str() == "Store").count(), 1, "{texts:?}");
+    assert_eq!(
+        texts.iter().filter(|t| t.as_str() == "Web").count(),
+        1,
+        "{texts:?}"
+    );
+    assert_eq!(
+        texts.iter().filter(|t| t.as_str() == "Store").count(),
+        1,
+        "{texts:?}"
+    );
     // Outer level title remains without the hidden leaf field name.
     assert!(texts.iter().any(|t| t == "region"), "{texts:?}");
     assert!(!texts.iter().any(|t| t == "region / product"), "{texts:?}");
@@ -441,12 +457,10 @@ fn grouped_bars_auto_hide_leaf_labels_when_encoded_by_visible_legend() {
     let explicit_bars = CartesianLayer::bar(
         sales.clone(),
         BarMark::builder()
-            .x(Encoding::scaled_field("key").axis(
-                Axis::builder().levels([
-                    NestedAxisLevel::builder(),
-                    NestedAxisLevel::builder().labels(true),
-                ]),
-            ))
+            .x(Encoding::scaled_field("key").axis(Axis::builder().levels([
+                NestedAxisLevel::builder(),
+                NestedAxisLevel::builder().labels(true),
+            ])))
             .y("sales")
             .color("product"),
     );
@@ -455,7 +469,10 @@ fn grouped_bars_auto_hide_leaf_labels_when_encoded_by_visible_legend() {
         .unwrap();
     let explicit_texts = eval_texts(&explicit_chart, "");
     assert_eq!(
-        explicit_texts.iter().filter(|t| t.as_str() == "Web").count(),
+        explicit_texts
+            .iter()
+            .filter(|t| t.as_str() == "Web")
+            .count(),
         3,
         "{explicit_texts:?}"
     );
@@ -465,7 +482,10 @@ fn grouped_bars_auto_hide_leaf_labels_when_encoded_by_visible_legend() {
     );
 
     // CSS `display: block` on the leaf level label also forces leaf labels back on.
-    let css_texts = eval_texts(&chart, "axis > level:last-of-type > label { display: block; }");
+    let css_texts = eval_texts(
+        &chart,
+        "axis > level:last-of-type > label { display: block; }",
+    );
     assert_eq!(
         css_texts.iter().filter(|t| t.as_str() == "Web").count(),
         3,
@@ -485,7 +505,10 @@ fn grouped_bars_auto_hide_leaf_labels_when_encoded_by_visible_legend() {
         .unwrap();
     let no_legend_texts = eval_texts(&no_legend_chart, "");
     assert_eq!(
-        no_legend_texts.iter().filter(|t| t.as_str() == "Web").count(),
+        no_legend_texts
+            .iter()
+            .filter(|t| t.as_str() == "Web")
+            .count(),
         2,
         "{no_legend_texts:?}"
     );
@@ -511,7 +534,10 @@ fn grouped_bars_auto_hide_leaf_labels_when_encoded_by_visible_legend() {
         .unwrap();
     let outer_color_texts = eval_texts(&outer_color_chart, "");
     assert_eq!(
-        outer_color_texts.iter().filter(|t| t.as_str() == "Web").count(),
+        outer_color_texts
+            .iter()
+            .filter(|t| t.as_str() == "Web")
+            .count(),
         2,
         "{outer_color_texts:?}"
     );
@@ -540,9 +566,15 @@ fn grouped_bars_auto_hide_with_aliased_leaf_and_layered_labels() {
     ]);
     let batch = RecordBatch::try_from_iter([
         ("key", Arc::new(aliased_keys) as ArrayRef),
-        ("product", Arc::new(StringArray::from(vec!["Web", "Store", "Web", "Store"]))),
+        (
+            "product",
+            Arc::new(StringArray::from(vec!["Web", "Store", "Web", "Store"])),
+        ),
         ("sales", numbers(&[3.0, 5.0, 4.0, 2.0])),
-        ("label", Arc::new(StringArray::from(vec!["3", "5", "4", "2"]))),
+        (
+            "label",
+            Arc::new(StringArray::from(vec!["3", "5", "4", "2"])),
+        ),
     ])
     .unwrap();
     let bars = CartesianLayer::bar(
@@ -551,14 +583,24 @@ fn grouped_bars_auto_hide_with_aliased_leaf_and_layered_labels() {
     );
     let labels = CartesianLayer::text(
         batch,
-        TextMark::new(Encoding::direct_field("label")).x("key").y("sales"),
+        TextMark::new(Encoding::direct_field("label"))
+            .x("key")
+            .y("sales"),
     );
     let chart = Chart::builder(Plot::cartesian([bars, labels]))
         .build()
         .unwrap();
     let texts = eval_texts(&chart, "");
-    assert_eq!(texts.iter().filter(|t| t.as_str() == "Web").count(), 1, "{texts:?}");
-    assert_eq!(texts.iter().filter(|t| t.as_str() == "Store").count(), 1, "{texts:?}");
+    assert_eq!(
+        texts.iter().filter(|t| t.as_str() == "Web").count(),
+        1,
+        "{texts:?}"
+    );
+    assert_eq!(
+        texts.iter().filter(|t| t.as_str() == "Store").count(),
+        1,
+        "{texts:?}"
+    );
     assert!(texts.iter().any(|t| t == "region"), "{texts:?}");
 }
 
@@ -592,6 +634,86 @@ fn single_level_nested_band_is_never_auto_hidden() {
     let chart = Chart::builder(Plot::cartesian([bars])).build().unwrap();
     let texts = eval_texts(&chart, "");
     // Appears on both the x axis and the legend.
-    assert_eq!(texts.iter().filter(|t| t.as_str() == "Web").count(), 2, "{texts:?}");
-    assert_eq!(texts.iter().filter(|t| t.as_str() == "Store").count(), 2, "{texts:?}");
+    assert_eq!(
+        texts.iter().filter(|t| t.as_str() == "Web").count(),
+        2,
+        "{texts:?}"
+    );
+    assert_eq!(
+        texts.iter().filter(|t| t.as_str() == "Store").count(),
+        2,
+        "{texts:?}"
+    );
+}
+
+#[test]
+fn grouped_bars_auto_hide_with_utf8_view_and_dictionary_legend() {
+    let utf8_keys = arrow::array::StructArray::from(vec![
+        (
+            Arc::new(arrow::datatypes::Field::new(
+                "region",
+                arrow::datatypes::DataType::Utf8,
+                false,
+            )),
+            Arc::new(StringArray::from(vec!["East", "East", "West", "West"])) as ArrayRef,
+        ),
+        (
+            Arc::new(arrow::datatypes::Field::new(
+                "product",
+                arrow::datatypes::DataType::Utf8,
+                false,
+            )),
+            Arc::new(StringArray::from(vec!["Web", "Store", "Web", "Store"])) as ArrayRef,
+        ),
+    ]);
+
+    // 1. `Utf8` leaf matched against `Utf8View` legend column.
+    let view_batch = RecordBatch::try_from_iter([
+        ("key", Arc::new(utf8_keys.clone()) as ArrayRef),
+        (
+            "product",
+            Arc::new(StringViewArray::from(vec!["Web", "Store", "Web", "Store"])) as ArrayRef,
+        ),
+        ("sales", numbers(&[3.0, 5.0, 4.0, 2.0])),
+    ])
+    .unwrap();
+    let view_chart = Chart::builder(Plot::cartesian([CartesianLayer::bar(
+        view_batch,
+        BarMark::builder().x("key").y("sales").color("product"),
+    )]))
+    .build()
+    .unwrap();
+    let view_texts = eval_texts(&view_chart, "");
+    assert_eq!(
+        view_texts.iter().filter(|t| t.as_str() == "Web").count(),
+        1,
+        "{view_texts:?}"
+    );
+    assert!(view_texts.iter().any(|t| t == "region"), "{view_texts:?}");
+
+    // 2. `Utf8` leaf matched against dictionary-encoded `Utf8` legend column.
+    let dict_legend = DictionaryArray::try_new(
+        Int32Array::from(vec![0, 1, 0, 1]),
+        Arc::new(StringArray::from(vec!["Web", "Store"])) as ArrayRef,
+    )
+    .unwrap();
+    let dict_batch = RecordBatch::try_from_iter([
+        ("key", Arc::new(utf8_keys) as ArrayRef),
+        ("product", Arc::new(dict_legend) as ArrayRef),
+        ("sales", numbers(&[3.0, 5.0, 4.0, 2.0])),
+    ])
+    .unwrap();
+    let dict_chart = Chart::builder(Plot::cartesian([CartesianLayer::bar(
+        dict_batch,
+        BarMark::builder().x("key").y("sales").color("product"),
+    )]))
+    .build()
+    .unwrap();
+    let dict_texts = eval_texts(&dict_chart, "");
+    assert_eq!(
+        dict_texts.iter().filter(|t| t.as_str() == "Web").count(),
+        1,
+        "{dict_texts:?}"
+    );
+    assert!(dict_texts.iter().any(|t| t == "region"), "{dict_texts:?}");
 }

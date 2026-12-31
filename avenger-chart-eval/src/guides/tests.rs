@@ -3,7 +3,10 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use arrow::array::{Array, ArrayRef, Float64Array, RecordBatch, StringArray};
+use arrow::array::{
+    Array, ArrayRef, AsArray, DictionaryArray, Float64Array, Int32Array, LargeStringArray,
+    RecordBatch, StringArray, StringViewArray, StructArray,
+};
 use avenger_chart::{prelude::*, proto::encoding};
 use avenger_common::types::SymbolShape;
 use avenger_guides::GuideSide;
@@ -457,4 +460,57 @@ fn a_legend_draws_the_constant_shape_of_its_marks() {
             "{shapes:?}"
         );
     });
+}
+
+#[test]
+fn same_leaf_values_and_unwrap_struct_column_edge_cases() {
+    use arrow::datatypes::{DataType, Field};
+
+    let reversed_labeled = Arc::new(StructArray::from(vec![
+        (
+            Arc::new(Field::new("label", DataType::Utf8, false)),
+            Arc::new(StringArray::from(vec!["Web Store", "Retail Store"])) as ArrayRef,
+        ),
+        (
+            Arc::new(Field::new("key", DataType::Utf8, false)),
+            Arc::new(StringArray::from(vec!["Web", "Store"])) as ArrayRef,
+        ),
+    ])) as ArrayRef;
+    let plain_key = Arc::new(StringArray::from(vec!["Web", "Store"])) as ArrayRef;
+    let wrong_key = Arc::new(StringArray::from(vec!["Store", "Web"])) as ArrayRef;
+
+    // 1. Reversed `{label, key}` order matches plain `StringArray` key (and rejects mismatch).
+    assert!(super::same_leaf_values(&reversed_labeled, &plain_key));
+    assert!(!super::same_leaf_values(&reversed_labeled, &wrong_key));
+
+    // 2. Dictionary-wrapped `{label, key}` matches plain `StringArray` key.
+    let dict_labeled = Arc::new(
+        DictionaryArray::try_new(Int32Array::from(vec![0, 1]), reversed_labeled.clone()).unwrap(),
+    ) as ArrayRef;
+    assert!(super::same_leaf_values(&dict_labeled, &plain_key));
+    assert!(!super::same_leaf_values(&dict_labeled, &wrong_key));
+
+    // 3. `Utf8` matches `Utf8View` and `LargeUtf8`.
+    let view_key = Arc::new(StringViewArray::from(vec!["Web", "Store"])) as ArrayRef;
+    let large_key = Arc::new(LargeStringArray::from(vec!["Web", "Store"])) as ArrayRef;
+    assert!(super::same_leaf_values(&plain_key, &view_key));
+    assert!(super::same_leaf_values(&plain_key, &large_key));
+    assert!(super::same_leaf_values(&view_key, &large_key));
+
+    // 4. `unwrap_struct_column` unwraps a dictionary-encoded `StructArray`.
+    let outer_struct = Arc::new(StructArray::from(vec![
+        (
+            Arc::new(Field::new("region", DataType::Utf8, false)),
+            Arc::new(StringArray::from(vec!["East", "West"])) as ArrayRef,
+        ),
+        (
+            Arc::new(Field::new("product", DataType::Utf8, false)),
+            plain_key,
+        ),
+    ])) as ArrayRef;
+    let dict_struct =
+        Arc::new(DictionaryArray::try_new(Int32Array::from(vec![0, 1]), outer_struct).unwrap())
+            as ArrayRef;
+    let unwrapped = super::unwrap_struct_column(&dict_struct).expect("unwrapped struct");
+    assert_eq!(unwrapped.as_struct_opt().unwrap().num_columns(), 2);
 }

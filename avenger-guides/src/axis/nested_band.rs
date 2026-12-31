@@ -146,12 +146,14 @@ fn label_cross_extent(labels: &Labels, angle: f32, is_vertical: bool) -> f32 {
         max_width = max_width.max(bounds.width);
         max_height = max_height.max(bounds.height);
     }
-    if is_vertical {
-        return max_width;
-    }
-
     let radians = angle.to_radians().abs();
-    if radians == 0.0 {
+    if is_vertical {
+        if radians == 0.0 {
+            max_width
+        } else {
+            max_width * radians.cos().abs() + max_height * radians.sin().abs()
+        }
+    } else if radians == 0.0 {
         max_height
     } else {
         max_width * radians.sin().abs() + max_height * radians.cos().abs()
@@ -683,10 +685,15 @@ mod tests {
         };
 
         // Leaf hidden: parent becomes innermost visible, keeps ticks and tick space.
-        let one_hidden =
-            Axis::nested_band(&scale, "", &[NestedBandAxisLevelConfig::default(), hidden()], &config, &crate::test_engine())
-                .unwrap()
-                .marks([240.0, 240.0]);
+        let one_hidden = Axis::nested_band(
+            &scale,
+            "",
+            &[NestedBandAxisLevelConfig::default(), hidden()],
+            &config,
+            &crate::test_engine(),
+        )
+        .unwrap()
+        .marks([240.0, 240.0]);
         let SceneMark::Group(labels_part) = &one_hidden.marks[1] else {
             panic!("expected labels part");
         };
@@ -703,7 +710,12 @@ mod tests {
             &crate::test_engine(),
         )
         .unwrap();
-        assert_eq!(all_hidden.extent(crate::axis::AxisPart::Ticks, 240.0).thickness, 0.0);
+        assert_eq!(
+            all_hidden
+                .extent(crate::axis::AxisPart::Ticks, 240.0)
+                .thickness,
+            0.0
+        );
         let marks = all_hidden.marks([240.0, 240.0]);
         // Only the domain line remains (title has no visible levels).
         assert_eq!(part_marks(&marks).len(), 1);
@@ -1301,5 +1313,49 @@ mod tests {
             assert_eq!(actual.baseline, expected.baseline, "{orientation:?}");
             assert_eq!(actual.angle, expected.angle, "{orientation:?}");
         }
+    }
+
+    #[test]
+    fn nested_axis_vertical_rotated_leaf_uses_rotated_cross_extent() {
+        let domain = utf8_struct(&[
+            ("group", vec!["A", "A", "B"]),
+            (
+                "member",
+                vec![
+                    "International growth markets",
+                    "North America enterprise",
+                    "International growth markets",
+                ],
+            ),
+        ]);
+        let scale = NestedBandScale::configured(domain, (0.0, 240.0));
+        let engine = crate::test_engine();
+        let config = AxisConfig {
+            side: GuideSide::Left,
+            tick_format: ",".into(),
+            tick_label: None,
+            style: AxisStyle {
+                labels_visible: true,
+                title_visible: false,
+                ..Default::default()
+            },
+        };
+        let level_at = |angle: f32| {
+            vec![
+                NestedBandAxisLevelConfig::default(),
+                NestedBandAxisLevelConfig {
+                    label_angle: Some(angle),
+                    ..Default::default()
+                },
+            ]
+        };
+        let horizontal = nested_axis_marks(&scale, "", &config, &level_at(0.0), &engine).unwrap();
+        let rotated = nested_axis_marks(&scale, "", &config, &level_at(-90.0), &engine).unwrap();
+        let horiz_parent_x = axis_text_marks(&horizontal)[1].x.as_vec(1, None)[0];
+        let rot_parent_x = axis_text_marks(&rotated)[1].x.as_vec(1, None)[0];
+        assert!(
+            rot_parent_x > horiz_parent_x + 50.0,
+            "rotated vertical leaf labels should place parent closer to axis line: horizontal={horiz_parent_x}, rotated={rot_parent_x}"
+        );
     }
 }

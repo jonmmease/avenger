@@ -143,8 +143,9 @@ async fn builtin_mark_tuple_inside_channel_function_keeps_both_level_titles() {
 
 #[tokio::test]
 async fn builtin_mark_tuple_keeps_anon_name_for_non_path_expressions() {
-    let query =
-        format!("{SALES} |> AGGREGATE mark_bar(x => (region, LOWER(product)), y => revenue) AS chart");
+    let query = format!(
+        "{SALES} |> AGGREGATE mark_bar(x => (region, LOWER(product)), y => revenue) AS chart"
+    );
     let chart = charts(&query).await.pop().unwrap();
     assert_eq!(x_field_names(&chart), ["region", "_field_2"]);
 }
@@ -238,4 +239,63 @@ async fn general_sql_tuple_remains_anonymous() {
     };
     let names: Vec<&str> = fields.iter().map(|f| f.name().as_str()).collect();
     assert_eq!(names, ["_field_1", "_field_2"]);
+}
+
+#[tokio::test]
+async fn non_chart_group_rows_aggregate_keeps_anonymous_tuple_fields() {
+    let first_query = format!(
+        "CREATE AGGREGATE FUNCTION first_tuple_field(p ANY TYPE) RETURNS STRING AS (
+           (FROM GROUP ROWS |> SELECT p._field_1 |> LIMIT 1)
+         );
+         {SALES} |> AGGREGATE first_tuple_field((region, product)) AS first_val"
+    );
+    let first_batches = mounted::sql(&session(), &first_query)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let first_col = first_batches[0]
+        .column_by_name("first_val")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<arrow::array::StringViewArray>()
+        .expect("string view column");
+    assert_eq!(first_col.value(0), "East");
+
+    let id_query = format!(
+        "CREATE AGGREGATE FUNCTION id_tuple(p ANY TYPE) AS (
+           (FROM GROUP ROWS |> SELECT p |> LIMIT 1)
+         );
+         {SALES} |> AGGREGATE id_tuple((region, product)) AS s"
+    );
+    let id_batches = mounted::sql(&session(), &id_query)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let col = id_batches[0].column_by_name("s").unwrap();
+    let DataType::Struct(fields) = col.data_type() else {
+        panic!("expected struct, got {:?}", col.data_type());
+    };
+    let names: Vec<&str> = fields.iter().map(|f| f.name().as_str()).collect();
+    assert_eq!(names, ["_field_1", "_field_2"]);
+}
+
+#[tokio::test]
+async fn builtin_mark_tuple_keeps_anon_names_on_duplicate_inferred_names() {
+    let dup_query =
+        format!("{SALES} |> AGGREGATE mark_bar(x => (region, region), y => revenue) AS chart");
+    let dup_chart = charts(&dup_query).await.pop().unwrap();
+    assert_eq!(x_field_names(&dup_chart), ["_field_1", "_field_2"]);
+
+    let mixed_query = format!(
+        "{SALES} |> AGGREGATE mark_bar(x => (region, product, region), y => revenue) AS chart"
+    );
+    let mixed_chart = charts(&mixed_query).await.pop().unwrap();
+    assert_eq!(
+        x_field_names(&mixed_chart),
+        ["_field_1", "product", "_field_3"]
+    );
 }

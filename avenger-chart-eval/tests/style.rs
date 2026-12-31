@@ -762,12 +762,10 @@ fn the_leaf_of_a_nested_band_axis_takes_the_axis_label_angle() {
     let hidden_bars = CartesianLayer::bar(
         sales,
         BarMark::builder()
-            .x(Encoding::scaled_field("key").axis(
-                Axis::builder().levels([
-                    NestedAxisLevel::builder(),
-                    NestedAxisLevel::builder().labels(false),
-                ]),
-            ))
+            .x(Encoding::scaled_field("key").axis(Axis::builder().levels([
+                NestedAxisLevel::builder(),
+                NestedAxisLevel::builder().labels(false),
+            ])))
             .y("sales"),
     );
     let hidden_chart = Chart::builder(Plot::cartesian([hidden_bars]))

@@ -385,6 +385,14 @@ fn is_null_literal(expr: &Expr) -> bool {
     matches!(expr, Expr::Literal(ScalarValue::Null, _))
 }
 
+pub(super) fn contains_declared_struct(ty: &Ty) -> bool {
+    match ty {
+        Ty::Struct(_) | Ty::OpenStruct(_) => true,
+        Ty::Union(variants) => variants.iter().any(contains_declared_struct),
+        _ => false,
+    }
+}
+
 impl Pass<'_> {
     fn context<'s>(&'s self, schema: &'s DFSchema) -> PlanContext<'s> {
         PlanContext {
@@ -5281,12 +5289,20 @@ impl Pass<'_> {
         let Some(ast::Expr::TupleExpr(tuple)) = unparen(lifting::channel_node(ast_node, ch)) else {
             return planned;
         };
-        let names: Vec<Option<String>> = tuple
+        let raw_names: Vec<Option<String>> = tuple
             .exprs()
             .map(|elem| {
                 let name = inferred_name(&elem);
                 (!name.is_empty()).then_some(name)
             })
+            .collect();
+        let mut counts = std::collections::HashMap::<String, usize>::new();
+        for name in raw_names.iter().flatten() {
+            *counts.entry(name.to_ascii_lowercase()).or_insert(0) += 1;
+        }
+        let names: Vec<Option<String>> = raw_names
+            .into_iter()
+            .map(|name| name.filter(|n| counts.get(&n.to_ascii_lowercase()).copied() == Some(1)))
             .collect();
         if names.iter().all(Option::is_none) {
             return planned;

@@ -969,6 +969,10 @@ fn nested_levels(chart: &Chart, resolved: &Resolved, group: &ScaleGroup) -> usiz
     }
     match values_type(chart, resolved, group) {
         Some(DataType::Struct(fields)) => fields.len(),
+        Some(DataType::Dictionary(_, value)) => match value.as_ref() {
+            DataType::Struct(fields) => fields.len(),
+            _ => 0,
+        },
         _ => 0,
     }
 }

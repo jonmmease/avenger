@@ -821,7 +821,9 @@ fn leaf_encoded_by_visible_legend(
                 .scales
                 .get(other_index)
                 .and_then(Option::as_ref)
-                .is_some_and(|scale| scale.scale_impl.summary_kind() == Some(SummaryKind::Categories));
+                .is_some_and(|scale| {
+                    scale.scale_impl.summary_kind() == Some(SummaryKind::Categories)
+                });
             if !discrete {
                 continue;
             }
@@ -866,37 +868,72 @@ fn unwrap_struct_column(column: &ArrayRef) -> Option<ArrayRef> {
     None
 }
 
+/// Unwraps a dictionary-encoded array to its value type, falling back to the original array.
+fn unwrap_dictionary(array: &ArrayRef) -> ArrayRef {
+    if let DataType::Dictionary(_, value_type) = array.data_type() {
+        if let Ok(unwrapped) = cast(array, value_type) {
+            return unwrapped;
+        }
+    }
+    array.clone()
+}
+
+/// Unwraps a `{key, label}` (or `{label, key}`) labeled path component struct, including
+/// dictionary-encoded wrappers, to its `key` column.
+fn unwrap_labeled_key(array: &ArrayRef) -> ArrayRef {
+    let array = unwrap_dictionary(array);
+    if let Some(struct_arr) = array.as_struct_opt() {
+        if struct_arr.fields().len() == 2 && struct_arr.column_by_name("label").is_some() {
+            if let Some(key) = struct_arr.column_by_name("key") {
+                return unwrap_dictionary(key);
+            }
+        }
+    }
+    array
+}
+
 /// Whether a nested path's leaf column matches a legend channel's column, supporting `{key, label}`
-/// labeled path components and dictionary-encoded arrays.
+/// and `{label, key}` labeled path components, dictionary-encoded arrays, and string array
+/// encodings (`Utf8`, `LargeUtf8`, `Utf8View`).
 fn same_leaf_values(leaf: &ArrayRef, legend: &ArrayRef) -> bool {
     if leaf.as_ref() == legend.as_ref() {
         return true;
     }
-    if let Some(leaf_struct) = leaf.as_struct_opt() {
-        let fields = leaf_struct.fields();
-        if fields.len() == 2 && fields[0].name() == "key" && fields[1].name() == "label" {
-            let key = leaf_struct.column(0);
-            if key.as_ref() == legend.as_ref() {
-                return true;
-            }
-            return normalized_equal(key, legend);
-        }
-    }
-    normalized_equal(leaf, legend)
+    let leaf = unwrap_labeled_key(leaf);
+    let legend = unwrap_labeled_key(legend);
+    normalized_equal(&leaf, &legend)
 }
 
 fn normalized_equal(a: &ArrayRef, b: &ArrayRef) -> bool {
-    let a = match a.data_type() {
-        DataType::Dictionary(_, value_type) => cast(a, value_type).ok(),
-        _ => None,
+    let a = unwrap_dictionary(a);
+    let b = unwrap_dictionary(b);
+    if a.data_type() == b.data_type() {
+        return a.as_ref() == b.as_ref();
     }
-    .unwrap_or_else(|| a.clone());
-    let b = match b.data_type() {
-        DataType::Dictionary(_, value_type) => cast(b, value_type).ok(),
-        _ => None,
+    let is_string = |dt: &DataType| {
+        matches!(
+            dt,
+            DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
+        )
+    };
+    if is_string(a.data_type()) && is_string(b.data_type()) {
+        let a = if *a.data_type() == DataType::Utf8 {
+            a
+        } else if let Ok(casted) = cast(&a, &DataType::Utf8) {
+            casted
+        } else {
+            return false;
+        };
+        let b = if *b.data_type() == DataType::Utf8 {
+            b
+        } else if let Ok(casted) = cast(&b, &DataType::Utf8) {
+            casted
+        } else {
+            return false;
+        };
+        return a.as_ref() == b.as_ref();
     }
-    .unwrap_or_else(|| b.clone());
-    a.as_ref() == b.as_ref()
+    false
 }
 
 // ---------------------------------------------------------------------------------------------

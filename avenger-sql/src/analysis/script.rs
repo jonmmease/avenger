@@ -3549,6 +3549,43 @@ impl Pass<'_> {
         })
     }
 
+    /// Whether `function` is a `FROM GROUP ROWS` aggregate that produces a chart or mark (so
+    /// anonymous tuple field names can be inferred for nested band channels without affecting
+    /// general SQL aggregates).
+    fn is_chart_group_rows_agg(&self, function: &TempFunction) -> bool {
+        if function.kind != Kind::Aggregate || !self.reads_group_rows(function) {
+            return false;
+        }
+        if let Some(ret) = &function.returns {
+            return matches!(ret, Ty::Chart);
+        }
+        function
+            .body
+            .syntax()
+            .descendants()
+            .filter_map(ast::CallExpr::cast)
+            .any(|call| {
+                let Some(names) = call.path().and_then(|p| p.names()) else {
+                    return false;
+                };
+                if names.len() == 1
+                    && self.library.get(&names[0]).is_some_and(|f| {
+                        matches!(
+                            f.family,
+                            crate::library::Family::Mark | crate::library::Family::Composition
+                        )
+                    })
+                {
+                    return true;
+                }
+                names.last().is_some_and(|last| {
+                    self.components
+                        .iter()
+                        .any(|c| c.is_mark() && c.name.eq_ignore_ascii_case(last))
+                })
+            })
+    }
+
     /// The plan of the body of `function`, of a scalar or an aggregate function, with its
     /// parameters bound to `args`, in the caller's `scope`, which the body reads only for the types
     /// of the arguments and its permission of aggregates.
@@ -3978,7 +4015,7 @@ impl Pass<'_> {
             .iter()
             .any(|p| matches!(p.ty, ParamTy::GroupColumns { .. }));
         let reads_rows = (has_agg_params || has_group_columns) && self.reads_group_rows(&function);
-        let group_rows_agg = function.kind == Kind::Aggregate && self.reads_group_rows(&function);
+        let group_rows_agg = self.is_chart_group_rows_agg(&function);
         let arg_scope = match function.kind {
             Kind::Aggregate => scope.arguments(),
             // The arguments of a window function are values of each row of the call, as the
@@ -4111,7 +4148,10 @@ impl Pass<'_> {
             // function.
             let planned =
                 (self.typed_child(&expr, expected_param, arg_scope)).and_then(|planned| {
-                    let has_declared_struct = matches!(&param.ty, ParamTy::Value(Ty::Struct(_)));
+                    let has_declared_struct = matches!(
+                        &param.ty,
+                        ParamTy::Value(t) if super::expr::contains_declared_struct(t)
+                    );
                     let planned = if group_rows_agg && !param.not_aggregate && !has_declared_struct
                     {
                         self.name_channel_tuple(&expr, None, planned)
