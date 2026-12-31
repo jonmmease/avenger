@@ -119,6 +119,9 @@ mod match_recognize;
 #[path = "it/module_tables.rs"]
 mod module_tables;
 
+#[path = "it/nested_band_tuples.rs"]
+mod nested_band_tuples;
+
 #[path = "it/numeric_functions.rs"]
 mod numeric_functions;
 

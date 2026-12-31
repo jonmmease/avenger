@@ -1,10 +1,9 @@
 //! Preserves inferred field names when tuple expressions `(a, b)` are passed into mark,
 //! `CREATE MARK`, and `FROM GROUP ROWS` aggregate mark encoding channels.
 
-mod common;
-
 use std::sync::Arc;
 
+use crate::common::{charts, mounted, session};
 use arrow::datatypes::DataType;
 use avenger_chart::{
     proto::{encoding, Channel},
@@ -16,7 +15,6 @@ use avenger_format_number_googlesql::GoogleSqlNumberFormatProvider;
 use avenger_scenegraph::marks::mark::SceneMark;
 use avenger_style::{Cascade, Env, HostInputs, ParseOptions, Sheet, SourceId, StyleTable};
 use avenger_typst_label::{EngineOptions, LabelEngine};
-use common::{charts, mounted, session};
 
 fn engine() -> LabelEngine {
     LabelEngine::new(EngineOptions {
