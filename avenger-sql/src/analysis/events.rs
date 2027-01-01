@@ -934,7 +934,7 @@ impl Pass<'_> {
                             return None;
                         }
                         let field_name = if is_geo_raster {
-                            if (channel == "longitude") != raster_transpose {
+                            if channel == "longitude" {
                                 "longitude_domain"
                             } else {
                                 "latitude_domain"
@@ -944,7 +944,7 @@ impl Pass<'_> {
                         } else {
                             "y_domain"
                         };
-                        ["raster", "fill", "color", "opacity"]
+                        ["raster", "fill", "color", "weight"]
                             .into_iter()
                             .find_map(|src| {
                                 let v = written.iter().find(|v| v.channel == src)?;

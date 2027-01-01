@@ -1418,4 +1418,67 @@ FROM geo_pts
 |> ORDER BY grp";
     let b = &run_in(&session(), &catalog, grouped).await.unwrap()[0];
     assert_eq!(b.num_rows(), 2);
+
+    // 5. Runtime variable latitude_domain clamps safely to ±MERCATOR_MAX_LAT instead of collapsing.
+    let runtime_sql = "DECLARE lat_dom ARRAY<FLOAT64> DEFAULT [-90.0, 90.0];
+FROM geo_pts
+|> AGGREGATE geo_rasterize(
+     COUNT(*),
+     longitude => lon,
+     latitude => lat,
+     width => 4,
+     height => 2,
+     longitude_domain => [140.0, 220.0],
+     latitude_domain => lat_dom
+   ) AS r
+|> SELECT r.latitude_domain, r.values";
+    let b = &run_in(&session(), &catalog, runtime_sql).await.unwrap()[0];
+    let lat_dom = col_f64_list(b, 0, 0).unwrap();
+    assert!((lat_dom[0].unwrap() + 85.051_128_779_806_6).abs() < 1e-6);
+    assert!((lat_dom[1].unwrap() - 85.051_128_779_806_6).abs() < 1e-6);
+    assert_eq!(
+        col_i64_list(b, 1, 0),
+        Some(vec![
+            Some(0),
+            Some(1),
+            Some(1),
+            Some(0),
+            Some(1),
+            Some(0),
+            Some(0),
+            Some(0),
+        ])
+    );
+
+    // 6. Disallowed modifiers (OVER clause, DISTINCT) are rejected at compile time.
+    let over_sql = "FROM UNNEST([STRUCT(0.0 AS lon, 0.0 AS lat)])
+|> SELECT geo_rasterize(
+     COUNT(*),
+     longitude => lon,
+     latitude => lat,
+     width => 4,
+     height => 2
+   ) OVER () AS r";
+    assert!(
+        errors(over_sql)
+            .iter()
+            .any(|(_, msg)| msg.contains("OVER") || msg.contains("not allowed")),
+        "expected OVER rejection, got {:?}",
+        errors(over_sql)
+    );
+    let distinct_sql = "FROM UNNEST([STRUCT(0.0 AS lon, 0.0 AS lat)])
+|> AGGREGATE geo_rasterize(
+     DISTINCT COUNT(*),
+     longitude => lon,
+     latitude => lat,
+     width => 4,
+     height => 2
+   ) AS r";
+    assert!(
+        errors(distinct_sql)
+            .iter()
+            .any(|(_, msg)| msg.contains("DISTINCT")),
+        "expected DISTINCT rejection, got {:?}",
+        errors(distinct_sql)
+    );
 }

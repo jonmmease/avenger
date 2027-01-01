@@ -1636,6 +1636,7 @@ fn geo_rasterize() -> Function {
     )
     .without_where()
     .without_window()
+    .without_group_by()
     .keeps_scale()
     .description(
         "Computes a single aggregate over each pixel cell of an orthogonal geographic projection \

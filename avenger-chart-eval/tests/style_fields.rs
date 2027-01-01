@@ -602,7 +602,6 @@ const CONTENT: &[(&str, &[&str])] = &[
     (
         "GeoRasterMark",
         &[
-            "transpose",
             "zero_transparent",
             "raster",
             "longitude",

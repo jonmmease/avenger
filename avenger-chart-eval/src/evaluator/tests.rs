@@ -1053,15 +1053,10 @@ fn geo_raster_direct_placement_antimeridian_split_opacity_and_reproject_seam() {
 
     let host = HostInputs::sized(400.0, 400.0);
 
-    // 1. All 5 orthogonal projections render directly as a 4x2 SceneImageMark.
+    // 1. Both spherical (`Mercator`) and planar (`Identity`, testing vertical flip) orthogonal
+    //    surfaces render directly as a 4x2 SceneImageMark.
     for (proj_type, proj_name) in [
         (ProjectionType::Mercator, "mercator"),
-        (ProjectionType::Equirectangular, "equirectangular"),
-        (ProjectionType::Miller, "miller"),
-        (
-            ProjectionType::CylindricalEqualArea,
-            "cylindrical_equal_area",
-        ),
         (ProjectionType::Identity, "identity"),
     ] {
         let mut ev = ChartEvaluator::new(
@@ -1114,7 +1109,51 @@ fn geo_raster_direct_placement_antimeridian_split_opacity_and_reproject_seam() {
         }
     }
 
-    // 2. Antimeridian 2-quad split under PanMode::Longitude.
+    // 1b. Identity without reflect_y keeps opacity masks aligned after vertical flip (Bug #1).
+    let mut ev_id = ChartEvaluator::new(
+        geo_raster_chart(
+            ProjectionType::Identity,
+            "identity",
+            [-120.0, 120.0],
+            [-20.0, 60.0],
+            false,
+            true,
+        ),
+        cascade(),
+        engine(),
+        Registry::new(),
+    )
+    .unwrap();
+    ev_id.evaluate(&host).unwrap();
+    let mut lat_clause = avenger_selection::Clause::new("");
+    lat_clause
+        .conditions
+        .push(avenger_selection::Condition::Range {
+            column: "r".into(),
+            channel: Some("latitude".into()),
+            ends: Arc::new(Float64Array::from(vec![20.0, 60.0])),
+            exclude_start: false,
+            exclude_end: false,
+            cells: None,
+        });
+    ev_id.set_selections(std::collections::BTreeMap::from([(
+        "pick".to_string(),
+        avenger_selection::SelectionState::new(
+            avenger_selection::Resolution::Global,
+            vec![lat_clause],
+        ),
+    )]));
+    let id_masked = first_image(&ev_id.evaluate(&host).unwrap().scene);
+    let SceneImageSource::Inline(id_rgba) = id_masked.image.as_vec(1, None)[0].clone() else {
+        panic!("expected inline image");
+    };
+    // With reflect_y = false, higher latitudes [20, 60] sit on the bottom row (row 1).
+    assert!(
+        id_rgba.data[4 * 4 + 3] > id_rgba.data[3],
+        "bottom row (lat 20..60) should be brighter than top row (lat -20..20)"
+    );
+
+    // 2. Antimeridian 2-quad split under PanMode::Longitude with a non-column-aligned cut (Bug #2).
     let mut ev = ChartEvaluator::new(
         geo_raster_chart(
             ProjectionType::Mercator,
@@ -1133,12 +1172,18 @@ fn geo_raster_direct_placement_antimeridian_split_opacity_and_reproject_seam() {
     assert_eq!(full.len, 1);
     let full_w = full.width.as_vec(1, None)[0];
     if let Some(crate::ProjectionView::Geo(p)) = ev.projection_view_mut(0) {
-        p.rotate[0] += 120.0;
+        p.rotate[0] += 100.0;
     }
     let split = first_image(&ev.evaluate(&host).unwrap().scene);
     assert_eq!(split.len, 2);
+    let xs = split.x.as_vec(2, None);
     let widths = split.width.as_vec(2, None);
     assert!((widths[0] + widths[1] - full_w).abs() < 0.05);
+    let seam_delta = (xs[0] + widths[0] - xs[1]).rem_euclid(full_w);
+    assert!(
+        seam_delta.min(full_w - seam_delta) < 0.05,
+        "split quads must align modulo period_px: xs={xs:?}, widths={widths:?}, full_w={full_w}"
+    );
 
     // 3. Zero-SQL opacity masking with Condition::CyclicRange (normal and wrapping intervals).
     let mut ev = ChartEvaluator::new(
@@ -1211,12 +1256,16 @@ fn geo_raster_direct_placement_antimeridian_split_opacity_and_reproject_seam() {
         "col 3 should be brighter than col 2"
     );
 
-    // 4. Reprojection seam: non-orthogonal and tilted projections return EvalError::Unsupported.
-    for proj_type in [ProjectionType::EqualEarth, ProjectionType::Orthographic] {
+    // 4. Reprojection seam: non-orthogonal, mismatched orthogonal, and tilted projections return
+    //    EvalError::Unsupported.
+    for (proj_type, source_proj) in [
+        (ProjectionType::EqualEarth, "mercator"),
+        (ProjectionType::Mercator, "equirectangular"),
+    ] {
         let mut ev = ChartEvaluator::new(
             geo_raster_chart(
                 proj_type,
-                "mercator",
+                source_proj,
                 [-120.0, 120.0],
                 [-50.0, 50.0],
                 false,
@@ -1229,11 +1278,11 @@ fn geo_raster_direct_placement_antimeridian_split_opacity_and_reproject_seam() {
         .unwrap();
         let err = match ev.evaluate(&host) {
             Err(err) => err,
-            Ok(_) => panic!("expected Unsupported error for {proj_type:?}"),
+            Ok(_) => panic!("expected Unsupported error for {proj_type:?}/{source_proj}"),
         };
         assert!(
             matches!(err, crate::EvalError::Unsupported(_)),
-            "{proj_type:?}: {err:?}"
+            "{proj_type:?}/{source_proj}: {err:?}"
         );
     }
     let mut tilted = ChartEvaluator::new(

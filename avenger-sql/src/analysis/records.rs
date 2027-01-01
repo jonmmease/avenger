@@ -785,11 +785,15 @@ impl Pass<'_> {
         mark: &str,
         scope: Scope,
     ) -> (Expr, Option<String>) {
+        let mark_spec = avenger_chart::functions::mark(mark);
         let function = avenger_chart::functions::channel_function(channel);
         let is_direct = match function {
-            None => true,
-            Some(function) => avenger_chart::functions::mark(mark)
-                .is_some_and(|m| m.coord.direct_position(function.channel)),
+            None => mark_spec.is_some_and(|m| {
+                m.channels
+                    .iter()
+                    .any(|c| c.name.eq_ignore_ascii_case(channel))
+            }),
+            Some(function) => mark_spec.is_some_and(|m| m.coord.direct_position(function.channel)),
         };
         if is_direct {
             let node = lifting::channel_node(value, channel);
@@ -836,16 +840,6 @@ impl Pass<'_> {
             node = argument;
             title_only = true;
         };
-        // Direct coordinates have no axis to title. Preserve an omitted argument,
-        // but leave explicit scale options for check_records to diagnose if unused.
-        if avenger_chart::functions::mark(mark)
-            .is_some_and(|m| m.coord.direct_position(function.channel))
-        {
-            if !title_only && found.is_ok_and(|index| self.records[index].null) {
-                return (Expr::Literal(ScalarValue::Null, None), None);
-            }
-            return (planned, None);
-        }
         let (inner, mut options) = match (kind::channel_function(&planned), &planned) {
             (Some(own), Expr::ScalarFunction(call)) if own.name == function.name => {
                 let mut options: Vec<Option<Expr>> = (call.args[1..].iter())

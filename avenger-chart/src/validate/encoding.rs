@@ -135,17 +135,13 @@ impl Checker<'_> {
     pub(super) fn layer(&self, layer: LayerRef, table: &RecordBatch, path: &str) -> Result<()> {
         let mark = layer.mark().expect(REQUIRED);
         let mark_path = format!("{path}.{}", mark.name());
-        let raster_transpose = match layer {
+        let raster_transpose = matches!(
+            layer,
             LayerRef::Cartesian(proto::CartesianLayer {
                 mark: Some(proto::cartesian_layer::Mark::Raster(spec)),
                 ..
-            }) => raster::is_transposed(spec),
-            LayerRef::Geo(proto::GeoLayer {
-                mark: Some(proto::geo_layer::Mark::Raster(spec)),
-                ..
-            }) => raster::is_geo_transposed(spec),
-            _ => false,
-        };
+            }) if raster::is_transposed(spec)
+        );
         for (channel, encoding) in mark.encodings() {
             let path = format!("{mark_path}.{}", channel.field_name());
             if layer.kind().direct_position(channel)

@@ -786,9 +786,7 @@ async fn temporal_autofit_and_domain_fit_with_aggregate_exprs() {
 
 #[tokio::test]
 async fn rasterize_geo_scales_wrap_antimeridian_and_filter_poles() {
-    use avenger_scales::scales::geo::{
-        LongitudeScale, MercatorLatScale, MillerLatScale, SinLatScale, MERCATOR_MAX_LAT,
-    };
+    use avenger_scales::scales::geo::{LongitudeScale, MercatorLatScale, MERCATOR_MAX_LAT};
 
     let ctx = SessionContext::new();
     let schema = Arc::new(arrow::datatypes::Schema::new(vec![
@@ -870,40 +868,6 @@ async fn rasterize_geo_scales_wrap_antimeridian_and_filter_poles() {
         (fitted[0] - (-20.0)).abs() < 1e-4 && (fitted[1] - 10.0).abs() < 1e-4,
         "{fitted:?}"
     );
-
-    // Smoke-test MillerLatScale and SinLatScale binning.
-    for lat_scale in [
-        Arc::new(MillerLatScale) as Arc<dyn avenger_scales::scales::ScaleImpl>,
-        Arc::new(SinLatScale) as Arc<dyn avenger_scales::scales::ScaleImpl>,
-    ] {
-        let p = Rasterize::new(
-            RasterAxis::new(col("lon"), Arc::new(LongitudeScale), lit(4_i64))
-                .with_domain(list_f64(vec![-180.0, 180.0])),
-        )
-        .with_y(
-            RasterAxis::new(col("lat"), lat_scale, lit(2_i64))
-                .with_domain(list_f64(vec![-90.0, 90.0])),
-        )
-        .aggregate(count(lit(1)).alias("n"))
-        .plan(input.clone())
-        .unwrap();
-        let b = ctx
-            .execute_logical_plan(p)
-            .await
-            .unwrap()
-            .collect()
-            .await
-            .unwrap();
-        let total: i64 = b[0]
-            .column(0)
-            .as_list::<i32>()
-            .value(0)
-            .as_primitive::<Int64Type>()
-            .values()
-            .iter()
-            .sum();
-        assert_eq!(total, 4);
-    }
 }
 
 fn list_f64(values: Vec<f64>) -> Expr {

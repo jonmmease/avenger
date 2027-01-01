@@ -81,46 +81,17 @@ pub struct GeoRasterCoordInfo {
     pub crs: Option<String>,
 }
 
-fn is_plain_geo_raster_coord_struct(fields: &arrow::datatypes::Fields) -> bool {
+/// Whether `data_type` structurally matches `GeoRasterCoord` (`STRUCT<kind, projection[, crs, ...]>`).
+pub fn is_geo_raster_coord(data_type: &DataType) -> bool {
+    let DataType::Struct(fields) = data_type else {
+        return false;
+    };
     fields
         .find("kind")
         .is_some_and(|(_, field)| is_string(field.data_type()))
         && fields
             .find("projection")
             .is_some_and(|(_, field)| is_string(field.data_type()))
-}
-
-/// Whether `data_type` structurally matches `GeoRasterCoord`: either a plain
-/// `STRUCT<kind, projection[, crs, ...]>` or a closed tagged union `(__tag: UInt8, _0: STRUCT<...>, ...)`.
-pub fn is_geo_raster_coord(data_type: &DataType) -> bool {
-    let DataType::Struct(fields) = data_type else {
-        return false;
-    };
-    if is_plain_geo_raster_coord_struct(fields) {
-        return true;
-    }
-    if fields
-        .find("__tag")
-        .is_some_and(|(_, f)| f.data_type() == &DataType::UInt8)
-    {
-        let mut saw_variant = false;
-        for field in fields.iter() {
-            let name = field.name();
-            if let Some(rest) = name.strip_prefix('_') {
-                if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
-                    let DataType::Struct(var_fields) = field.data_type() else {
-                        return false;
-                    };
-                    if !is_plain_geo_raster_coord_struct(var_fields) {
-                        return false;
-                    }
-                    saw_variant = true;
-                }
-            }
-        }
-        return saw_variant;
-    }
-    false
 }
 
 /// Whether `data_type` structurally matches `GeoRaster`:
@@ -143,8 +114,7 @@ pub fn is_any_raster(data_type: &DataType) -> bool {
     is_raster_2d(data_type) || is_geo_raster(data_type)
 }
 
-/// Reads the `GeoRasterCoordInfo` at `row` from a `GeoRaster` struct column (handling both plain
-/// struct and tagged-union layouts for `coord`).
+/// Reads the `GeoRasterCoordInfo` at `row` from a `GeoRaster` struct column.
 pub fn geo_raster_coord(column: &ArrayRef, row: usize) -> Option<GeoRasterCoordInfo> {
     if !is_geo_raster(column.data_type()) || row >= column.len() || column.is_null(row) {
         return None;
@@ -155,27 +125,15 @@ pub fn geo_raster_coord(column: &ArrayRef, row: usize) -> Option<GeoRasterCoordI
         return None;
     }
     let coord_struct = coord_col.as_struct();
-    let active = if let Some(tag_col) = coord_struct.column_by_name("__tag") {
-        let tag = tag_col
-            .as_primitive::<arrow::datatypes::UInt8Type>()
-            .value(row);
-        let variant_name = format!("_{tag}");
-        let variant = coord_struct.column_by_name(&variant_name)?;
-        if variant.is_null(row) {
-            return None;
-        }
-        variant.as_struct()
-    } else {
-        coord_struct
-    };
     let read_str = |name: &str| -> Option<String> {
-        let col = active.column_by_name(name)?;
+        let col = coord_struct.column_by_name(name)?;
         if col.is_null(row) {
             return None;
         }
-        let casted = cast(col, &DataType::Utf8).ok()?;
+        let one = col.slice(row, 1);
+        let casted = cast(&one, &DataType::Utf8).ok()?;
         let arr = casted.as_string::<i32>();
-        (!arr.is_null(row)).then(|| arr.value(row).to_string())
+        (!arr.is_null(0)).then(|| arr.value(0).to_string())
     };
     Some(GeoRasterCoordInfo {
         kind: read_str("kind")?,
@@ -553,13 +511,8 @@ pub fn is_transposed(mark: &proto::RasterMark) -> bool {
     mark.transpose == Some(true)
 }
 
-/// Whether `transpose` is enabled on a `GeoRasterMark`.
-pub fn is_geo_transposed(mark: &proto::GeoRasterMark) -> bool {
-    mark.transpose == Some(true)
-}
-
-/// Maps `channel` across `transpose`: when `transpose` is true, `X`↔`Y`/`X2`↔`Y2` (and
-/// `Longitude`↔`Latitude`/`Longitude2`↔`Latitude2`) swap.
+/// Maps `channel` across `transpose`: when `transpose` is true, `X`↔`Y` and `X2`↔`Y2` swap so
+/// horizontal axes read `y_domain`/`y_scale` and vertical axes read `x_domain`/`x_scale`.
 pub fn effective_axis_channel(channel: Channel, transpose: bool) -> Channel {
     if !transpose {
         return channel;
@@ -569,10 +522,6 @@ pub fn effective_axis_channel(channel: Channel, transpose: bool) -> Channel {
         Channel::X2 => Channel::Y2,
         Channel::Y => Channel::X,
         Channel::Y2 => Channel::X2,
-        Channel::Longitude => Channel::Latitude,
-        Channel::Longitude2 => Channel::Latitude2,
-        Channel::Latitude => Channel::Longitude,
-        Channel::Latitude2 => Channel::Longitude2,
         other => other,
     }
 }
@@ -580,7 +529,7 @@ pub fn effective_axis_channel(channel: Channel, transpose: bool) -> Channel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arrow::array::{Float64Array, Int64Array, ListArray, StringArray, StructArray, UInt8Array};
+    use arrow::array::{Float64Array, Int64Array, ListArray, StringArray, StructArray};
     use arrow::buffer::OffsetBuffer;
     use arrow::datatypes::{Field, Fields};
 
@@ -595,15 +544,13 @@ mod tests {
     }
 
     #[test]
-    fn geo_raster_recognizes_plain_struct_and_tagged_union_coords() {
-        // Plain struct layout (current branch / single-variant alias).
-        let plain_coord_fields = Fields::from(vec![
-            Field::new("kind", DataType::Utf8, false),
-            Field::new("projection", DataType::Utf8, false),
-            Field::new("crs", DataType::Utf8, true),
-        ]);
-        let plain_coord: ArrayRef = Arc::new(StructArray::new(
-            plain_coord_fields.clone(),
+    fn geo_raster_recognizes_struct_and_extracts_coord() {
+        let coord: ArrayRef = Arc::new(StructArray::new(
+            Fields::from(vec![
+                Field::new("kind", DataType::Utf8, false),
+                Field::new("projection", DataType::Utf8, false),
+                Field::new("crs", DataType::Utf8, true),
+            ]),
             vec![
                 Arc::new(StringArray::from(vec!["orthogonal"])),
                 Arc::new(StringArray::from(vec!["mercator"])),
@@ -611,32 +558,31 @@ mod tests {
             ],
             None,
         ));
-        let raster_fields = Fields::from(vec![
-            Field::new("width", DataType::Int64, false),
-            Field::new("height", DataType::Int64, false),
-            Field::new("coord", plain_coord.data_type().clone(), false),
-            Field::new(
-                "longitude_domain",
-                DataType::List(Arc::new(Field::new("item", DataType::Float64, true))),
-                false,
-            ),
-            Field::new(
-                "latitude_domain",
-                DataType::List(Arc::new(Field::new("item", DataType::Float64, true))),
-                false,
-            ),
-            Field::new(
-                "values",
-                DataType::List(Arc::new(Field::new("item", DataType::Float64, true))),
-                false,
-            ),
-        ]);
         let col: ArrayRef = Arc::new(StructArray::new(
-            raster_fields,
+            Fields::from(vec![
+                Field::new("width", DataType::Int64, false),
+                Field::new("height", DataType::Int64, false),
+                Field::new("coord", coord.data_type().clone(), false),
+                Field::new(
+                    "longitude_domain",
+                    DataType::List(Arc::new(Field::new("item", DataType::Float64, true))),
+                    false,
+                ),
+                Field::new(
+                    "latitude_domain",
+                    DataType::List(Arc::new(Field::new("item", DataType::Float64, true))),
+                    false,
+                ),
+                Field::new(
+                    "values",
+                    DataType::List(Arc::new(Field::new("item", DataType::Float64, true))),
+                    false,
+                ),
+            ]),
             vec![
                 Arc::new(Int64Array::from(vec![2])),
                 Arc::new(Int64Array::from(vec![2])),
-                plain_coord.clone(),
+                coord,
                 make_f64_pair(-180.0, 180.0),
                 make_f64_pair(-85.0, 85.0),
                 Arc::new(ListArray::new(
@@ -653,63 +599,6 @@ mod tests {
         assert!(is_any_raster(col.data_type()));
         assert_eq!(
             geo_raster_coord(&col, 0),
-            Some(GeoRasterCoordInfo {
-                kind: "orthogonal".into(),
-                projection: "mercator".into(),
-                crs: Some("EPSG:3857".into()),
-            })
-        );
-
-        // Tagged union layout (future Phase 2 multi-variant union).
-        let union_coord_fields = Fields::from(vec![
-            Field::new("__tag", DataType::UInt8, false),
-            Field::new("_0", DataType::Struct(plain_coord_fields), true),
-        ]);
-        let union_coord: ArrayRef = Arc::new(StructArray::new(
-            union_coord_fields,
-            vec![Arc::new(UInt8Array::from(vec![0u8])), plain_coord],
-            None,
-        ));
-        let union_raster_fields = Fields::from(vec![
-            Field::new("width", DataType::Int64, false),
-            Field::new("height", DataType::Int64, false),
-            Field::new("coord", union_coord.data_type().clone(), false),
-            Field::new(
-                "longitude_domain",
-                DataType::List(Arc::new(Field::new("item", DataType::Float64, true))),
-                false,
-            ),
-            Field::new(
-                "latitude_domain",
-                DataType::List(Arc::new(Field::new("item", DataType::Float64, true))),
-                false,
-            ),
-            Field::new(
-                "values",
-                DataType::List(Arc::new(Field::new("item", DataType::Float64, true))),
-                false,
-            ),
-        ]);
-        let union_col: ArrayRef = Arc::new(StructArray::new(
-            union_raster_fields,
-            vec![
-                Arc::new(Int64Array::from(vec![2])),
-                Arc::new(Int64Array::from(vec![2])),
-                union_coord,
-                make_f64_pair(-180.0, 180.0),
-                make_f64_pair(-85.0, 85.0),
-                Arc::new(ListArray::new(
-                    Arc::new(Field::new("item", DataType::Float64, true)),
-                    OffsetBuffer::from_lengths([4]),
-                    Arc::new(Float64Array::from(vec![1.0, 2.0, 3.0, 4.0])),
-                    None,
-                )),
-            ],
-            None,
-        ));
-        assert!(is_geo_raster(union_col.data_type()));
-        assert_eq!(
-            geo_raster_coord(&union_col, 0),
             Some(GeoRasterCoordInfo {
                 kind: "orthogonal".into(),
                 projection: "mercator".into(),

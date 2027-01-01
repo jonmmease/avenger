@@ -348,3 +348,67 @@ async fn geo_rasterize_to_mark_geo_raster_continuous_and_categorical() {
     };
     assert_eq!((rgba.width, rgba.height), (4, 2));
 }
+
+#[tokio::test]
+async fn direct_channel_selection_field_propagation_and_non_channel_safety() {
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("orig_lon", DataType::Float64, false),
+            Field::new("orig_lat", DataType::Float64, false),
+        ])),
+        vec![
+            Arc::new(Float64Array::from(vec![-100.0, 20.0])),
+            Arc::new(Float64Array::from(vec![10.0, 40.0])),
+        ],
+    )
+    .unwrap();
+    let sql = "DECLARE sel SELECTION;
+IMPORT MODULE avenger.tools.*;
+CREATE COMPONENT geo_pts(
+    INOUT s SELECTION,
+    my_lon FLOAT64,
+    my_lat FLOAT64,
+    is_filled BOOL DEFAULT FALSE NOT AGGREGATE
+)
+BEGIN
+    FROM GROUP ROWS
+    |> AGGREGATE mark_geo_symbol(
+         longitude => my_lon,
+         latitude => my_lat,
+         filled => is_filled,
+         coord => geo(projection => 'mercator'),
+         tools => [select(&s, type => interval(channels => ['longitude', 'latitude']))],
+         id => 'pts'
+       ) AS chart;
+END;
+FROM t
+|> AGGREGATE geo_pts(&sel, orig_lon, orig_lat, is_filled => FALSE) AS chart";
+
+    let ctx = session_with(batch);
+    let batches = mounted::sql(&ctx, sql)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let col = batches[0].column_by_name("chart").expect("chart column");
+    let charts = charts_from_arrow(col, Decode::Auto).unwrap();
+    let chart = charts[0].as_ref().expect("a chart").clone();
+    let resolved = chart.resolve();
+    let layer = resolved
+        .tree
+        .layers
+        .iter()
+        .find(|l| l.identity.name().ends_with("pts"))
+        .expect("pts layer");
+    let lon = layer
+        .mark
+        .encoding(avenger_chart::proto::Channel::Longitude)
+        .expect("longitude encoding");
+    let lat = layer
+        .mark
+        .encoding(avenger_chart::proto::Channel::Latitude)
+        .expect("latitude encoding");
+    assert_eq!(lon.selection_field, "orig_lon");
+    assert_eq!(lat.selection_field, "orig_lat");
+}

@@ -733,11 +733,9 @@ message GeoRasterMark {
   // How the raster image is filtered when scaled: `pixelated` keeps cells sharp and `smooth`
   // filters them. Defaults to `pixelated` for raster marks.
   ImageRendering image_rendering = 1;
-  // Swaps row and column indexing when true.
-  optional bool transpose = 2;
   // When true, numeric `0` cells in continuous `fill`/`color` mode are excluded from domain
   // fitting and rendered transparent. Defaults to false.
-  optional bool zero_transparent = 3;
+  optional bool zero_transparent = 2;
 
   // Optional `GeoRaster` struct column supplying default `longitude`, `longitude2`, `latitude`,
   // `latitude2`, `width`, `height`, `coord`, and cell `values`.

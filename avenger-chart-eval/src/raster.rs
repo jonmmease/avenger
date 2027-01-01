@@ -219,7 +219,7 @@ impl RasterSpec {
 
     pub(crate) fn from_geo(spec: &proto::GeoRasterMark) -> Self {
         Self {
-            transpose: raster::is_geo_transposed(spec),
+            transpose: false,
             zero_transparent: spec.zero_transparent == Some(true),
             geo: true,
         }
@@ -567,60 +567,137 @@ pub(crate) fn prepare_shaded_rasters<'a>(
     Ok((cached, base_opacity, arm_values))
 }
 
-#[cfg(feature = "geo")]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn apply_geo_raster_opacity(
-    entry: &mut CachedRaster,
-    opacity_enc: Option<&proto::Encoding>,
-    fallback: f32,
-    arm_values: &[ScalarOrArray<f32>],
-    row: usize,
-    left: f32,
-    top: f32,
-    w: f32,
-    h: f32,
-    x_scale: Option<&ConfiguredScale>,
-    y_scale: Option<&ConfiguredScale>,
-    rows: &LayerRows,
-    selections: &mut RasterSelections<'_>,
-) -> Result<Option<Arc<RgbaImage>>> {
-    let x_field = selection_field_for(rows.mark, Channel::Longitude);
-    let y_field = selection_field_for(rows.mark, Channel::Latitude);
-    let through;
-    let holds_spans = rows
-        .table
-        .columns()
-        .iter()
-        .any(|col| avenger_chart::span::is_span(col.data_type()));
-    let states = if selections.sources.lumps.is_empty() && !holds_spans {
-        selections.states
+/// Layer-level selection state hoisted out of per-row raster opacity loops.
+pub(crate) struct RasterOpacityContext<'a> {
+    x_field: Option<String>,
+    y_field: Option<String>,
+    borrowed_states: &'a BTreeMap<String, SelectionState>,
+    owned_states: Option<BTreeMap<String, SelectionState>>,
+    owners: &'a [String],
+    faceted: bool,
+    path: &'a str,
+}
+
+impl<'a> RasterOpacityContext<'a> {
+    pub(crate) fn new(
+        rows: &LayerRows,
+        states: &'a BTreeMap<String, SelectionState>,
+        owners: &'a [String],
+        sources: &Sources,
+        path: &'a str,
+        x_ch: Channel,
+        y_ch: Channel,
+    ) -> Result<Self> {
+        let holds_spans = rows
+            .table
+            .columns()
+            .iter()
+            .any(|col| avenger_chart::span::is_span(col.data_type()));
+        let owned_states = if sources.lumps.is_empty() && !holds_spans {
+            None
+        } else {
+            Some(crate::convert::selection::states_through(
+                states,
+                sources,
+                &rows.table,
+            )?)
+        };
+        Ok(Self {
+            x_field: selection_field_for(rows.mark, x_ch),
+            y_field: selection_field_for(rows.mark, y_ch),
+            borrowed_states: states,
+            owned_states,
+            owners,
+            faceted: !rows.partition.is_empty(),
+            path,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn apply_opacity(
+        &self,
+        entry: &mut CachedRaster,
+        opacity_enc: Option<&proto::Encoding>,
+        fallback: f32,
+        arm_values: &[ScalarOrArray<f32>],
+        row: usize,
+        rect: ScreenRect,
+        x_scale: Option<&ConfiguredScale>,
+        y_scale: Option<&ConfiguredScale>,
+        rows: &LayerRows,
+        warnings: &mut Vec<EvalWarning>,
+    ) -> Result<Option<Arc<RgbaImage>>> {
+        let states = self.owned_states.as_ref().unwrap_or(self.borrowed_states);
+        apply_raster_opacity(
+            entry,
+            opacity_enc,
+            fallback,
+            arm_values,
+            row,
+            rect,
+            self.x_field.as_deref(),
+            self.y_field.as_deref(),
+            x_scale,
+            y_scale,
+            rows,
+            states,
+            self.owners,
+            self.faceted,
+            self.path,
+            warnings,
+        )
+    }
+}
+
+pub(crate) fn row_fallback_opacity(base_opacity: Option<&ScalarOrArray<f32>>, row: usize) -> f32 {
+    let raw = base_opacity.map_or(1.0_f32, |op| at(op, row));
+    if raw.is_finite() {
+        raw.clamp(0.0, 1.0)
     } else {
-        through = crate::convert::selection::states_through(
-            selections.states,
-            selections.sources,
-            &rows.table,
-        )?;
-        &through
+        1.0
+    }
+}
+
+pub(crate) fn finish_raster_images(
+    rows: &LayerRows,
+    out_images: Vec<SceneImageSource>,
+    out_left: Vec<f32>,
+    out_top: Vec<f32>,
+    out_w: Vec<f32>,
+    out_h: Vec<f32>,
+    out_rows: Vec<u32>,
+) -> Result<Vec<Drawn>> {
+    if out_images.is_empty() {
+        return Ok(Vec::new());
+    }
+    let count = out_images.len() as u32;
+    let mark = SceneImageMark {
+        name: rows.name.clone(),
+        len: count,
+        image: ScalarOrArray::new_array(out_images),
+        x: ScalarOrArray::new_array(out_left),
+        y: ScalarOrArray::new_array(out_top),
+        width: ScalarOrArray::new_array(out_w),
+        height: ScalarOrArray::new_array(out_h),
+        align: scalar(ImageAlign::Left),
+        baseline: scalar(ImageBaseline::Top),
+        aspect: false,
+        smooth: rows.style.keyword(Property::ImageRendering) == Some("smooth"),
+        ..Default::default()
     };
-    let faceted = !rows.partition.is_empty();
-    apply_raster_opacity(
-        entry,
-        opacity_enc,
-        fallback,
-        arm_values,
-        row,
-        ScreenRect { left, top, w, h },
-        x_field.as_deref(),
-        y_field.as_deref(),
-        x_scale,
-        y_scale,
-        rows,
-        states,
-        selections.owners,
-        faceted,
-        selections.path,
-        selections.warnings,
-    )
+    let table = if out_rows.len() == rows.len()
+        && out_rows.iter().enumerate().all(|(i, &r)| r == i as u32)
+    {
+        rows.table.clone()
+    } else {
+        let idx = UInt32Array::from(out_rows);
+        take_record_batch(&rows.table, &idx)?
+    };
+    Ok(vec![Drawn {
+        paint_rows: PaintRows::All,
+        mark: mark.into(),
+        rows: table,
+    }])
 }
 
 #[inline(never)]
@@ -644,27 +721,17 @@ pub(crate) fn rasters_cached(
     let (cached, base_opacity, arm_values) =
         prepare_shaded_rasters(rows, RasterSpec::from_cartesian(spec), cache, carry)?;
     let opacity_enc = rows.encoding(Channel::Opacity);
-    let x_field = selection_field_for(rows.mark, Channel::X);
-    let y_field = selection_field_for(rows.mark, Channel::Y);
     let x_scale = rows.scale_for(Channel::X);
     let y_scale = rows.scale_for(Channel::Y);
-    let through;
-    let holds_spans = rows
-        .table
-        .columns()
-        .iter()
-        .any(|col| avenger_chart::span::is_span(col.data_type()));
-    let states = if selections.sources.lumps.is_empty() && !holds_spans {
-        selections.states
-    } else {
-        through = crate::convert::selection::states_through(
-            selections.states,
-            selections.sources,
-            &rows.table,
-        )?;
-        &through
-    };
-    let faceted = !rows.partition.is_empty();
+    let opacity_ctx = RasterOpacityContext::new(
+        rows,
+        selections.states,
+        selections.owners,
+        selections.sources,
+        selections.path,
+        Channel::X,
+        Channel::Y,
+    )?;
 
     let mut out_images: Vec<SceneImageSource> = Vec::with_capacity(cached.len());
     let mut out_left: Vec<f32> = Vec::with_capacity(cached.len());
@@ -684,28 +751,17 @@ pub(crate) fn rasters_cached(
         let w = (x1 - x0).abs();
         let h = (y1 - y0).abs();
 
-        let raw = base_opacity.as_ref().map_or(1.0_f32, |op| at(op, row));
-        let fallback = if raw.is_finite() {
-            raw.clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
-        let Some(image) = apply_raster_opacity(
+        let fallback = row_fallback_opacity(base_opacity.as_ref(), row);
+        let Some(image) = opacity_ctx.apply_opacity(
             entry,
             opacity_enc,
             fallback,
             &arm_values,
             row,
             ScreenRect { left, top, w, h },
-            x_field.as_deref(),
-            y_field.as_deref(),
             x_scale,
             y_scale,
             rows,
-            states,
-            selections.owners,
-            faceted,
-            selections.path,
             selections.warnings,
         )?
         else {
@@ -720,36 +776,7 @@ pub(crate) fn rasters_cached(
         out_rows.push(entry.row);
     }
 
-    if out_images.is_empty() {
-        return Ok(Vec::new());
-    }
-    let count = out_images.len() as u32;
-    let mark = SceneImageMark {
-        name: rows.name.clone(),
-        len: count,
-        image: ScalarOrArray::new_array(out_images),
-        x: ScalarOrArray::new_array(out_left),
-        y: ScalarOrArray::new_array(out_top),
-        width: ScalarOrArray::new_array(out_w),
-        height: ScalarOrArray::new_array(out_h),
-        align: scalar(ImageAlign::Left),
-        baseline: scalar(ImageBaseline::Top),
-        aspect: false,
-        smooth: rows.style.keyword(Property::ImageRendering) == Some("smooth"),
-        ..Default::default()
-    };
-    let table = if out_rows.len() == len && out_rows.iter().enumerate().all(|(i, &r)| r == i as u32)
-    {
-        rows.table.clone()
-    } else {
-        let idx = UInt32Array::from(out_rows);
-        take_record_batch(&rows.table, &idx)?
-    };
-    Ok(vec![Drawn {
-        paint_rows: PaintRows::All,
-        mark: mark.into(),
-        rows: table,
-    }])
+    finish_raster_images(rows, out_images, out_left, out_top, out_w, out_h, out_rows)
 }
 
 fn float_u8(v: f32) -> u8 {
@@ -788,11 +815,11 @@ fn apply_weight_alpha(
 }
 
 #[derive(Clone, Copy)]
-struct ScreenRect {
-    left: f32,
-    top: f32,
-    w: f32,
-    h: f32,
+pub(crate) struct ScreenRect {
+    pub(crate) left: f32,
+    pub(crate) top: f32,
+    pub(crate) w: f32,
+    pub(crate) h: f32,
 }
 
 fn selection_field_for(mark: &dyn MarkMessage, channel: Channel) -> Option<String> {
@@ -1198,8 +1225,22 @@ impl SpatialEvalCtx<'_, '_> {
         warnings: &mut Vec<EvalWarning>,
     ) -> SpatialMask {
         match cond {
-            Condition::Range { column, ends, .. } => {
-                if self.x_field.is_some_and(|f| f == column) {
+            Condition::Range {
+                column,
+                channel,
+                ends,
+                ..
+            } => {
+                let same_field = self.x_field.is_some() && self.x_field == self.y_field;
+                let match_x = !same_field
+                    || channel
+                        .as_deref()
+                        .is_none_or(|c| matches!(c, "x" | "longitude"));
+                let match_y = !same_field
+                    || channel
+                        .as_deref()
+                        .is_none_or(|c| matches!(c, "y" | "latitude"));
+                if match_x && self.x_field.is_some_and(|f| f == column) {
                     if let Some(xs) = self.x_scale {
                         return match range_to_pixel_span(
                             ends,
@@ -1219,7 +1260,7 @@ impl SpatialEvalCtx<'_, '_> {
                         };
                     }
                 }
-                if self.y_field.is_some_and(|f| f == column) {
+                if match_y && self.y_field.is_some_and(|f| f == column) {
                     if let Some(ys) = self.y_scale {
                         return match range_to_pixel_span(
                             ends,
@@ -1249,6 +1290,15 @@ impl SpatialEvalCtx<'_, '_> {
             } => {
                 if self.x_field.is_some_and(|f| f == column) {
                     if let Some(xs) = self.x_scale {
+                        if self.img_w == 0
+                            || self.rect.w <= 0.0
+                            || !period.is_finite()
+                            || *period <= 0.0
+                            || !start.is_finite()
+                            || !end.is_finite()
+                        {
+                            return SpatialMask::None;
+                        }
                         let width = if *end >= *start {
                             end - start
                         } else {
@@ -1256,13 +1306,6 @@ impl SpatialEvalCtx<'_, '_> {
                         };
                         if width >= *period {
                             return SpatialMask::All;
-                        }
-                        if self.img_w == 0
-                            || self.rect.w <= 0.0
-                            || !period.is_finite()
-                            || *period <= 0.0
-                        {
-                            return SpatialMask::None;
                         }
                         let centers: ArrayRef =
                             Arc::new(Float64Array::from_iter_values((0..self.img_w).map(|c| {
