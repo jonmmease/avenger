@@ -1666,12 +1666,12 @@ async fn mark_datashade_zoom_debounce_pan_immediate_settle_flush_and_bake() {
     assert_eq!(graph.next_tick(), None);
     assert_eq!((r0.2, r0.3), (vec![0.0, 100.0], vec![0.0, 100.0]));
 
-    // Unsettled zooms (t=10ms, 80ms) are held until settle or the 210ms deadline.
+    // Unsettled zooms (t=10ms, 80ms) are held until settle or trailing wait expires.
     let held1 = send(&graph, Some(vp("10.0", "90.0", "10.0", "90.0", false)), 10).await;
     assert_eq!(graph.next_tick(), at(210));
     assert_eq!(held1.2, vec![0.0, 100.0]);
     let held2 = send(&graph, Some(vp("20.0", "80.0", "20.0", "80.0", false)), 80).await;
-    assert_eq!(graph.next_tick(), at(210));
+    assert_eq!(graph.next_tick(), at(280));
     assert_eq!(held2.2, vec![0.0, 100.0]);
 
     // Settle (t=120ms): flushes immediately, cancels timer, native step (0.15, 0.2) with 15% overscan.
@@ -1682,25 +1682,25 @@ async fn mark_datashade_zoom_debounce_pan_immediate_settle_flush_and_bake() {
     assert!(xd[0] <= 11.0 + 1e-9 && xd[1] >= 89.0 - 1e-9, "xd={xd:?}");
     assert!(yd[0] <= 11.0 + 1e-9 && yd[1] >= 89.0 - 1e-9, "yd={yd:?}");
 
-    // Continuous zoom: held at 300ms and 400ms, flushed by max_wait=200ms timer at t=500ms.
+    // Continuous zoom: trailing deadline extends from 500ms to 600ms, then flushes at t=600ms.
     let _ = send(&graph, Some(vp("25.0", "75.0", "25.0", "75.0", false)), 300).await;
     assert_eq!(graph.next_tick(), at(500));
     let held_c = send(&graph, Some(vp("30.0", "70.0", "30.0", "70.0", false)), 400).await;
-    assert_eq!(graph.next_tick(), at(500));
+    assert_eq!(graph.next_tick(), at(600));
     assert_eq!((held_c.2, held_c.3), (xd, yd));
 
-    let (zw, zh, zxd, zyd) = send(&graph, None, 500).await;
+    let (zw, zh, zxd, zyd) = send(&graph, None, 600).await;
     assert_eq!(graph.next_tick(), None);
     assert!(((zxd[1] - zxd[0]) / zw as f64 - 0.1).abs() < 1e-9);
     assert!(((zyd[1] - zyd[0]) / zh as f64 - 40.0 / 300.0).abs() < 1e-9);
 
     // Small unsettled pan (span unchanged at 40, inside overscan buffer): no timer, reuses cache.
-    let pan_small = send(&graph, Some(vp("31.0", "71.0", "30.0", "70.0", false)), 600).await;
+    let pan_small = send(&graph, Some(vp("31.0", "71.0", "30.0", "70.0", false)), 650).await;
     assert_eq!(graph.next_tick(), None);
     assert_eq!(pan_small.2, zxd);
 
     // Large unsettled pan (outside overscan buffer): flushes immediately on the same cell lattice.
-    let (pw, _, pxd, _) = send(&graph, Some(vp("50.0", "90.0", "30.0", "70.0", false)), 620).await;
+    let (pw, _, pxd, _) = send(&graph, Some(vp("50.0", "90.0", "30.0", "70.0", false)), 670).await;
     assert_eq!(graph.next_tick(), None);
     assert!(((pxd[1] - pxd[0]) / pw as f64 - 0.1).abs() < 1e-9);
     assert!(
@@ -1710,9 +1710,9 @@ async fn mark_datashade_zoom_debounce_pan_immediate_settle_flush_and_bake() {
     assert_ne!(pxd, zxd);
 
     // Unsettled pan arriving while a zoom timer is pending flushes immediately and cancels it.
-    let _ = send(&graph, Some(vp("55.0", "85.0", "35.0", "65.0", false)), 700).await;
-    assert_eq!(graph.next_tick(), at(900));
-    let cancel_pan = send(&graph, Some(vp("10.0", "40.0", "35.0", "65.0", false)), 750).await;
+    let _ = send(&graph, Some(vp("55.0", "85.0", "35.0", "65.0", false)), 750).await;
+    assert_eq!(graph.next_tick(), at(950));
+    let cancel_pan = send(&graph, Some(vp("10.0", "40.0", "35.0", "65.0", false)), 800).await;
     assert_eq!(graph.next_tick(), None);
     assert!(cancel_pan.2[0] <= 10.0 + 1e-9 && cancel_pan.2[1] >= 40.0 - 1e-9);
 

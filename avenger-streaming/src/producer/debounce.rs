@@ -1,6 +1,6 @@
 //! Lodash-style debounce state machine for derived event streams, with optional
 //! per-partition isolation (`NULL` key bypass) and per-partition `flush` predicate.
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 use datafusion::{
     arrow::{
@@ -156,11 +156,17 @@ impl Debouncer {
         }
     }
 
-    fn flush_due(&mut self, now: Duration, emitted: &mut Vec<StreamBatch>) {
+    fn flush_due(
+        &mut self,
+        now: Duration,
+        emitted: &mut Vec<StreamBatch>,
+        skip_single: bool,
+        skip_partition: impl Fn(usize) -> bool,
+    ) {
         let trailing = self.trailing;
         match &mut self.state {
             State::Single(slot) => {
-                if slot.deadline.is_some_and(|d| d <= now) {
+                if !skip_single && slot.deadline.is_some_and(|d| d <= now) {
                     if trailing && let Some(row) = slot.pending.take() {
                         emitted.push(row);
                         slot.last_invoke = Some(now);
@@ -171,7 +177,8 @@ impl Debouncer {
             State::Partitioned { table, .. } => {
                 let mut due: Vec<(Duration, u64, usize)> = Vec::new();
                 for (idx, slot) in table.iter().enumerate() {
-                    if let Some(d) = slot.deadline
+                    if !skip_partition(idx)
+                        && let Some(d) = slot.deadline
                         && d <= now
                     {
                         due.push((d, slot.seq_order, idx));
@@ -199,164 +206,195 @@ impl Debouncer {
         self.last_now = t;
         let mut emitted = Vec::new();
 
-        self.flush_due(t, &mut emitted);
+        let Some(rows) = input.filter(|r| r.batch.num_rows() > 0) else {
+            self.flush_due(t, &mut emitted, false, |_| false);
+            return concat_stream_batches(emitted);
+        };
 
-        if let Some(rows) = input {
-            let n = rows.batch.num_rows();
-            if n > 0 {
-                // Evaluate optional `flush` and `partition` row-local projections on the batch.
-                let flush_flags = match &self.flush_program {
-                    None => None,
-                    Some(prog) => {
-                        let out = prog
-                            .apply(rows.clone())?
-                            .expect("projection preserves rows");
-                        Some(out.batch.column(0).clone())
-                    }
-                };
-                let keys = match &self.state {
-                    State::Single(_) => None,
-                    State::Partitioned {
-                        program, converter, ..
-                    } => {
-                        let out = program
-                            .apply(rows.clone())?
-                            .expect("projection preserves rows");
-                        let key_col = out.batch.column(0).clone();
-                        let encoded = converter.convert_columns(std::slice::from_ref(&key_col))?;
-                        Some((key_col, encoded))
-                    }
-                };
+        let n = rows.batch.num_rows();
+        // Evaluate optional `flush` and `partition` row-local projections on the batch.
+        let flush_flags = match &self.flush_program {
+            None => None,
+            Some(prog) => {
+                let out = prog
+                    .apply(rows.clone())?
+                    .expect("projection preserves rows");
+                Some(out.batch.column(0).clone())
+            }
+        };
+        let keys = match &self.state {
+            State::Single(_) => None,
+            State::Partitioned {
+                program, converter, ..
+            } => {
+                let out = program
+                    .apply(rows.clone())?
+                    .expect("projection preserves rows");
+                let key_col = out.batch.column(0).clone();
+                let encoded = converter.convert_columns(std::slice::from_ref(&key_col))?;
+                Some((key_col, encoded))
+            }
+        };
 
-                let mut touched_zero: Vec<Option<usize>> = Vec::new();
-                for i in 0..n {
-                    let row = StreamBatch {
-                        batch: rows.batch.slice(i, 1),
-                        origins: rows.origins.slice(i, 1),
-                    };
-
-                    // NULL partition keys bypass debouncing and leave active timers untouched.
-                    let slot_id = match (&keys, &mut self.state) {
-                        (Some((key_col, encoded)), State::Partitioned { table, .. }) => {
-                            if key_col.is_null(i) {
-                                emitted.push(row);
-                                continue;
-                            }
-                            let key_bytes = encoded.row(i);
-                            Some(table.get_or_insert(
-                                key_bytes.as_ref(),
-                                true,
-                                DebounceSlot::default,
-                                DebounceSlot::is_idle,
-                                |_, evicted| evicted.reset(),
-                            )?)
-                        }
-                        (None, State::Single(_)) => None,
-                        _ => unreachable!(),
-                    };
-
-                    let is_flush = flush_flags.as_ref().is_some_and(|col| {
-                        col.data_type() == &DataType::Boolean
-                            && col.is_valid(i)
-                            && col.as_boolean().value(i)
-                    });
-
-                    let order = self.next_order;
-                    self.next_order += 1;
-
-                    let slot = match (&mut self.state, slot_id) {
-                        (State::Single(s), None) => s,
-                        (State::Partitioned { table, .. }, Some(id)) => table.slot_mut(id),
-                        _ => unreachable!(),
-                    };
-
-                    if is_flush {
-                        emitted.push(row);
-                        slot.reset();
-                        continue;
-                    }
-
-                    if self.wait.is_zero() {
-                        if !slot.emitted_this_tick {
-                            touched_zero.push(slot_id);
-                        }
-                        if self.leading && !slot.emitted_this_tick {
-                            emitted.push(row);
-                            slot.emitted_this_tick = true;
-                            slot.last_invoke = Some(t);
-                            slot.last_call = Some(t);
-                            slot.pending_zero = None;
-                        } else if self.trailing {
-                            slot.emitted_this_tick = true;
-                            slot.pending_zero = Some(row);
-                            slot.last_call = Some(t);
-                        }
-                        continue;
-                    }
-
-                    let wait = self.wait;
-                    let max_wait = self.max_wait;
-                    let is_new_burst = slot.last_call.is_none_or(|lc| t >= lc.saturating_add(wait));
-                    if is_new_burst {
-                        if self.leading {
-                            emitted.push(row);
-                            slot.last_invoke = Some(t);
-                            slot.last_call = Some(t);
-                            slot.pending = None;
-                            slot.deadline = Some(t.saturating_add(wait));
-                            slot.seq_order = order;
-                        } else {
-                            // `trailing` is guaranteed true when `!leading`.
-                            slot.pending = Some(row);
-                            slot.last_call = Some(t);
-                            slot.last_invoke = Some(t);
-                            slot.deadline = Some(t.saturating_add(wait));
-                            slot.seq_order = order;
-                        }
-                    } else {
-                        let hit_max = max_wait.is_some_and(|mw| {
-                            slot.last_invoke
-                                .is_some_and(|li| t >= li.saturating_add(mw))
-                        });
-                        if hit_max {
-                            emitted.push(row);
-                            slot.pending = None;
-                            slot.last_invoke = Some(t);
-                            slot.last_call = Some(t);
-                            slot.deadline = Some(t.saturating_add(wait));
-                            slot.seq_order = order;
-                        } else {
-                            slot.last_call = Some(t);
-                            if self.trailing {
-                                slot.pending = Some(row);
-                            }
-                            slot.deadline = Some(match (max_wait, slot.last_invoke) {
-                                (Some(mw), Some(li)) if self.trailing => {
-                                    t.saturating_add(wait).min(li.saturating_add(mw))
-                                }
-                                _ => t.saturating_add(wait),
-                            });
-                            slot.seq_order = order;
-                        }
-                    }
-                }
-
-                // Flush same-tick coalesced `wait == 0` rows in deterministic arrival order.
-                if self.wait.is_zero() {
-                    for slot_id in touched_zero {
-                        let slot = match (&mut self.state, slot_id) {
-                            (State::Single(s), None) => s,
-                            (State::Partitioned { table, .. }, Some(id)) => table.slot_mut(id),
-                            _ => unreachable!(),
-                        };
-                        if let Some(row) = slot.pending_zero.take() {
-                            emitted.push(row);
-                            slot.last_invoke = Some(t);
-                        }
-                        slot.emitted_this_tick = false;
-                    }
+        // Flush overdue slots that this batch does not touch before mutating any slot
+        // or running LRU eviction; touched overdue slots stay pending so newer rows in
+        // this batch can supersede or flush them instead of double-emitting.
+        let skip_single = matches!(&self.state, State::Single(_));
+        let mut touched_existing = HashSet::new();
+        if let (Some((key_col, encoded)), State::Partitioned { table, .. }) = (&keys, &self.state) {
+            for i in 0..n {
+                if !key_col.is_null(i)
+                    && let Some(idx) = table.slot_index(encoded.row(i).as_ref())
+                {
+                    touched_existing.insert(idx);
                 }
             }
+        }
+        self.flush_due(t, &mut emitted, skip_single, |idx| {
+            touched_existing.contains(&idx)
+        });
+
+        let mut touched_zero: Vec<Option<usize>> = Vec::new();
+        for i in 0..n {
+            let row = StreamBatch {
+                batch: rows.batch.slice(i, 1),
+                origins: rows.origins.slice(i, 1),
+            };
+
+            // NULL partition keys bypass debouncing and leave active timers untouched.
+            let slot_id = match (&keys, &mut self.state) {
+                (Some((key_col, encoded)), State::Partitioned { table, .. }) => {
+                    if key_col.is_null(i) {
+                        emitted.push(row);
+                        continue;
+                    }
+                    let key_bytes = encoded.row(i);
+                    Some(table.get_or_insert(
+                        key_bytes.as_ref(),
+                        true,
+                        DebounceSlot::default,
+                        DebounceSlot::is_idle,
+                        |_, evicted| evicted.reset(),
+                    )?)
+                }
+                (None, State::Single(_)) => None,
+                _ => unreachable!(),
+            };
+
+            let is_flush = flush_flags.as_ref().is_some_and(|col| {
+                col.data_type() == &DataType::Boolean
+                    && col.is_valid(i)
+                    && col.as_boolean().value(i)
+            });
+
+            let order = self.next_order;
+            self.next_order += 1;
+
+            let slot = match (&mut self.state, slot_id) {
+                (State::Single(s), None) => s,
+                (State::Partitioned { table, .. }, Some(id)) => table.slot_mut(id),
+                _ => unreachable!(),
+            };
+
+            if is_flush {
+                emitted.push(row);
+                slot.reset();
+                continue;
+            }
+
+            if self.wait.is_zero() {
+                if !slot.emitted_this_tick {
+                    touched_zero.push(slot_id);
+                }
+                if self.leading && !slot.emitted_this_tick {
+                    emitted.push(row);
+                    slot.emitted_this_tick = true;
+                    slot.last_invoke = Some(t);
+                    slot.last_call = Some(t);
+                    slot.pending_zero = None;
+                } else if self.trailing {
+                    slot.emitted_this_tick = true;
+                    slot.pending_zero = Some(row);
+                    slot.last_call = Some(t);
+                }
+                continue;
+            }
+
+            if slot.deadline.is_some_and(|d| d <= t) {
+                if self.trailing && slot.pending.is_some() {
+                    // Keep `deadline <= t` so a later flush row cancels it or the
+                    // post-loop `flush_due` emits the latest superseded row once.
+                    slot.pending = Some(row);
+                    slot.last_call = Some(t);
+                    slot.seq_order = order;
+                    continue;
+                }
+                slot.clear_timer();
+            }
+
+            let wait = self.wait;
+            let max_wait = self.max_wait;
+            let is_new_burst = slot.last_call.is_none_or(|lc| t >= lc.saturating_add(wait));
+            if is_new_burst {
+                if self.leading {
+                    emitted.push(row);
+                    slot.last_invoke = Some(t);
+                    slot.last_call = Some(t);
+                    slot.pending = None;
+                    slot.deadline = Some(t.saturating_add(wait));
+                    slot.seq_order = order;
+                } else {
+                    // `trailing` is guaranteed true when `!leading`.
+                    slot.pending = Some(row);
+                    slot.last_call = Some(t);
+                    slot.last_invoke = Some(t);
+                    slot.deadline = Some(t.saturating_add(wait));
+                    slot.seq_order = order;
+                }
+            } else {
+                let hit_max = max_wait.is_some_and(|mw| {
+                    slot.last_invoke
+                        .is_some_and(|li| t >= li.saturating_add(mw))
+                });
+                if hit_max {
+                    emitted.push(row);
+                    slot.pending = None;
+                    slot.last_invoke = Some(t);
+                    slot.last_call = Some(t);
+                    slot.deadline = Some(t.saturating_add(wait));
+                    slot.seq_order = order;
+                } else {
+                    slot.last_call = Some(t);
+                    if self.trailing {
+                        slot.pending = Some(row);
+                    }
+                    slot.deadline = Some(match (max_wait, slot.last_invoke) {
+                        (Some(mw), Some(li)) if self.trailing => {
+                            t.saturating_add(wait).min(li.saturating_add(mw))
+                        }
+                        _ => t.saturating_add(wait),
+                    });
+                    slot.seq_order = order;
+                }
+            }
+        }
+
+        if self.wait.is_zero() {
+            // Flush same-tick coalesced `wait == 0` rows in deterministic arrival order.
+            for slot_id in touched_zero {
+                let slot = match (&mut self.state, slot_id) {
+                    (State::Single(s), None) => s,
+                    (State::Partitioned { table, .. }, Some(id)) => table.slot_mut(id),
+                    _ => unreachable!(),
+                };
+                if let Some(row) = slot.pending_zero.take() {
+                    emitted.push(row);
+                    slot.last_invoke = Some(t);
+                }
+                slot.emitted_this_tick = false;
+            }
+        } else {
+            self.flush_due(t, &mut emitted, false, |_| false);
         }
 
         concat_stream_batches(emitted)
@@ -718,9 +756,119 @@ mod tests {
             vals(b.step(Some(batch(&[4])), ms(180)).unwrap()),
             Vec::<i64>::new()
         );
-        assert_eq!(vals(b.step(Some(batch(&[5])), ms(200)).unwrap()), vec![4]);
-        assert_eq!(b.next_deadline(), ms(300));
-        assert_eq!(vals(b.step(None, ms(300)).unwrap()), vec![5]);
+        assert_eq!(vals(b.step(Some(batch(&[5])), ms(200)).unwrap()), vec![5]);
         assert_eq!(b.next_deadline(), None);
+        assert_eq!(
+            vals(b.step(Some(batch(&[6])), ms(240)).unwrap()),
+            Vec::<i64>::new()
+        );
+        assert_eq!(b.next_deadline(), ms(340));
+        assert_eq!(vals(b.step(None, ms(340)).unwrap()), vec![6]);
+        assert_eq!(b.next_deadline(), None);
+    }
+
+    #[test]
+    fn late_batch_supersedes_overdue_pending_without_double_emit() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new(crate::SEQ, DataType::Int64, false),
+            Field::new("k", DataType::Utf8, true),
+            Field::new("v", DataType::Int64, true),
+            Field::new("f", DataType::Boolean, true),
+        ]));
+
+        // 1. Non-flush late batch supersedes overdue pending and emits only the latest row.
+        let mut d = Debouncer::new(&Debounce {
+            wait_ms: 200,
+            max_wait_ms: Some(200),
+            leading: false,
+            trailing: true,
+            partition: None,
+            flush: Some(proj(schema.clone(), "f")),
+            max_partitions: 16,
+        })
+        .unwrap();
+        assert_eq!(
+            vals(
+                d.step(Some(key_batch(&[None], &[1], &[false])), ms(0))
+                    .unwrap()
+            ),
+            Vec::<i64>::new()
+        );
+        assert_eq!(
+            vals(
+                d.step(Some(key_batch(&[None], &[2], &[false])), ms(20))
+                    .unwrap()
+            ),
+            Vec::<i64>::new()
+        );
+        assert_eq!(d.next_deadline(), ms(200));
+        assert_eq!(
+            vals(
+                d.step(
+                    Some(key_batch(
+                        &[None, None, None],
+                        &[3, 4, 5],
+                        &[false, false, false],
+                    )),
+                    ms(220),
+                )
+                .unwrap()
+            ),
+            vec![5]
+        );
+        assert_eq!(d.next_deadline(), None);
+
+        // 2. Late batch containing a flush row cancels the overdue pending and emits only the flush.
+        assert_eq!(
+            vals(
+                d.step(Some(key_batch(&[None], &[10], &[false])), ms(500))
+                    .unwrap()
+            ),
+            Vec::<i64>::new()
+        );
+        assert_eq!(d.next_deadline(), ms(700));
+        assert_eq!(
+            vals(
+                d.step(
+                    Some(key_batch(&[None, None], &[11, 12], &[false, true])),
+                    ms(750),
+                )
+                .unwrap()
+            ),
+            vec![12]
+        );
+        assert_eq!(d.next_deadline(), None);
+
+        // 3. Partitioned: untouched overdue slot 'a' still flushes while touched overdue 'b'
+        // is superseded by its flush row.
+        let mut p = Debouncer::new(&Debounce {
+            wait_ms: 100,
+            max_wait_ms: None,
+            leading: false,
+            trailing: true,
+            partition: Some(proj(schema.clone(), "k")),
+            flush: Some(proj(schema, "f")),
+            max_partitions: 4,
+        })
+        .unwrap();
+        assert_eq!(
+            vals(
+                p.step(
+                    Some(key_batch(&[Some("a"), Some("b")], &[1, 2], &[false, false])),
+                    ms(0),
+                )
+                .unwrap()
+            ),
+            Vec::<i64>::new()
+        );
+        assert_eq!(p.next_deadline(), ms(100));
+        assert_eq!(
+            vals(
+                p.step(Some(key_batch(&[Some("b")], &[20], &[true])), ms(150))
+                    .unwrap()
+            ),
+            vec![1, 20]
+        );
+        assert_eq!(p.next_deadline(), None);
     }
 }

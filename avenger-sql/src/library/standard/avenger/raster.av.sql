@@ -243,7 +243,6 @@ BEGIN
     STREAM_DEBOUNCE(
       vp_raw,
       200,
-      max_wait => 200,
       flush => r -> NOT r.is_zoom
     ),
     avenger.previous.vp_state,
