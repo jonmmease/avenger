@@ -1646,7 +1646,8 @@ fn geo_rasterize() -> Function {
          coordinate system descriptor in `coord` (`STRUCT<kind STRING, projection STRING, crs \
          STRING>`). For `'mercator'`, latitudes beyond `±85.051129°` are excluded. Unwrapped \
          antimeridian domains such as `[140.0, 220.0]` wrap longitudes around the domain \
-         midpoint automatically.",
+         midpoint automatically. Structural type aliases (`GeoRaster`, `GeoRasterCoord`) \
+         live in `avenger.geo_raster`.",
     )
     .param(
         "aggregate",

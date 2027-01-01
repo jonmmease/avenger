@@ -1400,8 +1400,8 @@ async fn geo_rasterize_wraps_antimeridian_filters_poles_and_sets_coord() {
         "expected projection error, got {errs:?}"
     );
 
-    // 4. GROUP BY composition + structural compatibility with avenger.raster.GeoRaster<INT64>.
-    let grouped = "IMPORT MODULE avenger.raster.GeoRaster;
+    // 4. GROUP BY composition + structural compatibility with avenger.geo_raster.GeoRaster<INT64>.
+    let grouped = "IMPORT MODULE avenger.geo_raster.GeoRaster;
 FROM geo_pts
 |> AGGREGATE CAST(
      geo_rasterize(
