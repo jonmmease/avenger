@@ -401,8 +401,9 @@ async fn navigate_selection_syncs_orthogonal_geo_wrap_home_and_skips_noop_reinst
         other => panic!("expected CyclicRange, got {other:?}"),
     }
 
-    // 2. Fitted Mercator updates vp on resize with settled=true; Identity emits linear Ranges.
-    use avenger_eventstream::window::{WindowEvent, WindowResizeEvent};
+    // 2. Fitted Mercator updates vp on resize with settled=true (even after a bare click that
+    //    must not leave `navigating` stuck true); Identity emits linear Ranges.
+    use avenger_eventstream::window::{ElementState, WindowEvent, WindowResizeEvent};
     let (mut fit_app, _, fit_changes) =
         app(make_geo(Projection::builtin(ProjectionType::Mercator))).await;
     assert!(matches!(
@@ -410,6 +411,16 @@ async fn navigate_selection_syncs_orthogonal_geo_wrap_home_and_skips_noop_reinst
         Condition::CyclicRange { .. }
     ));
     let before_resize = vp_of(&fit_app)[0].conditions.clone();
+    let at = center(&fit_app, 0);
+    send(
+        &mut fit_app,
+        [
+            moved(at),
+            mouse(ElementState::Pressed),
+            mouse(ElementState::Released),
+        ],
+    )
+    .await;
     fit_changes.lock().unwrap().clear();
     send(
         &mut fit_app,

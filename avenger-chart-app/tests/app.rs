@@ -2553,7 +2553,7 @@ async fn navigate_selection_syncs_mount_pan_resize_home_and_skips_noop_reinstall
         .iter()
         .any(|c| c.settled && !c.domains.is_empty()));
 
-    // Resize syncs again (with settled=true).
+    // Resize keeps the panned domain and does not emit a spurious vp report.
     changes.lock().unwrap().clear();
     send(
         &mut base_app,
@@ -2657,4 +2657,47 @@ async fn navigate_selection_syncs_mount_pan_resize_home_and_skips_noop_reinstall
         .unwrap()
         .iter()
         .any(|c| c.settled && c.selection("vp").is_some()));
+
+    // 5. Same-chart conditional restyle reading `vp` reflects the mounted viewport on first build.
+    let driver = Plot::cartesian([CartesianLayer::symbol(
+        cars(),
+        SymbolMark::builder().x("weight").y("mpg"),
+    )])
+    .id("driver")
+    .tools([Navigate::builder().selection("vp").throttle(0)]);
+    let follower_fill =
+        Encoding::direct_value("lightgray").conditional([ConditionalValue::direct_value(
+            Predicate::selected("vp"),
+            "crimson",
+        )]);
+    let follower = Plot::cartesian([CartesianLayer::symbol(
+        cars(),
+        SymbolMark::builder()
+            .x("weight")
+            .y("mpg")
+            .fill(follower_fill),
+    )])
+    .id("follower");
+    let restyle_chart = Chart::builder(Concat::new(Direction::Row).children([driver, follower]))
+        .selections([Selection::new("vp", SelectionResolution::Intersect)])
+        .build()
+        .unwrap();
+    let (restyle_app, _, _) = app(restyle_chart).await;
+    fn has_crimson(marks: &[SceneMark]) -> bool {
+        use avenger_color::ColorOrGradient;
+        marks.iter().any(|mark| match mark {
+            SceneMark::Group(g) => has_crimson(&g.marks),
+            SceneMark::Symbol(s) => s.fill.as_iter(s.fill.len(), None).any(|fill| {
+                matches!(
+                    fill,
+                    &ColorOrGradient::Color([r, g, b, _]) if r > 0.8 && g < 0.2 && b < 0.3
+                )
+            }),
+            _ => false,
+        })
+    }
+    assert!(
+        has_crimson(&restyle_app.scenes()[0].marks),
+        "expected mounted vp selection restyle to paint crimson on initial build"
+    );
 }

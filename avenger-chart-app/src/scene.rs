@@ -67,59 +67,38 @@ impl AppBuild<ChartAppState> for ChartBuild {
     ) -> Result<(), AvengerAppError> {
         let mut rebuild_chart = false;
         for applied in state.updates.take() {
+            if !matches!(
+                applied,
+                Applied::CaptureEvents(_) | Applied::ViewportSubscription(_)
+            ) {
+                rebuild_chart = true;
+            }
             match applied {
                 Applied::Chart(update, editors) => {
                     state.install(*update).map_err(app_error)?;
                     state.edit_revision = editors.revision();
                     crate::surface::acknowledge(state, scenes.time());
-                    rebuild_chart = true;
                 }
-                Applied::Styles(cascade) => {
-                    state.evaluator.set_cascade(cascade);
-                    rebuild_chart = true;
-                }
-                Applied::Mode(mode, on) => {
-                    state.evaluator.set_mode(mode, on);
-                    rebuild_chart = true;
-                }
-                Applied::Selection(name, selection) => {
-                    state.set_selection(&name, selection);
-                    rebuild_chart = true;
-                }
-                Applied::Clauses(name, clauses) => {
-                    state.set_clauses(&name, clauses);
-                    rebuild_chart = true;
-                }
-                Applied::ModesOn(names) => {
-                    state.set_modes_on(&names);
-                    rebuild_chart = true;
-                }
+                Applied::Styles(cascade) => state.evaluator.set_cascade(cascade),
+                Applied::Mode(mode, on) => state.evaluator.set_mode(mode, on),
+                Applied::Selection(name, selection) => state.set_selection(&name, selection),
+                Applied::Clauses(name, clauses) => state.set_clauses(&name, clauses),
+                Applied::ModesOn(names) => state.set_modes_on(&names),
                 Applied::Views(views) => {
                     for (identity, domain) in views {
                         state.evaluator.set_scale_view(&identity, domain);
                     }
-                    rebuild_chart = true;
                 }
                 Applied::ResetViews => {
                     state.evaluator.clear_scale_views();
                     state.refit_at_home();
                     state.navigating = false;
-                    rebuild_chart = true;
                 }
-                Applied::RefitLayout => {
-                    state.evaluator.refit_layout();
-                    rebuild_chart = true;
-                }
-                Applied::Preferences(preferences) => {
-                    state.preferences = preferences;
-                    rebuild_chart = true;
-                }
+                Applied::RefitLayout => state.evaluator.refit_layout(),
+                Applied::Preferences(preferences) => state.preferences = preferences,
                 Applied::CaptureEvents(on) => state.capture.set(on),
                 Applied::ViewportSubscription(sub) => state.capture.set_viewport_subscription(sub),
-                Applied::PixelRatio(ratio) => {
-                    state.pixel_ratio = ratio;
-                    rebuild_chart = true;
-                }
+                Applied::PixelRatio(ratio) => state.pixel_ratio = ratio,
             }
         }
         tools::write_moved(state, None);
@@ -138,7 +117,12 @@ impl AppBuild<ChartAppState> for ChartBuild {
             state.interaction.paint(scenes, state.keyboard.as_ref());
             return Ok(());
         }
-        let [width, height] = scenes.size();
+        let navigating = std::mem::take(&mut state.navigating);
+        let size = scenes.size();
+        let resized = state.last_size != Some(size);
+        state.last_size = Some(size);
+        let settled = !navigating || rebuild_chart || resized;
+        let [width, height] = size;
         // Under a free height, the chart lays out at the height that it needs at the width.
         let host = HostInputs {
             width: Some(width),
@@ -146,12 +130,12 @@ impl AppBuild<ChartAppState> for ChartBuild {
             preferences: state.preferences.clone(),
             theme: None,
         };
-        let result = if let Some(panel) = state.form.request(scenes.size()) {
-            state.evaluator.evaluate_popup(&host, &panel)
-        } else {
-            state.evaluator.evaluate(&host)
+        let panel = state.form.request(size);
+        let result = match &panel {
+            Some(panel) => state.evaluator.evaluate_popup(&host, panel),
+            None => state.evaluator.evaluate(&host),
         };
-        let evaluated = match result {
+        let mut evaluated = match result {
             Ok(result) => result,
             Err(error @ EvalError::InvalidLayout(_)) => {
                 // Keep the chart and its data, but never dispatch into a previous
@@ -196,7 +180,22 @@ impl AppBuild<ChartAppState> for ChartBuild {
             state.pixel_ratio,
             || scenes.time(),
         );
-        tools::sync_viewport_selections(state, !state.navigating);
+        let written = tools::sync_viewport_selections(state, settled);
+        if chart_reads_selections(state.chart(), &written) {
+            evaluated = match &panel {
+                Some(panel) => state.evaluator.evaluate_popup(&host, panel),
+                None => state.evaluator.evaluate(&host),
+            }
+            .map_err(app_error)?;
+            state.content_size = match state.free_height {
+                true => Some([evaluated.scene.width, evaluated.scene.height]),
+                false => (state.evaluator).content_size(&host).map_err(app_error)?,
+            };
+            state.min_width = min_width(state, width).map_err(app_error)?;
+            state.plots = evaluated.plots;
+            state.boxes = evaluated.boxes;
+            state.form.frame = evaluated.panel;
+        }
         state.warnings = evaluated.warnings;
         selections::refocus(state);
         crate::primitive::reconcile_all(state, scenes.size(), scenes.time());
@@ -234,4 +233,41 @@ impl AppBuild<ChartAppState> for ChartBuild {
     fn dispatched(&self, state: &mut ChartAppState, inputs: &Inputs<'_>) {
         events::capture(state, inputs);
     }
+}
+
+fn predicate_reads_any(predicate: &avenger_chart::proto::Predicate, names: &[String]) -> bool {
+    use avenger_chart::proto::predicate::Predicate;
+    match predicate.predicate.as_ref() {
+        Some(Predicate::Selected(sel)) => names.iter().any(|n| n == &sel.selection),
+        Some(Predicate::All(list) | Predicate::Any(list)) => list
+            .predicates
+            .iter()
+            .any(|inner| predicate_reads_any(inner, names)),
+        Some(Predicate::Negate(inner)) => predicate_reads_any(inner, names),
+        None => false,
+    }
+}
+
+fn chart_reads_selections(chart: &avenger_chart::Chart, names: &[String]) -> bool {
+    if names.is_empty() {
+        return false;
+    }
+    let resolved = chart.resolve();
+    resolved.scales.iter().any(|group| {
+        matches!(
+            &group.spec.domain,
+            Some(avenger_chart::proto::scale::Domain::Selection(sel))
+                if names.iter().any(|n| n == &sel.selection)
+        )
+    }) || resolved.tree.layers.iter().any(|layer| {
+        layer.layer.mark().is_some_and(|mark| {
+            mark.encodings().any(|(_, enc)| {
+                enc.conditional.iter().any(|cond| {
+                    cond.predicate
+                        .as_ref()
+                        .is_some_and(|p| predicate_reads_any(p, names))
+                })
+            })
+        })
+    })
 }

@@ -448,6 +448,9 @@ pub struct ChartAppState {
     pub(crate) moved: Vec<(Identity, Channel, ConfiguredScale)>,
     /// Whether a pan/zoom navigation gesture is currently in progress.
     pub(crate) navigating: bool,
+    /// Last scene size passed to `ChartBuild::build`, used to mark resize-triggered viewport
+    /// selection syncs as settled.
+    pub(crate) last_size: Option<[f32; 2]>,
     /// Last viewport selection conditions written per active `(plot_identity, selection)`.
     /// Preserved across `install()` so chart refreshes (e.g. datashade re-bins) with an
     /// unchanged viewport do not re-emit spurious selection updates.
@@ -520,6 +523,7 @@ impl ChartAppState {
             min_width: None,
             moved: Vec::new(),
             navigating: false,
+            last_size: None,
             viewport_clauses: Vec::new(),
             updates,
             on_change,

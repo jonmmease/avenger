@@ -403,7 +403,7 @@ fn settled_projection(state: &mut ChartAppState, identity: &Identity) {
 /// viewport interval. Skips writing when the computed conditions match the last written clause
 /// (within float tolerance) so chart refreshes such as datashade re-bins do not re-trigger
 /// downstream queries unnecessarily.
-pub(crate) fn sync_viewport_selections(state: &mut ChartAppState, settled: bool) {
+pub(crate) fn sync_viewport_selections(state: &mut ChartAppState, settled: bool) -> Vec<String> {
     let pending: Vec<(Identity, String, Vec<Condition>)> = (state.declaring())
         .filter(|declared| declared.plot_tools)
         .filter_map(|declared| {
@@ -448,7 +448,12 @@ pub(crate) fn sync_viewport_selections(state: &mut ChartAppState, settled: bool)
                         (-period / 2.0, period / 2.0)
                     } else {
                         let wrap = |v: f64| (v + period / 2.0).rem_euclid(period) - period / 2.0;
-                        (wrap(lo), wrap(hi))
+                        let start = wrap(lo);
+                        let mut end = wrap(hi);
+                        if hi > lo && (end + period / 2.0).abs() <= 1e-9 {
+                            end = period / 2.0;
+                        }
+                        (start, end)
                     };
                     Condition::CyclicRange {
                         column,
@@ -504,7 +509,7 @@ pub(crate) fn sync_viewport_selections(state: &mut ChartAppState, settled: bool)
         .viewport_clauses
         .retain(|(key, _)| active_keys.contains(key));
 
-    let mut wrote_any = false;
+    let mut written = Vec::new();
     for (identity, selection, conditions) in pending {
         let key = (identity.clone(), selection.clone());
         let unchanged = state
@@ -521,14 +526,17 @@ pub(crate) fn sync_viewport_selections(state: &mut ChartAppState, settled: bool)
         } else {
             state.viewport_clauses.push((key, conditions));
         }
-        wrote_any = true;
+        if !written.iter().any(|name| name == &selection) {
+            written.push(selection);
+        }
     }
-    if wrote_any {
+    if !written.is_empty() {
         state.report(ChartChange {
             settled,
             ..ChartChange::default()
         });
     }
+    written
 }
 
 fn approx_eq(a: f64, b: f64) -> bool {
