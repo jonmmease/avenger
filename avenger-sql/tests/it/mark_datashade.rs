@@ -487,6 +487,7 @@ async fn run_with_viewport(
         plot_widths: vec![Some(plot_size.0)],
         plot_heights: vec![Some(plot_size.1)],
         pixel_ratio: Some(pixel_ratio),
+        settled: true,
         domain_marks: vec![Some("mark_datashade_1.raster".into())],
         domain_texts: vec![
             Some(vec![Some(x_domain.0.into()), Some(x_domain.1.into())]),
@@ -495,21 +496,96 @@ async fn run_with_viewport(
         ..Default::default()
     };
     let input = pass::event_batch(std::slice::from_ref(&event));
-    let input_with_origin = pass::event_batch_with_origin(&[event]);
+    let input_with_origin = pass::event_batch_with_origin(std::slice::from_ref(&event));
+    type StreamTables = (
+        Arc<dyn datafusion::catalog::TableProvider>,
+        Arc<dyn datafusion::catalog::TableProvider>,
+        bool,
+    );
+    let mut stream_tables: std::collections::HashMap<String, StreamTables> =
+        std::collections::HashMap::new();
+    if !updated.streams.is_empty() {
+        let mut producers = avenger_streaming::producer::Producers::default();
+        let mut order = Vec::new();
+        for spec in &updated.streams {
+            let p = producers.resolve(spec).unwrap();
+            p.register(&mut order);
+        }
+        for p in &order {
+            p.log.subscribe();
+        }
+        let raw_queue =
+            avenger_streaming::EventQueue::new(avenger_chart::events::schema()).unwrap();
+        let numbered = raw_queue
+            .append_numbered(avenger_chart::events::frame(&[event]))
+            .unwrap();
+        let faulted = avenger_streaming::producer::deliver(&order, &[numbered])
+            .await
+            .unwrap();
+        assert!(!faulted, "derived stream faulted during viewport delivery");
+        let to_table =
+            |schema, batches: Vec<RecordBatch>| -> Arc<dyn datafusion::catalog::TableProvider> {
+                if batches.is_empty() {
+                    Arc::new(datafusion::datasource::empty::EmptyTable::new(schema))
+                } else {
+                    Arc::new(MemTable::try_new(schema, vec![batches]).unwrap())
+                }
+            };
+        for p in &order {
+            let pos = p.log.position();
+            let plain = p.log.unread(0, pos).unwrap();
+            let has_rows = !plain.is_empty();
+            let with_origin = p.log.unread_with_origin(0, pos).unwrap();
+            stream_tables.insert(
+                p.spec.name.clone(),
+                (
+                    to_table(p.log.schema(), plain),
+                    to_table(p.log.origin_schema(), with_origin),
+                    has_rows,
+                ),
+            );
+        }
+    }
     for stmt in &mut updated.statements {
-        let plan = match &mut stmt.plan {
-            StatementPlan::Variable { plan, .. } | StatementPlan::Insert { plan, .. } => plan,
+        let (plan, skip_initial_if_empty) = match &mut stmt.plan {
+            StatementPlan::Variable {
+                plan,
+                skip_initial_if_empty,
+                ..
+            } => (plan, Some(skip_initial_if_empty)),
+            StatementPlan::Insert { plan, .. } => (plan, None),
             _ => continue,
         };
+        let mut injected = false;
         *plan = replace_held(plan, |provider| match provider {
-            Held::NewEvents(ne) if ne.stream.is_none() => Some(if ne.with_origin {
-                input_with_origin.clone()
-            } else {
-                input.clone()
-            }),
+            Held::NewEvents(ne) if ne.stream.is_none() => {
+                injected = true;
+                Some(if ne.with_origin {
+                    input_with_origin.clone()
+                } else {
+                    input.clone()
+                })
+            }
+            Held::NewEvents(ne) => {
+                let name = &ne.stream.as_ref()?.name;
+                let (plain, origin, has_rows) = stream_tables.get(name)?;
+                if *has_rows {
+                    injected = true;
+                }
+                Some(if ne.with_origin {
+                    origin.clone()
+                } else {
+                    plain.clone()
+                })
+            }
             _ => None,
         })
         .unwrap();
+        if injected {
+            if let Some(skip) = skip_initial_if_empty {
+                *skip = false;
+            }
+        }
     }
     let batches = updated.run(&session()).await.unwrap();
     first_chart(&batches[0], "chart")

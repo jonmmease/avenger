@@ -271,6 +271,20 @@ fn settled(state: &mut ChartAppState, identity: &Identity) {
     for name in selections {
         state.touch(&name);
     }
+    state.capture.mark_settled_plot(identity.clone());
+    if !domains.is_empty() {
+        for (plot_index, plot) in state.plots.iter().enumerate() {
+            let shares_scale = plot.kind.positions().iter().any(|&channel| {
+                state
+                    .evaluator
+                    .scale_identity(plot_index, channel)
+                    .is_some_and(|scale| domains.iter().any(|(settled, _)| settled == scale))
+            });
+            if shares_scale {
+                state.capture.mark_settled_plot(plot.identity.clone());
+            }
+        }
+    }
     state.report(ChartChange {
         domains,
         settled: true,
@@ -347,6 +361,18 @@ fn settled_projection(state: &mut ChartAppState, identity: &Identity) {
             .or_else(|| evaluator.home_projection(index));
         if let (Some(projection), Some(shown)) = (evaluator.projection_identity(index), shown) {
             projections.push((projection.clone(), shown));
+        }
+    }
+    state.capture.mark_settled_plot(identity.clone());
+    if let Some((settled, _)) = projections.first() {
+        for (plot_index, plot) in state.plots.iter().enumerate() {
+            let shares_projection = state
+                .evaluator
+                .projection_identity(plot_index)
+                .is_some_and(|projection| projection == settled);
+            if shares_projection {
+                state.capture.mark_settled_plot(plot.identity.clone());
+            }
         }
     }
     state.report(ChartChange {

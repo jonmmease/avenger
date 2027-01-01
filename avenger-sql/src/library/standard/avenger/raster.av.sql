@@ -46,6 +46,21 @@ CREATE PRIVATE FUNCTION _parse_domain<T: FLOAT64 | DATETIME | TIMESTAMP>(
   )
 );
 
+CREATE PRIVATE FUNCTION _domain_span(d ARRAY<STRING>) RETURNS FLOAT64 AS (
+  IF(
+    d IS NOT NULL,
+    COALESCE(
+      SAFE_CAST(d[OFFSET(1)] AS FLOAT64) - SAFE_CAST(d[OFFSET(0)] AS FLOAT64),
+      CAST(
+        UNIX_MICROS(SAFE_CAST(d[OFFSET(1)] AS TIMESTAMP))
+          - UNIX_MICROS(SAFE_CAST(d[OFFSET(0)] AS TIMESTAMP))
+        AS FLOAT64
+      )
+    ),
+    CAST(NULL AS FLOAT64)
+  )
+);
+
 CREATE PRIVATE FUNCTION _snap_axis(
   step FLOAT64,
   prev_step FLOAT64,
@@ -153,10 +168,9 @@ OPTIONS (
   description = 'Interactive Datashader mark that bins rows on a viewport-reactive pixel grid and updates automatically on pan, zoom, and resize.'
 )
 BEGIN
-  DECLARE plot_size STRUCT<w FLOAT64, h FLOAT64>;
-  DECLARE vp_dom STRUCT<x ARRAY<STRING>, y ARRAY<STRING>>;
-  DECLARE plot_w FLOAT64 DEFAULT 600.0;
-  DECLARE plot_h FLOAT64 DEFAULT 400.0;
+  DECLARE vp_state STRUCT<w FLOAT64, h FLOAT64, x ARRAY<STRING>, y ARRAY<STRING>>;
+  DECLARE plot_w FLOAT64;
+  DECLARE plot_h FLOAT64;
   DECLARE vp_x ARRAY<STRING>;
   DECLARE vp_y ARRAY<STRING>;
   DECLARE full_x ARRAY<STRING>;
@@ -173,32 +187,20 @@ BEGIN
   DECLARE snapped_y STRUCT<dom ARRAY<STRING>, bins INT64>;
   DECLARE grid_w INT64;
   DECLARE grid_h INT64;
+  DECLARE use_x_dom ARRAY<STRING>;
+  DECLARE use_y_dom ARRAY<STRING>;
+  DECLARE use_grid_w INT64;
+  DECLARE use_grid_h INT64;
   DECLARE zt BOOL;
   DECLARE scatter_limit INT64;
   DECLARE probe_limit INT64;
   DECLARE probe_count INT64;
   DECLARE in_scatter BOOL DEFAULT FALSE;
 
-  SET plot_size = (
-    FROM STREAM_NEW(avenger.events)
+  CREATE STREAM vp_raw AS (
+    FROM avenger.events
     |> WHERE event.type = 'viewport' AND size.raster.plot_area.width IS NOT NULL
-    |> ORDER BY seq DESC
-    |> LIMIT 1
-    |> SELECT STRUCT(
-         size.raster.plot_area.width AS w,
-         size.raster.plot_area.height AS h
-       )
-  );
-  SET plot_w = COALESCE(plot_size.w, avenger.previous.plot_w);
-  SET plot_h = COALESCE(plot_size.h, avenger.previous.plot_h);
-
-  SET vp_dom = (
-    FROM STREAM_NEW(avenger.events)
-    |> WHERE event.type = 'viewport' AND size.raster.plot_area.width IS NOT NULL
-      AND (ARRAY_LENGTH(domain.raster.x) >= 2 OR ARRAY_LENGTH(domain.raster.y) >= 2)
-    |> ORDER BY seq DESC
-    |> LIMIT 1
-    |> SELECT STRUCT(
+    |> EXTEND
          IF(
            ARRAY_LENGTH(domain.raster.x) >= 2,
            [
@@ -206,7 +208,7 @@ BEGIN
              CAST(GREATEST(domain.raster.x[OFFSET(0)], domain.raster.x[OFFSET(1)]) AS STRING)
            ],
            CAST(NULL AS ARRAY<STRING>)
-         ) AS x,
+         ) AS x_str,
          IF(
            ARRAY_LENGTH(domain.raster.y) >= 2,
            [
@@ -214,11 +216,47 @@ BEGIN
              CAST(GREATEST(domain.raster.y[OFFSET(0)], domain.raster.y[OFFSET(1)]) AS STRING)
            ],
            CAST(NULL AS ARRAY<STRING>)
-         ) AS y
+         ) AS y_str
+    |> SELECT
+         size.raster.plot_area.width AS w,
+         size.raster.plot_area.height AS h,
+         x_str AS x,
+         y_str AS y,
+         _domain_span(x_str) AS span_x,
+         _domain_span(y_str) AS span_y,
+         event.settled AS settled
+    |> MATCH_RECOGNIZE(
+         MEASURES
+           CLASSIFIER() = 'zoom' AS is_zoom
+         ALL ROWS PER MATCH
+         PATTERN (zoom | immediate)
+         DEFINE
+           zoom AS NOT settled
+             AND (
+               (PREV(span_x) > 0.0 AND ABS(span_x - PREV(span_x)) > PREV(span_x) * 1e-4)
+               OR (PREV(span_y) > 0.0 AND ABS(span_y - PREV(span_y)) > PREV(span_y) * 1e-4)
+             ),
+           immediate AS TRUE
        )
   );
-  SET vp_x = COALESCE(vp_dom.x, avenger.previous.vp_x);
-  SET vp_y = COALESCE(vp_dom.y, avenger.previous.vp_y);
+  SET vp_state = STREAM_REDUCE(
+    STREAM_DEBOUNCE(
+      vp_raw,
+      200,
+      flush => r -> NOT r.is_zoom
+    ),
+    avenger.previous.vp_state,
+    (prev, r) -> STRUCT(
+      COALESCE(r.w, prev.w) AS w,
+      COALESCE(r.h, prev.h) AS h,
+      COALESCE(r.x, prev.x) AS x,
+      COALESCE(r.y, prev.y) AS y
+    )
+  );
+  SET plot_w = COALESCE(vp_state.w, 600.0);
+  SET plot_h = COALESCE(vp_state.h, 400.0);
+  SET vp_x = vp_state.x;
+  SET vp_y = vp_state.y;
 
   SET full_x = (
     FROM GROUP ROWS
@@ -247,43 +285,40 @@ BEGIN
          plot_h * COALESCE(resolution, 1.0) AS target_h
     |> EXTEND vx1 - vx0 AS span_x, vy1 - vy0 AS span_y
     |> EXTEND
-         span_x / GREATEST(1.0, target_w) AS raw_x,
-         span_y / GREATEST(1.0, target_h) AS raw_y,
-         span_x / CAST(GREATEST(1, max_width - 2) AS FLOAT64) AS min_x,
-         span_y / CAST(GREATEST(1, max_height - 2) AS FLOAT64) AS min_y
-    |> EXTEND
-         GREATEST(raw_x, min_x) AS base_x,
-         GREATEST(raw_y, min_y) AS base_y,
+         GREATEST(
+           span_x / GREATEST(1.0, target_w),
+           span_x / CAST(GREATEST(1, max_width - 2) AS FLOAT64)
+         ) AS base_x,
+         GREATEST(
+           span_y / GREATEST(1.0, target_h),
+           span_y / CAST(GREATEST(1, max_height - 2) AS FLOAT64)
+         ) AS base_y,
          IF(res = prev_r AND prev_dx > 0.0, prev_dx, CAST(NULL AS FLOAT64)) AS valid_px,
          IF(res = prev_r AND prev_dy > 0.0, prev_dy, CAST(NULL AS FLOAT64)) AS valid_py
-    |> EXTEND
-         span_x > 0.0 AND base_x > 0.0 AS ok_x,
-         span_y > 0.0 AND base_y > 0.0 AS ok_y,
-         IF(valid_px IS NOT NULL AND span_x > 0.0 AND base_x > 0.0, LN(base_x / valid_px) / LN(2.0), CAST(NULL AS FLOAT64)) AS err_x,
-         IF(valid_py IS NOT NULL AND span_y > 0.0 AND base_y > 0.0, LN(base_y / valid_py) / LN(2.0), CAST(NULL AS FLOAT64)) AS err_y
-    |> EXTEND
-         0.5 * (err_x + err_y) AS avg_err,
-         valid_px IS NOT NULL AND valid_py IS NOT NULL AND ABS(err_y - err_x) <= 0.015 AS aspect_ok,
+    |> SELECT STRUCT(
          IF(
-           valid_px IS NOT NULL AND valid_py IS NOT NULL AND ok_x AND ok_y,
-           GREATEST(CEIL(LN(min_x / valid_px) / LN(2.0)), CEIL(LN(min_y / valid_py) / LN(2.0))),
+           span_x > 0.0 AND base_x > 0.0,
+           IF(
+             valid_px IS NOT NULL
+               AND ABS(base_x - valid_px) <= valid_px * 1e-4
+               AND span_x / valid_px <= CAST(GREATEST(1, max_width - 2) AS FLOAT64),
+             valid_px,
+             base_x
+           ),
            CAST(NULL AS FLOAT64)
-         ) AS min_dk
-    |> EXTEND
-         aspect_ok AND valid_px >= min_x AND valid_py >= min_y AND ABS(avg_err) <= 0.55 AS keep_both,
-         IF(aspect_ok, GREATEST(min_dk, ROUND(avg_err)), CAST(NULL AS FLOAT64)) AS delta_k
-    |> SELECT CASE
-         WHEN ok_x AND ok_y THEN CASE
-           WHEN keep_both THEN STRUCT(valid_px AS dx, valid_py AS dy)
-           WHEN aspect_ok THEN STRUCT(valid_px * POW(2.0, delta_k) AS dx, valid_py * POW(2.0, delta_k) AS dy)
-           ELSE STRUCT(base_x AS dx, base_y AS dy)
-         END
-         WHEN ok_x OR ok_y THEN STRUCT(
-           IF(ok_x, IF(valid_px IS NOT NULL AND valid_px >= min_x AND ABS(err_x) <= 0.55, valid_px, IF(valid_px IS NOT NULL, valid_px * POW(2.0, GREATEST(CEIL(LN(min_x / valid_px) / LN(2.0)), ROUND(err_x))), base_x)), CAST(NULL AS FLOAT64)) AS dx,
-           IF(ok_y, IF(valid_py IS NOT NULL AND valid_py >= min_y AND ABS(err_y) <= 0.55, valid_py, IF(valid_py IS NOT NULL, valid_py * POW(2.0, GREATEST(CEIL(LN(min_y / valid_py) / LN(2.0)), ROUND(err_y))), base_y)), CAST(NULL AS FLOAT64)) AS dy
-         )
-         ELSE STRUCT(CAST(NULL AS FLOAT64) AS dx, CAST(NULL AS FLOAT64) AS dy)
-       END
+         ) AS dx,
+         IF(
+           span_y > 0.0 AND base_y > 0.0,
+           IF(
+             valid_py IS NOT NULL
+               AND ABS(base_y - valid_py) <= valid_py * 1e-4
+               AND span_y / valid_py <= CAST(GREATEST(1, max_height - 2) AS FLOAT64),
+             valid_py,
+             base_y
+           ),
+           CAST(NULL AS FLOAT64)
+         ) AS dy
+       )
   );
   SET snap_dx = snap_steps.dx;
   SET snap_dy = snap_steps.dy;
@@ -300,6 +335,10 @@ BEGIN
   SET y_dom = snapped_y.dom;
   SET grid_w = snapped_x.bins;
   SET grid_h = snapped_y.bins;
+  SET use_x_dom = COALESCE(x_dom, full_x);
+  SET use_y_dom = COALESCE(y_dom, full_y);
+  SET use_grid_w = COALESCE(grid_w, raw_w);
+  SET use_grid_h = COALESCE(grid_h, raw_h);
   SET zt = COALESCE(zero_transparent, weight IS NULL);
   SET scatter_limit = IF(
     COALESCE(scatter_threshold, 10000) > 0
@@ -313,16 +352,16 @@ BEGIN
     ),
     0
   );
-  SET probe_limit = scatter_limit + 1;
+  SET probe_limit = COALESCE(scatter_limit, 0) + 1;
   SET probe_count = (
     FROM GROUP ROWS
     |> CASE
          WHEN scatter_limit > 0 THEN (
            |> WHERE
-                x >= _parse_domain(x_dom, x)[OFFSET(0)]
-                AND x <= _parse_domain(x_dom, x)[OFFSET(1)]
-                AND y >= _parse_domain(y_dom, y)[OFFSET(0)]
-                AND y <= _parse_domain(y_dom, y)[OFFSET(1)]
+                x >= _parse_domain(use_x_dom, x)[OFFSET(0)]
+                AND x <= _parse_domain(use_x_dom, x)[OFFSET(1)]
+                AND y >= _parse_domain(use_y_dom, y)[OFFSET(0)]
+                AND y <= _parse_domain(use_y_dom, y)[OFFSET(1)]
            |> LIMIT probe_limit
            |> AGGREGATE COUNT(*)
          )
@@ -342,10 +381,10 @@ BEGIN
                    FROM (
                      FROM GROUP ROWS
                      |> WHERE
-                          x >= _parse_domain(x_dom, CAST(NULL AS X))[OFFSET(0)]
-                          AND x <= _parse_domain(x_dom, CAST(NULL AS X))[OFFSET(1)]
-                          AND y >= _parse_domain(y_dom, CAST(NULL AS Y))[OFFSET(0)]
-                          AND y <= _parse_domain(y_dom, CAST(NULL AS Y))[OFFSET(1)]
+                          x >= _parse_domain(use_x_dom, CAST(NULL AS X))[OFFSET(0)]
+                          AND x <= _parse_domain(use_x_dom, CAST(NULL AS X))[OFFSET(1)]
+                          AND y >= _parse_domain(use_y_dom, CAST(NULL AS Y))[OFFSET(0)]
+                          AND y <= _parse_domain(use_y_dom, CAST(NULL AS Y))[OFFSET(1)]
                      |> LIMIT probe_limit
                      |> AGGREGATE mark_symbol(
                           x => x(x, scale => scale(zero => FALSE)),
@@ -388,8 +427,8 @@ BEGIN
                         |> AGGREGATE
                              rasterize(
                                AGG(weight),
-                               x => x, width => grid_w, x_domain => _parse_domain(x_dom, CAST(NULL AS X)),
-                               y => y, height => grid_h, y_domain => _parse_domain(y_dom, CAST(NULL AS Y))
+                               x => x, width => use_grid_w, x_domain => _parse_domain(use_x_dom, CAST(NULL AS X)),
+                               y => y, height => use_grid_h, y_domain => _parse_domain(use_y_dom, CAST(NULL AS Y))
                              ) AS r,
                              MIN(x) AS x0, MAX(x) AS x1, MIN(y) AS y0, MAX(y) AS y1
                            GROUP BY color
@@ -397,8 +436,8 @@ BEGIN
                         |> AGGREGATE
                              rasterize(
                                COUNT(*),
-                               x => x, width => grid_w, x_domain => _parse_domain(x_dom, CAST(NULL AS X)),
-                               y => y, height => grid_h, y_domain => _parse_domain(y_dom, CAST(NULL AS Y))
+                               x => x, width => use_grid_w, x_domain => _parse_domain(use_x_dom, CAST(NULL AS X)),
+                               y => y, height => use_grid_h, y_domain => _parse_domain(use_y_dom, CAST(NULL AS Y))
                              ) AS r,
                              MIN(x) AS x0, MAX(x) AS x1, MIN(y) AS y0, MAX(y) AS y1
                            GROUP BY color
@@ -435,13 +474,13 @@ BEGIN
             |> AGGREGATE
                  rasterize(
                    AGG(fill),
-                   x => x, width => grid_w, x_domain => _parse_domain(x_dom, CAST(NULL AS X)),
-                   y => y, height => grid_h, y_domain => _parse_domain(y_dom, CAST(NULL AS Y))
+                   x => x, width => use_grid_w, x_domain => _parse_domain(use_x_dom, CAST(NULL AS X)),
+                   y => y, height => use_grid_h, y_domain => _parse_domain(use_y_dom, CAST(NULL AS Y))
                  ) AS r,
                  rasterize(
                    AGG(weight),
-                   x => x, width => grid_w, x_domain => _parse_domain(x_dom, CAST(NULL AS X)),
-                   y => y, height => grid_h, y_domain => _parse_domain(y_dom, CAST(NULL AS Y))
+                   x => x, width => use_grid_w, x_domain => _parse_domain(use_x_dom, CAST(NULL AS X)),
+                   y => y, height => use_grid_h, y_domain => _parse_domain(use_y_dom, CAST(NULL AS Y))
                  ) AS w,
                  MIN(x) AS x0, MAX(x) AS x1, MIN(y) AS y0, MAX(y) AS y1
             |> WHERE x0 IS NOT NULL
@@ -500,8 +539,8 @@ BEGIN
             |> AGGREGATE
                  rasterize(
                    AGG(fill),
-                   x => x, width => grid_w, x_domain => _parse_domain(x_dom, CAST(NULL AS X)),
-                   y => y, height => grid_h, y_domain => _parse_domain(y_dom, CAST(NULL AS Y))
+                   x => x, width => use_grid_w, x_domain => _parse_domain(use_x_dom, CAST(NULL AS X)),
+                   y => y, height => use_grid_h, y_domain => _parse_domain(use_y_dom, CAST(NULL AS Y))
                  ) AS r,
                  MIN(x) AS x0, MAX(x) AS x1, MIN(y) AS y0, MAX(y) AS y1
             |> WHERE x0 IS NOT NULL
@@ -555,10 +594,10 @@ BEGIN
                    ) CROSS JOIN (
                      FROM GROUP ROWS
                      |> WHERE
-                          x >= _parse_domain(x_dom, CAST(NULL AS X))[OFFSET(0)]
-                          AND x <= _parse_domain(x_dom, CAST(NULL AS X))[OFFSET(1)]
-                          AND y >= _parse_domain(y_dom, CAST(NULL AS Y))[OFFSET(0)]
-                          AND y <= _parse_domain(y_dom, CAST(NULL AS Y))[OFFSET(1)]
+                          x >= _parse_domain(use_x_dom, CAST(NULL AS X))[OFFSET(0)]
+                          AND x <= _parse_domain(use_x_dom, CAST(NULL AS X))[OFFSET(1)]
+                          AND y >= _parse_domain(use_y_dom, CAST(NULL AS Y))[OFFSET(0)]
+                          AND y <= _parse_domain(use_y_dom, CAST(NULL AS Y))[OFFSET(1)]
                      |> LIMIT probe_limit
                      |> AGGREGATE mark_symbol(
                           x => x(x, scale => scale(zero => FALSE)),
@@ -584,8 +623,8 @@ BEGIN
                    |> AGGREGATE
                         rasterize(
                           AGG(fill),
-                          x => x, width => grid_w, x_domain => _parse_domain(x_dom, CAST(NULL AS X)),
-                          y => y, height => grid_h, y_domain => _parse_domain(y_dom, CAST(NULL AS Y))
+                          x => x, width => use_grid_w, x_domain => _parse_domain(use_x_dom, CAST(NULL AS X)),
+                          y => y, height => use_grid_h, y_domain => _parse_domain(use_y_dom, CAST(NULL AS Y))
                         ) AS r,
                         MIN(x) AS x0, MAX(x) AS x1, MIN(y) AS y0, MAX(y) AS y1
                    |> WHERE x0 IS NOT NULL

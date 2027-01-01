@@ -56,6 +56,7 @@ struct ViewportSnapshot {
     pixel_ratio: f32,
     domain_marks: Vec<Option<String>>,
     domain_texts: Vec<Option<Texts>>,
+    settled: bool,
 }
 
 const VIEWPORT_THRESHOLD: f32 = 0.5;
@@ -102,6 +103,8 @@ pub(crate) struct Capture {
     /// Whether any queued `type = 'viewport'` row requires layout settle (mount, size, plot_area,
     /// or pixel_ratio change) as opposed to a domain-only `navigate()` change.
     pending_viewport_settle: bool,
+    /// Plots whose navigation gesture settled since the last `reconcile_viewports`.
+    settled_plots: Vec<Identity>,
     /// The rows that the host has not taken.
     rows: Vec<Event>,
     /// Follow the pressed item through reordering and reflow.
@@ -119,8 +122,15 @@ impl Capture {
         if !subscription.is_active() {
             self.last_viewports.clear();
             self.pending_viewport_settle = false;
+            self.settled_plots.clear();
         }
         self.viewport_subscription = subscription;
+    }
+
+    pub(crate) fn mark_settled_plot(&mut self, identity: Identity) {
+        if !self.settled_plots.contains(&identity) {
+            self.settled_plots.push(identity);
+        }
     }
 
     pub(crate) fn has_pending_viewports(&self) -> bool {
@@ -203,6 +213,7 @@ impl Capture {
         pixel_ratio: f32,
         time: &impl Fn() -> i64,
     ) {
+        let settled_plots = std::mem::take(&mut self.settled_plots);
         if !self.on || !self.viewport_subscription.is_active() {
             return;
         }
@@ -217,6 +228,10 @@ impl Capture {
             if !self.viewport_subscription.watches(&vp.id) {
                 continue;
             }
+            let plot_settled = vp
+                .plot_index
+                .and_then(|i| plots.get(i))
+                .is_some_and(|plot| settled_plots.contains(&plot.identity));
             let (domain_marks, domain_texts, plot_facets, facet_texts) =
                 match vp.plot_index.and_then(|i| plots.get(i)) {
                     Some(plot) => {
@@ -238,28 +253,34 @@ impl Capture {
                     }
                     None => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
                 };
-            let snapshot = ViewportSnapshot {
+            let mut snapshot = ViewportSnapshot {
                 width: vp.width,
                 height: vp.height,
                 plot_area: vp.plot_area,
                 pixel_ratio,
                 domain_marks,
                 domain_texts,
+                settled: false,
             };
             let key = (vp.panel.clone(), vp.id.clone());
-            let (layout_changed, domain_changed) = match self.last_viewports.get(&key) {
-                None => (true, false),
+            let (layout_changed, domain_changed, prev_settled) = match self.last_viewports.get(&key)
+            {
+                None => (true, false, false),
                 Some(prev) => (
                     viewport_layout_changed(prev, &snapshot),
                     viewport_domain_changed(prev, &snapshot),
+                    prev.settled,
                 ),
             };
-            if !layout_changed && !domain_changed {
+            let settled = layout_changed || plot_settled;
+            let settled_changed = plot_settled && !prev_settled;
+            if !layout_changed && !domain_changed && !settled_changed {
                 continue;
             }
             if layout_changed {
                 self.pending_viewport_settle = true;
             }
+            snapshot.settled = settled;
             self.last_viewports.insert(key, snapshot.clone());
             let (plot_w, plot_h) = match vp.plot_area {
                 Some([w, h]) => (Some(w as f64), Some(h as f64)),
@@ -280,6 +301,7 @@ impl Capture {
                 plot_widths: vec![plot_w],
                 plot_heights: vec![plot_h],
                 pixel_ratio: Some(pixel_ratio as f64),
+                settled,
                 tool_recipients: Some(vec![]),
                 ..Default::default()
             });

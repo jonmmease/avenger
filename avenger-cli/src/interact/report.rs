@@ -142,6 +142,7 @@ pub(super) fn event_rows(batches: &[RecordBatch]) -> Result<Vec<Value>, String> 
             "ctrl",
             "meta",
             "consumed",
+            "settled",
         ];
         let indices = fields
             .iter()
@@ -164,7 +165,7 @@ pub(super) fn event_text(row: &Value) -> String {
     let mut s = format!("event {}", row["type"].as_str().unwrap_or_default());
     for key in [
         "button", "key", "px", "py", "wheel_x", "wheel_y", "mark", "instance", "shift", "alt",
-        "ctrl", "meta", "consumed",
+        "ctrl", "meta", "consumed", "settled",
     ] {
         if let Some(value) = row.get(key) {
             s.push(' ');

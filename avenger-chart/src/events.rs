@@ -85,6 +85,9 @@ pub const PLOT_WIDTHS: &str = "plot_widths";
 pub const PLOT_HEIGHTS: &str = "plot_heights";
 /// Physical screen pixels per logical CSS pixel for the host view that emitted the row.
 pub const PIXEL_RATIO: &str = "pixel_ratio";
+/// Whether a `viewport` row represents a settled state (initial mount, layout/resize/DPR
+/// change, or the end of a navigation gesture), rather than an in-progress pan/zoom frame.
+pub const SETTLED: &str = "settled";
 /// Identity of one open popup, scoped to its owning component.
 pub const POPUP_SESSION: &str = "popup_session";
 /// Scope entitled to receive a semantic action (empty for script scope).
@@ -231,6 +234,7 @@ pub fn schema() -> SchemaRef {
         float_list(PLOT_WIDTHS),
         float_list(PLOT_HEIGHTS),
         number(PIXEL_RATIO),
+        flag(SETTLED),
     ]))
 }
 
@@ -279,6 +283,7 @@ pub struct Event {
     pub plot_widths: Vec<Option<f64>>,
     pub plot_heights: Vec<Option<f64>>,
     pub pixel_ratio: Option<f64>,
+    pub settled: bool,
     pub popup_session: Option<String>,
     /// Delivery metadata, never a column of the SQL event log.
     pub edit_revision: u64,
@@ -393,6 +398,7 @@ pub fn frame(events: &[Event]) -> RecordBatch {
         float_list(&|event| &event.plot_widths),
         float_list(&|event| &event.plot_heights),
         number(&|event| event.pixel_ratio),
+        flag(&|event| event.settled),
     ];
     let mut batch =
         RecordBatch::try_new(schema(), columns).expect("the columns of a frame have its schema");
@@ -478,6 +484,7 @@ mod tests {
                 plot_widths: vec![None],
                 plot_heights: vec![None],
                 pixel_ratio: Some(2.0),
+                settled: true,
                 ..Default::default()
             },
             Event {
@@ -489,6 +496,7 @@ mod tests {
                 plot_widths: vec![Some(440.0)],
                 plot_heights: vec![Some(340.0)],
                 pixel_ratio: Some(1.5),
+                settled: false,
                 ..Default::default()
             },
         ]);
@@ -504,6 +512,9 @@ mod tests {
             .as_primitive::<arrow::datatypes::Float64Type>();
         assert_eq!(ratio.value(0), 2.0);
         assert_eq!(ratio.value(1), 1.5);
+        let settled = batch.column_by_name(SETTLED).unwrap().as_boolean();
+        assert!(settled.value(0));
+        assert!(!settled.value(1));
         let plot_w = batch.column_by_name(PLOT_WIDTHS).unwrap().as_list::<i32>();
         assert!(plot_w.value(0).is_null(0));
         assert_eq!(

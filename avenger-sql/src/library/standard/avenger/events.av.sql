@@ -71,7 +71,8 @@ CREATE PUBLIC TYPE PopupEvent AS STRUCT<
 
 CREATE PUBLIC TYPE ViewportEvent AS STRUCT<
   type 'viewport',
-  mark_id STRING
+  mark_id STRING,
+  settled BOOL
 >;
 
 CREATE PUBLIC TYPE ReloadEvent AS STRUCT<

@@ -1363,7 +1363,7 @@ async fn event_union_narrowing_pipe_match_and_module_coexistence() {
         CREATE STREAM vps AS (
             FROM avenger.events
             |> MATCH event
-                WHEN { type: 'viewport', mark_id } THEN (|> SELECT mark_id)
+                WHEN { type: 'viewport', mark_id, ... } THEN (|> SELECT mark_id)
             END
         );
         DECLARE m STRING;
@@ -1388,7 +1388,7 @@ async fn event_union_narrowing_pipe_match_and_module_coexistence() {
         FROM one_row |> SELECT layout(text_box('A'), id => 'frame') AS chart;
         CREATE STREAM vps AS (
             FROM avenger.events
-            |> MATCH event WHEN ViewportEvent { mark_id } THEN (|> SELECT mark_id) END
+            |> MATCH event WHEN ViewportEvent { mark_id, ... } THEN (|> SELECT mark_id) END
         );
         DECLARE m STRING;
         SET m = STREAM_REDUCE(vps, CAST(NULL AS STRING), (_, e) -> e.mark_id);
@@ -1489,6 +1489,7 @@ async fn event_union_narrowing_pipe_match_and_module_coexistence() {
                 WHEN { type: 'focus', mark_id, ... } THEN CONCAT('focus:', IFNULL(mark_id, 'none'))
                 WHEN { type: 'cursor_left' } THEN 'left'
                 WHEN { type: 'reload' } THEN 'reload'
+                WHEN { type: 'viewport', settled, ... } THEN CONCAT('viewport:', CAST(settled AS STRING))
                 ELSE 'other'
             END AS tag
         |> AGGREGATE ARRAY_AGG(STRUCT(is_null, tag) ORDER BY seq)
@@ -1526,6 +1527,18 @@ async fn event_union_narrowing_pipe_match_and_module_coexistence() {
             ..Default::default()
         },
         Event {
+            ty: "viewport".into(),
+            mark_id: Some("p".into()),
+            settled: false,
+            ..Default::default()
+        },
+        Event {
+            ty: "viewport".into(),
+            mark_id: Some("p".into()),
+            settled: true,
+            ..Default::default()
+        },
+        Event {
             ty: "unknown_future_event".into(),
             ..Default::default()
         },
@@ -1556,6 +1569,8 @@ async fn event_union_narrowing_pipe_match_and_module_coexistence() {
             (false, "focus:btn".into()),
             (false, "left".into()),
             (false, "reload".into()),
+            (false, "viewport:false".into()),
+            (false, "viewport:true".into()),
             (true, "other".into()),
         ]
     );

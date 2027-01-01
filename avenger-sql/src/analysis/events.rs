@@ -404,6 +404,7 @@ pub fn event_union_ty() -> Ty {
             Ty::Struct(vec![
                 ("type".into(), Ty::StringLiteral("viewport".into())),
                 ("mark_id".into(), Ty::String),
+                ("settled".into(), Ty::Bool),
             ]),
             Ty::Struct(vec![("type".into(), Ty::StringLiteral("reload".into()))]),
         ];
@@ -650,6 +651,8 @@ pub(super) fn event_union_expr(qualifier: &TableReference, mark_id: Expr, focuse
                 typed_type(t_viewport),
                 lit("mark_id"),
                 mark_id,
+                lit("settled"),
+                coalesce(vec![raw(events::SETTLED), lit(false)]),
             ]),
         ),
         (

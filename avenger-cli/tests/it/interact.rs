@@ -3851,9 +3851,11 @@ fn viewport_plot_area_and_domain_pair_after_navigate() {
         &script,
         "show variable pw
 show variable dx_low
+show events
 scroll 220 150 4
 show variable pw
-show variable dx_low",
+show variable dx_low
+show events",
     )
     .unwrap();
     let out = interact()
@@ -3868,15 +3870,30 @@ show variable dx_low",
         String::from_utf8_lossy(&out.stderr)
     );
     let lines: Vec<Value> = json_lines(&String::from_utf8(out.stdout).unwrap()).collect();
+    let vp_settled = |line: &Value| -> Vec<bool> {
+        line["events"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|e| e["type"] == "viewport")
+            .map(|e| e["settled"].as_bool().unwrap_or(false))
+            .collect()
+    };
     let pw0 = lines[0]["variables"]["pw"].as_f64().unwrap();
     let dx0 = lines[1]["variables"]["dx_low"].as_f64().unwrap();
     assert!(pw0 > 0.0 && pw0 < 400.0, "got pw0={pw0}");
-    let pw1 = lines[2]["variables"]["pw"].as_f64().unwrap();
-    let dx1 = lines[3]["variables"]["dx_low"].as_f64().unwrap();
+    assert!(vp_settled(&lines[2]).contains(&true), "mount: {}", lines[2]);
+    let pw1 = lines[3]["variables"]["pw"].as_f64().unwrap();
+    let dx1 = lines[4]["variables"]["dx_low"].as_f64().unwrap();
     assert!(pw1 > 0.0 && pw1 < 400.0, "got pw1={pw1}");
     assert!(
         (dx1 - dx0).abs() > 1e-6,
         "domain should update after wheel zoom: {dx0} -> {dx1}"
+    );
+    assert!(
+        vp_settled(&lines[5]).contains(&false),
+        "scroll: {}",
+        lines[5]
     );
 }
 
