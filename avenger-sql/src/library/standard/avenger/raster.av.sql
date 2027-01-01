@@ -161,7 +161,7 @@ CREATE PUBLIC MARK mark_datashade<
   detail COLUMNS DEFAULT []
     OPTIONS (description = 'Additional columns carried onto scatter points (for tooltips) when zoomed below `scatter_threshold`.'),
   tools TOOLS DEFAULT []
-    OPTIONS (description = 'Plot and scatter-layer tools attached to this mark. Pass `navigate()` for interactive pan/zoom, `tooltip(...)` for hover tooltips when zoomed below `scatter_threshold`, or SQL `CREATE TOOL` overlays.')
+    OPTIONS (description = 'Plot and scatter-layer tools attached to this mark. Pass `navigate()` (or `navigate(selection => &vp)` to sync a selection to the visible viewport) for interactive pan/zoom, `tooltip(...)` for hover tooltips when zoomed below `scatter_threshold`, or SQL `CREATE TOOL` overlays.')
 )
 OPTIONS (
   stylesheet = './raster/mark_datashade.css',

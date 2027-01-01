@@ -160,31 +160,35 @@ impl Checker<'_> {
         // The selections that each plot and each layer write, with their identities.
         let mut writers: Vec<(&Identity, Vec<&str>, &str)> = Vec::new();
         for plot in &tree.plots {
-            let selects: Vec<(&str, &[String])> = (plot.plot.tools.iter())
+            let selects: Vec<(&str, &[String], bool)> = (plot.plot.tools.iter())
                 .filter_map(|tool| match &tool.kind {
                     Some(tool::Kind::Select(select)) => {
-                        Some((select.selection.as_str(), select.modes.as_slice()))
+                        Some((select.selection.as_str(), select.modes.as_slice(), false))
+                    }
+                    Some(tool::Kind::Navigate(navigate)) if !navigate.selection.is_empty() => {
+                        Some((navigate.selection.as_str(), navigate.modes.as_slice(), true))
                     }
                     _ => None,
                 })
                 .collect();
             once_each(&selects, &self.chart.message.modes, &plot.path)?;
-            let selections = selects.iter().map(|(selection, _)| *selection).collect();
+            let selections = selects.iter().map(|(selection, _, _)| *selection).collect();
             if let Some(identity) = plot.identity.named() {
                 writers.push((identity, selections, &plot.path));
             }
         }
         for layer in &tree.layers {
-            let selects: Vec<(&str, &[String])> = (layer.layer.tools().iter())
+            let selects: Vec<(&str, &[String], bool)> = (layer.layer.tools().iter())
                 .filter_map(|tool| match &tool.kind {
                     Some(layer_tool::Kind::Select(select)) => {
-                        Some((select.selection.as_str(), select.modes.as_slice()))
+                        Some((select.selection.as_str(), select.modes.as_slice(), false))
                     }
                     _ => None,
                 })
                 .collect();
             once_each(&selects, &self.chart.message.modes, &layer.path)?;
-            let selections: Vec<&str> = selects.iter().map(|(selection, _)| *selection).collect();
+            let selections: Vec<&str> =
+                selects.iter().map(|(selection, _, _)| *selection).collect();
             if let Some(identity) = layer.identity.named() {
                 writers.push((identity, selections, &layer.path));
             }
@@ -292,11 +296,11 @@ fn rules(resolve: Option<&proto::Resolve>) -> proto::Resolve {
     rules
 }
 
-/// Fails when two of `selects`, the selections of the `Select` tools of one owner with the modes of
-/// each tool, write one selection and can be active at once: a plot or a layer owns one clause of
-/// a selection. Two tools are never active at once when every mode that they name is of one group
-/// of `modes` and no mode is named by both.
-fn once_each(selects: &[(&str, &[String])], modes: &[proto::Mode], path: &str) -> Result<()> {
+/// Fails when two of `selects`, the selections of the `Select` and `Navigate` tools of one owner
+/// with the modes of each tool, write one selection and can be active at once: a plot or a layer
+/// owns one clause of a selection. Two tools are never active at once when every mode that they
+/// name is of one group of `modes` and no mode is named by both.
+fn once_each(selects: &[(&str, &[String], bool)], modes: &[proto::Mode], path: &str) -> Result<()> {
     let group = |name: &String| {
         (modes.iter())
             .find(|mode| &mode.name == name)
@@ -309,17 +313,22 @@ fn once_each(selects: &[(&str, &[String])], modes: &[proto::Mode], path: &str) -
             && a.iter().chain(b).all(|name| group(name) == first)
             && !a.iter().any(|name| b.contains(name))
     };
-    for (index, (selection, own)) in selects.iter().enumerate() {
-        if (selects[..index].iter())
-            .any(|(other, theirs)| other == selection && !apart(own, theirs))
+    for (index, (selection, own, is_navigate)) in selects.iter().enumerate() {
+        if let Some((_, _, other_is_navigate)) = (selects[..index].iter())
+            .find(|(other, theirs, _)| other == selection && !apart(own, theirs))
         {
-            return Err(fail(
-                path,
+            let message = if !is_navigate && !other_is_navigate {
                 format!(
                     "two `Select` tools of one owner write the selection `{selection}` and can be \
                      active at once, which is a conflict"
-                ),
-            ));
+                )
+            } else {
+                format!(
+                    "two tools of one owner write the selection `{selection}` and can be active \
+                     at once, which is a conflict"
+                )
+            };
+            return Err(fail(path, message));
         }
     }
     Ok(())

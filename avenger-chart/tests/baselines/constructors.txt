@@ -117,9 +117,12 @@ tooltip_title(column, format, markup)
   column (positional): string
   format: format pattern
   markup: Typst markup
-navigate(channels, modes)
+navigate(channels, modes, selection, scope, throttle)
   channels: array of one of x, y, x2, y2, theta, radius, theta2, radius2, longitude, latitude, longitude2, latitude2, geometry, text, image, path, color, fill, stroke, opacity, fill_opacity, stroke_opacity, stroke_width, stroke_dasharray, size, shape, angle, pattern, font_weight, font_style, width, height, order, raster, weight
   modes: array of string
+  selection: string
+  scope: array of string
+  throttle: integer
 attribution(credits, orient, text_align, separator, separator_space, font_family, font_size, font_weight, color, line_gap, background, border_color, border_radius, padding)
   credits: array of Typst markup
   orient: one of bottom, top, left, right

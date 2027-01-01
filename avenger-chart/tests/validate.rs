@@ -2071,3 +2071,149 @@ fn tooltip_validates_caller_aliases_and_format_types() {
         "no table of the plot",
     );
 }
+
+#[test]
+fn navigate_selection_scope_throttle_and_geo_orthogonality() {
+    use avenger_chart::prelude::*;
+
+    let geo_chart =
+        |proj: ProjectionBuilder, pan_mode: Option<proto::PanMode>, tools: Vec<ToolBuilder>| {
+            let table = RecordBatch::try_from_iter([
+                (
+                    "lon",
+                    Arc::new(Float64Array::from(vec![-10.0, 10.0])) as ArrayRef,
+                ),
+                ("lat", Arc::new(Float64Array::from(vec![-10.0, 10.0]))),
+            ])
+            .unwrap();
+            let layer = GeoLayer::symbol(
+                table,
+                GeoSymbolMark::builder().longitude("lon").latitude("lat"),
+            );
+            let mut geo = Geo::new(proj);
+            if let Some(mode) = pan_mode {
+                geo = geo.navigation(GeoNavigation::builder().pan_mode(mode));
+            }
+            Chart::builder(Plot::geo(GeoPlot::new(geo, [layer])).id("map").tools(tools))
+                .selections([Selection::new("vp", SelectionResolution::Intersect)])
+                .build()
+        };
+
+    // Valid orthogonal geo projections.
+    for proj in [
+        Projection::builtin(ProjectionType::Mercator).whole_sphere(),
+        Projection::builtin(ProjectionType::Equirectangular).whole_sphere(),
+        Projection::builtin(ProjectionType::Miller).whole_sphere(),
+        Projection::builtin(ProjectionType::CylindricalEqualArea).whole_sphere(),
+        Projection::builtin(ProjectionType::Identity),
+    ] {
+        geo_chart(
+            proj,
+            None,
+            vec![Navigate::builder().selection("vp").throttle(50).into()],
+        )
+        .unwrap();
+    }
+
+    // Non-orthogonal, tilted, clipped, or sphere-pan geo projections are rejected.
+    let invalid_geo = [
+        (
+            Projection::builtin(ProjectionType::EqualEarth).whole_sphere(),
+            None,
+        ),
+        (
+            Projection::builtin(ProjectionType::Orthographic).whole_sphere(),
+            None,
+        ),
+        (
+            Projection::builtin(ProjectionType::Mercator).rotate([0.0, 20.0]),
+            None,
+        ),
+        (
+            Projection::builtin(ProjectionType::Mercator).clip(SphericalClip::circle_angle(60.0)),
+            None,
+        ),
+        (
+            Projection::builtin(ProjectionType::Mercator).whole_sphere(),
+            Some(proto::PanMode::Sphere),
+        ),
+    ];
+    for (proj, pan_mode) in invalid_geo {
+        let err = geo_chart(
+            proj,
+            pan_mode,
+            vec![Navigate::builder().selection("vp").into()],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("unrotated orthogonal projection"), "{err}");
+    }
+
+    // Missing plot id, scope without selection, throttle without selection/SelectionDomain,
+    // and Navigate.selection alongside SelectionDomain are all rejected.
+    let pts = points();
+    let cart = |id: &str, nav: NavigateBuilder, sel_domain: bool| {
+        let x = if sel_domain {
+            Encoding::scaled_field("a")
+                .scale(Scale::selection(SelectionDomain::new("vp", Channel::X)))
+        } else {
+            Encoding::scaled_field("a")
+        };
+        let layer = CartesianLayer::symbol(pts.clone(), SymbolMark::builder().x(x).y("b"));
+        Chart::builder(Plot::cartesian([layer]).id(id).tools([nav]))
+            .selections([Selection::new("vp", SelectionResolution::Intersect)])
+            .build()
+    };
+    let err = cart("", Navigate::builder().selection("vp"), false)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("has an id"), "{err}");
+
+    let err = cart("p", Navigate::builder().scope(["a"]), false)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("`scope` only with `selection`"), "{err}");
+
+    let err = cart("p", Navigate::builder().throttle(50), false)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("`throttle` only with `selection`"), "{err}");
+
+    // Throttle IS valid when navigating a SelectionDomain scale.
+    cart("p", Navigate::builder().throttle(50), true).unwrap();
+
+    // Explicit Navigate.selection conflicts with SelectionDomain on the navigated axis.
+    let err = cart("p", Navigate::builder().selection("vp"), true)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("already reads a selection"), "{err}");
+
+    // Overlapping modes with Select on the same selection conflict; disjoint modes succeed.
+    let mode_chart = |nav_modes: &[&str], sel_modes: &[&str]| {
+        let layer = CartesianLayer::symbol(pts.clone(), SymbolMark::builder().x("a").y("b"));
+        Chart::builder(
+            Plot::cartesian([layer]).id("p").tools([
+                ToolBuilder::from(
+                    Navigate::builder()
+                        .selection("vp")
+                        .modes(nav_modes.to_vec()),
+                ),
+                ToolBuilder::from(
+                    Select::interval("vp", IntervalSelect::builder()).modes(sel_modes.to_vec()),
+                ),
+            ]),
+        )
+        .selections([Selection::new("vp", SelectionResolution::Intersect)])
+        .modes([
+            Mode::new("pan").group("drag"),
+            Mode::new("box").group("drag"),
+        ])
+        .build()
+    };
+    let err = mode_chart(&[], &[]).unwrap_err().to_string();
+    assert!(
+        err.contains("two tools of one owner write the selection `vp`"),
+        "{err}"
+    );
+    mode_chart(&["pan"], &["box"]).unwrap();
+}

@@ -1165,3 +1165,140 @@ async fn a_panel_filter_reads_sibling_clauses_even_before_its_writer() {
         "{errors:?}"
     );
 }
+
+#[tokio::test]
+async fn navigate_selection_analysis_validation_and_warnings() {
+    // 1. Cartesian navigate(selection => &vp) and channels => ['x'] infer written_selections,
+    //    fields, and generated plot id; plain navigate() does not write or require id.
+    let a = analysis(
+        "DECLARE vp SELECTION;
+         FROM penguins |> AGGREGATE mark_symbol(
+             x => body_mass_g, y => bill_length_mm,
+             tools => [navigate(selection => &vp)]
+         ) AS chart;",
+    );
+    let q = a
+        .planned_query(&Default::default(), &pass::session(), &Overrides::new())
+        .await
+        .unwrap();
+    assert!(q.written_selections.contains("vp"));
+    assert_eq!(
+        a.selections[0].fields.as_deref(),
+        Some(&["body_mass_g".to_string(), "bill_length_mm".to_string()][..])
+    );
+    let charts = imported::charts(
+        "DECLARE vp SELECTION;
+         FROM penguins |> AGGREGATE mark_symbol(
+             x => body_mass_g, y => bill_length_mm,
+             tools => [navigate(selection => &vp, channels => ['x'])]
+         ) AS chart;",
+    )
+    .await;
+    let plot = &charts[0].resolve().tree.plots[0].plot;
+    assert!(!plot.id.is_empty());
+
+    let plain = analysis(
+        "FROM penguins |> AGGREGATE mark_symbol(
+             x => body_mass_g, y => bill_length_mm,
+             tools => [navigate()]
+         ) AS chart;",
+    );
+    let plain_q = plain
+        .planned_query(&Default::default(), &pass::session(), &Overrides::new())
+        .await
+        .unwrap();
+    assert!(plain_q.written_selections.is_empty());
+
+    // 2. Orthogonal geo works; non-orthogonal geo fails validation.
+    let geo_ok = imported::charts(
+        "DECLARE vp SELECTION;
+         FROM penguins |> AGGREGATE mark_geo_symbol(
+             longitude => body_mass_g, latitude => bill_length_mm,
+             coord => geo(projection => projection(type => 'mercator')),
+             tools => [navigate(selection => &vp)]
+         ) AS chart;",
+    )
+    .await;
+    assert!(!geo_ok[0].resolve().tree.plots[0].plot.id.is_empty());
+
+    let geo_bad = imported::run(
+        "DECLARE vp SELECTION;
+         FROM penguins |> AGGREGATE mark_geo_symbol(
+             longitude => body_mass_g, latitude => bill_length_mm,
+             coord => geo(projection => projection(type => 'equal_earth')),
+             tools => [navigate(selection => &vp)]
+         ) AS chart;",
+    )
+    .await;
+    let err = format!("{geo_bad:?}");
+    assert!(err.contains("unrotated orthogonal projection"), "{err}");
+
+    // 3. Undeclared selection and TOOLS DEFAULT rejection.
+    let errs = imported::errors(
+        "FROM penguins |> AGGREGATE mark_symbol(
+             x => body_mass_g, y => bill_length_mm,
+             tools => [navigate(selection => &missing)]
+         ) AS chart;",
+    );
+    assert!(
+        errs.iter()
+            .any(|(m, _)| m.contains("a navigate tool writes a selection")),
+        "{errs:?}"
+    );
+    let default_errs = imported::errors(
+        "DECLARE vp SELECTION;
+         CREATE MARK m(x FLOAT64, tools TOOLS DEFAULT [navigate(selection => &vp)]) BEGIN
+             FROM GROUP ROWS |> AGGREGATE mark_symbol(x => x, y => x, tools => plot_tools(tools)) AS chart;
+         END;
+         FROM penguins |> AGGREGATE m(body_mass_g) AS chart;",
+    );
+    assert!(
+        default_errs
+            .iter()
+            .any(|(m, _)| m.contains("cannot be used in a TOOLS DEFAULT")),
+        "{default_errs:?}"
+    );
+
+    // 4. Coexisting select(&brush) succeeds on the shared plot id, while select(&vp) in
+    //    overlapping modes fails validation.
+    let both_ok = imported::charts(
+        "DECLARE vp SELECTION;
+         DECLARE brush SELECTION;
+         FROM penguins |> AGGREGATE mark_symbol(
+             x => body_mass_g, y => bill_length_mm,
+             tools => [navigate(selection => &vp), select(&brush)]
+         ) AS chart;",
+    )
+    .await;
+    assert!(!both_ok[0].resolve().tree.plots[0].plot.id.is_empty());
+
+    let conflict = imported::run(
+        "DECLARE vp SELECTION;
+         FROM penguins |> AGGREGATE mark_symbol(
+             x => body_mass_g, y => bill_length_mm,
+             tools => [navigate(selection => &vp), select(&vp)]
+         ) AS chart;",
+    )
+    .await;
+    let err = format!("{conflict:?}");
+    assert!(
+        err.contains("two tools of one owner write the selection `vp`"),
+        "{err}"
+    );
+
+    // 5. Self-filtering on vp warns.
+    let self_filter = imported::analysis(
+        "DECLARE vp SELECTION;
+         FROM penguins |> WHERE vp |> AGGREGATE mark_symbol(
+             x => body_mass_g, y => bill_length_mm,
+             tools => [navigate(selection => &vp)]
+         ) AS chart;",
+    );
+    assert!(
+        self_filter.warnings.iter().any(|w| w
+            .message
+            .contains("filters the rows of the mark that writes it")),
+        "{:?}",
+        self_filter.warnings
+    );
+}

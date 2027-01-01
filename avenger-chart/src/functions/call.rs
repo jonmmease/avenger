@@ -415,14 +415,22 @@ impl MarkCall {
         }
         let (mut plot, plot_parts) = self.plot.into_parts();
         let (layer_options, _) = self.layer_options.into_parts();
-        // A tooltip and a selection act on the call's layer, and a navigation on its plot.
+        let has_nav_selection = plot.tools.iter().any(|tool| {
+            matches!(
+                tool.kind.as_ref(),
+                Some(proto::tool::Kind::Navigate(navigate)) if !navigate.selection.is_empty()
+            )
+        });
+        // A tooltip acts on the call's layer, and a navigation on its plot. A selection acts on
+        // the layer unless the plot also declares a `Navigate` with a `selection`, in which case
+        // both stay on the plot so they share one owner id and mode-conflict checks apply.
         let mut tools = Vec::new();
         plot.tools.retain(|tool| {
             let kind = match &tool.kind {
                 Some(proto::tool::Kind::Tooltip(tooltip)) => {
                     proto::layer_tool::Kind::Tooltip(tooltip.clone())
                 }
-                Some(proto::tool::Kind::Select(select)) => {
+                Some(proto::tool::Kind::Select(select)) if !has_nav_selection => {
                     proto::layer_tool::Kind::Select(select.clone())
                 }
                 _ => return true,
@@ -431,7 +439,7 @@ impl MarkCall {
             false
         });
         let proto::CartesianLayer {
-            id,
+            mut id,
             classes,
             keys,
             role,
@@ -439,6 +447,11 @@ impl MarkCall {
             cursor,
             ..
         } = layer_options;
+        // A plot-level `Navigate` that writes a selection names its plot by id, so move the
+        // mark's `id` (explicit or generated) onto the plot when it has none.
+        if has_nav_selection && plot.id.is_empty() && !id.is_empty() {
+            plot.id = std::mem::take(&mut id);
+        }
         let detail = self.detail;
         let parts = self.parts;
         let layer = match self.layer {

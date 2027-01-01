@@ -596,6 +596,66 @@ impl Checker<'_> {
                             ));
                         }
                     }
+                    let reads_selection_domain = navigates_selection(plot, kind, &layers);
+                    if !navigate.selection.is_empty() {
+                        let sel_path = format!("{path}.navigate.selection");
+                        self.selection(&navigate.selection, &sel_path)?;
+                        for (i, column) in navigate.scope.iter().enumerate() {
+                            if !scope.partition.contains(column) {
+                                return Err(fail(
+                                    format!("{path}.navigate.scope[{i}]"),
+                                    format!(
+                                        "`{column}` is not a partition column of the plot or its ancestors"
+                                    ),
+                                ));
+                            }
+                        }
+                        if reads_selection_domain {
+                            return Err(fail(
+                                &sel_path,
+                                "a navigation cannot name `selection` on a plot whose navigated \
+                                 scale domain already reads a selection",
+                            ));
+                        }
+                        if kind == CoordKind::Geo {
+                            let Some(Coord::Geo(geo)) = plot.coord.as_ref() else {
+                                unreachable!("{REQUIRED}");
+                            };
+                            if !geo_is_orthogonal_for_navigate(geo) {
+                                return Err(fail(
+                                    &sel_path,
+                                    "a geo navigation with `selection` requires an unrotated \
+                                     orthogonal projection (`mercator`, `equirectangular`, \
+                                     `miller`, `cylindrical_equal_area`, or `identity`) without \
+                                     spherical clip or sphere pan mode",
+                                ));
+                            }
+                            recorded(Channel::Longitude, &drawn, &sel_path)?;
+                            recorded(Channel::Latitude, &drawn, &sel_path)?;
+                        } else {
+                            for channel in kind.navigated() {
+                                if navigate.channels.is_empty()
+                                    || navigate.channels.contains(&(*channel as i32))
+                                {
+                                    recorded(*channel, &drawn, &sel_path)?;
+                                }
+                            }
+                        }
+                    } else {
+                        if !navigate.scope.is_empty() {
+                            return Err(fail(
+                                format!("{path}.navigate.scope"),
+                                "a navigation takes `scope` only with `selection`",
+                            ));
+                        }
+                        if navigate.throttle.is_some() && !reads_selection_domain {
+                            return Err(fail(
+                                format!("{path}.navigate.throttle"),
+                                "a navigation takes `throttle` only with `selection` or a \
+                                 navigated scale whose domain reads a selection",
+                            ));
+                        }
+                    }
                 }
                 Some(tool::Kind::Tooltip(tooltip)) => {
                     self.tooltip(tooltip, &drawn, &scope, &format!("{path}.tooltip"))?
@@ -609,8 +669,13 @@ impl Checker<'_> {
         // A selection's clauses name their owner by id, and a plot without one is a part of the
         // chart by its path, which no clause names. A navigation that moves a scale whose domain
         // reads a selection writes a clause too.
-        let selects =
-            (plot.tools.iter()).any(|tool| matches!(tool.kind, Some(tool::Kind::Select(_))));
+        let selects = (plot.tools.iter()).any(|tool| {
+            matches!(tool.kind.as_ref(), Some(tool::Kind::Select(_)))
+                || matches!(
+                    tool.kind.as_ref(),
+                    Some(tool::Kind::Navigate(navigate)) if !navigate.selection.is_empty()
+                )
+        });
         if selects && plot.id.is_empty() {
             return Err(fail(
                 path,
@@ -1439,6 +1504,44 @@ fn facet_column(facet: &proto::Facet, path: &str) -> Result<()> {
             "`column` is required and not empty",
         )),
         false => Ok(()),
+    }
+}
+
+/// Whether a geo plot's projection is orthogonal and unrotated enough for `Navigate.selection`
+/// to map the visible screen rectangle to exact longitude/latitude (or planar) intervals.
+fn geo_is_orthogonal_for_navigate(geo: &proto::GeoPlot) -> bool {
+    let Some(options) = geo.options.as_ref() else {
+        return false;
+    };
+    let Some(projection) = options.projection.as_ref() else {
+        return false;
+    };
+    let Some(&projection::Type::Builtin(raw)) = projection.r#type.as_ref() else {
+        return false;
+    };
+    let Ok(builtin) = ProjectionType::try_from(raw) else {
+        return false;
+    };
+    match builtin {
+        ProjectionType::Identity => true,
+        ProjectionType::Equirectangular
+        | ProjectionType::Mercator
+        | ProjectionType::Miller
+        | ProjectionType::CylindricalEqualArea => {
+            let pitch = projection.rotate.get(1).copied().unwrap_or(0.0);
+            let roll = projection.rotate.get(2).copied().unwrap_or(0.0);
+            let antimeridian_clip = matches!(
+                projection.clip.as_ref().and_then(|c| c.clip.as_ref()),
+                None | Some(spherical_clip::Clip::Antimeridian(_))
+            );
+            let not_sphere_pan = options
+                .navigation
+                .as_ref()
+                .and_then(|n| proto::PanMode::try_from(n.pan_mode).ok())
+                != Some(proto::PanMode::Sphere);
+            pitch == 0.0 && roll == 0.0 && antimeridian_clip && not_sphere_pan
+        }
+        _ => false,
     }
 }
 

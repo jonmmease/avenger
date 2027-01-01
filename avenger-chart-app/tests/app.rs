@@ -2476,3 +2476,185 @@ async fn tooltip_content_captures_resolve_selection_field_and_detail_aliases() {
         .unwrap();
     assert_eq!(tail.value(0), "tail-1");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn navigate_selection_syncs_mount_pan_resize_home_and_skips_noop_reinstall() {
+    let vp_of = |app: &AvengerApp<ChartAppState>| {
+        app.state().evaluator().selections()["vp"].clauses.clone()
+    };
+    let make_chart = |channels: &[Channel], throttle: u32, with_box_mode: bool| {
+        let symbols = CartesianLayer::symbol(cars(), SymbolMark::builder().x("weight").y("mpg"));
+        let mut nav = Navigate::builder().selection("vp").throttle(throttle);
+        if !channels.is_empty() {
+            nav = nav.channels(channels.to_vec());
+        }
+        let mut tools: Vec<ToolBuilder> = Vec::new();
+        let mut modes = Vec::new();
+        if with_box_mode {
+            nav = nav.modes(["pan"]);
+            tools.push(
+                Select::interval("vp", IntervalSelect::builder())
+                    .modes(["box"])
+                    .into(),
+            );
+            modes.push(Mode::new("pan").group("drag"));
+            modes.push(Mode::new("box").group("drag"));
+        }
+        tools.push(nav.into());
+        Chart::builder(Plot::cartesian([symbols]).id("plot").tools(tools))
+            .selections([Selection::new("vp", SelectionResolution::Intersect)])
+            .modes(modes)
+            .build()
+            .unwrap()
+    };
+
+    // 1. Mount syncs both axes with settled=true, pan updates &vp, reinstall with same view
+    //    emits zero spurious selection changes, resize syncs, and double-click home restores.
+    use avenger_common::time::Instant;
+
+    let chart = make_chart(&[], 0, false);
+    let (mut base_app, updates, changes) = app(chart.clone()).await;
+    let home = domains(&base_app, 0);
+    let clauses = vp_of(&base_app);
+    assert_eq!(clauses.len(), 1);
+    assert_eq!(clauses[0].conditions.len(), 2);
+    assert!(changes
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|c| c.settled && c.selection("vp").is_some()));
+
+    // Reinstalling an identical chart with preserved view emits zero new vp changes.
+    changes.lock().unwrap().clear();
+    updates.send(ChartUpdate::new(chart));
+    tokio::task::block_in_place(|| updates.settle(Instant::now() + Duration::from_secs(5)));
+    base_app.refresh().await;
+    assert!(
+        changes.lock().unwrap().is_empty(),
+        "expected no spurious change on identical reinstall, got {:?}",
+        *changes.lock().unwrap()
+    );
+
+    // Drag pan writes updated ranges and settles.
+    let at = center(&base_app, 0);
+    send(&mut base_app, drag(at, [at[0] + 60.0, at[1] + 20.0])).await;
+    let panned = domains(&base_app, 0);
+    assert_ne!(panned, home);
+    let panned_clauses = vp_of(&base_app);
+    assert_eq!(panned_clauses.len(), 1);
+    assert!(changes
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|c| c.selection("vp").is_some() && !c.settled));
+    assert!(changes
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|c| c.settled && !c.domains.is_empty()));
+
+    // Resize syncs again (with settled=true).
+    changes.lock().unwrap().clear();
+    send(
+        &mut base_app,
+        [WindowEvent::WindowResize(WindowResizeEvent {
+            size: [600.0, 300.0],
+        })],
+    )
+    .await;
+    // Double-click restores fitted home viewport and syncs vp back to home.
+    std::thread::sleep(Duration::from_millis(600));
+    let at = center(&base_app, 0);
+    send(&mut base_app, double_click(at)).await;
+    base_app.refresh().await;
+    assert_eq!(domains(&base_app, 0), home);
+    let restored = &vp_of(&base_app)[0].conditions;
+    for (dim, cond) in restored.iter().enumerate() {
+        let Condition::Range { ends, .. } = cond else {
+            panic!("expected Range condition, got {cond:?}");
+        };
+        let arr = ends.as_any().downcast_ref::<Float64Array>().unwrap();
+        assert!((arr.value(0) - home[dim].0.min(home[dim].1)).abs() < 1e-6);
+        assert!((arr.value(1) - home[dim].0.max(home[dim].1)).abs() < 1e-6);
+    }
+
+    // 2. channels => [X] writes only x.
+    let (x_app, _, _) = app(make_chart(&[Channel::X], 20, false)).await;
+    let x_conds = &vp_of(&x_app)[0].conditions;
+    assert_eq!(x_conds.len(), 1);
+    assert_eq!(x_conds[0].columns(), ["weight"]);
+
+    // 3. Disjoint mode switching: switching to box mode does not clobber box's clause;
+    //    switching back to pan mode re-syncs the current viewport.
+    let (mut m_app, m_updates, _) = app(make_chart(&[], 0, true)).await;
+    m_updates.set_mode("box", true);
+    m_app.refresh().await;
+    let [px, py, pw, ph] = m_app.state().plots()[0].rect;
+    send(
+        &mut m_app,
+        drag(
+            [px + pw * 0.3, py + ph * 0.3],
+            [px + pw * 0.5, py + ph * 0.5],
+        ),
+    )
+    .await;
+    let box_clause = vp_of(&m_app);
+    assert_eq!(box_clause.len(), 1);
+    m_updates.set_mode("pan", true);
+    m_app.refresh().await;
+    let pan_clause = vp_of(&m_app);
+    assert_eq!(pan_clause.len(), 1);
+    let Condition::Range { ends: box_x, .. } = &box_clause[0].conditions[0] else {
+        panic!("expected Range");
+    };
+    let Condition::Range { ends: pan_x, .. } = &pan_clause[0].conditions[0] else {
+        panic!("expected Range");
+    };
+    assert_ne!(box_x.to_data(), pan_x.to_data());
+
+    // 4. Throttle suppresses rapid mid-gesture reports and settle flushes the final viewport.
+    let (mut t_app, _, t_changes) = app(make_chart(&[], 5_000, false)).await;
+    t_changes.lock().unwrap().clear();
+    let at = center(&t_app, 0);
+    let t0 = Instant::now() + Duration::from_secs(6);
+    let _ = t_app.update(&moved(at), t0).await;
+    t_app
+        .update(
+            &mouse(ElementState::Pressed),
+            t0 + Duration::from_millis(10),
+        )
+        .await;
+    t_app
+        .update(
+            &moved([at[0] + 20.0, at[1]]),
+            t0 + Duration::from_millis(20),
+        )
+        .await;
+    t_app
+        .update(
+            &moved([at[0] + 40.0, at[1]]),
+            t0 + Duration::from_millis(30),
+        )
+        .await;
+    let mid_reports = t_changes
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| c.selection("vp").is_some())
+        .count();
+    assert_eq!(
+        mid_reports, 1,
+        "expected 5000ms throttle to hold second move"
+    );
+    t_app
+        .update(
+            &mouse(ElementState::Released),
+            t0 + Duration::from_millis(40),
+        )
+        .await;
+    assert!(t_changes
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|c| c.settled && c.selection("vp").is_some()));
+}

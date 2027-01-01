@@ -1,5 +1,11 @@
 //! The app tools that serve the navigations and the tooltips that plots and layers declare.
 
+use std::sync::Arc;
+
+use arrow::{
+    array::{Array, ArrayRef, AsArray, Float64Array},
+    datatypes::{DataType, Float64Type},
+};
 #[cfg(feature = "geo")]
 use avenger_app_tools::navigation::KeyedGeoPanZoom;
 use avenger_app_tools::{
@@ -9,6 +15,7 @@ use avenger_app_tools::{
 use avenger_chart::{
     proto::{self, tool, Channel, NearestMetric},
     resolve::Identity,
+    CoordKind,
 };
 use avenger_chart_eval::ScaleNavigation;
 #[cfg(feature = "geo")]
@@ -66,6 +73,7 @@ pub(crate) fn navigation() -> KeyedPanZoom<ChartAppState, Identity> {
                 }
             }
             state.refit_at_home();
+            state.navigating = false;
         }
         [None, None]
     })
@@ -169,8 +177,11 @@ fn view_mut<'a>(
         (moves(state, index, navigate).any(|moved| moved == channel)).then_some((index, channel))?
     };
     if state.evaluator.domain_selection(index, channel).is_none() {
-        return state.evaluator.scale_view_mut(index, channel);
+        let view = state.evaluator.scale_view_mut(index, channel)?;
+        state.navigating = true;
+        return Some(view);
     }
+    state.navigating = true;
     let position =
         (state.moved.iter()).position(|(own, moved, _)| (own, *moved) == (identity, channel));
     let position = match position {
@@ -249,6 +260,7 @@ fn shares_column(a: &Condition, b: &Condition) -> bool {
 /// each scale that it moves, from the view or the fitted domain without one, and the selections of
 /// its scales whose domains read a selection.
 fn settled(state: &mut ChartAppState, identity: &Identity) {
+    state.navigating = false;
     write_moved(state, Some(identity));
     let mut domains = Vec::new();
     let mut selections = Vec::new();
@@ -309,7 +321,10 @@ pub(crate) fn geo_navigation() -> KeyedGeoPanZoom<ChartAppState, Identity> {
         |state, plot| {
             let index = navigation_of(state, plot)?.0;
             match state.evaluator.projection_view_mut(index)? {
-                ProjectionView::Geo(projection) => Some(projection),
+                ProjectionView::Geo(projection) => {
+                    state.navigating = true;
+                    Some(projection)
+                }
                 _ => None,
             }
         },
@@ -319,6 +334,7 @@ pub(crate) fn geo_navigation() -> KeyedGeoPanZoom<ChartAppState, Identity> {
         if let Some((index, _)) = navigation_of(state, plot) {
             state.evaluator.clear_projection_view(index);
             state.refit_at_home();
+            state.navigating = false;
         }
         None
     })
@@ -353,6 +369,7 @@ fn geo_navigation_of(state: &ChartAppState, identity: &Identity) -> (PanMode, (f
 /// projection that it shows, from its view or its fit without one.
 #[cfg(feature = "geo")]
 fn settled_projection(state: &mut ChartAppState, identity: &Identity) {
+    state.navigating = false;
     let mut projections = Vec::new();
     if let Some((index, _)) = navigation_of(state, identity) {
         let evaluator = &state.evaluator;
@@ -380,6 +397,227 @@ fn settled_projection(state: &mut ChartAppState, identity: &Identity) {
         settled: true,
         ..ChartChange::default()
     });
+}
+
+/// Syncs each active `Navigate` tool that declares a `selection` to the plot's current visible
+/// viewport interval. Skips writing when the computed conditions match the last written clause
+/// (within float tolerance) so chart refreshes such as datashade re-bins do not re-trigger
+/// downstream queries unnecessarily.
+pub(crate) fn sync_viewport_selections(state: &mut ChartAppState, settled: bool) {
+    let pending: Vec<(Identity, String, Vec<Condition>)> = (state.declaring())
+        .filter(|declared| declared.plot_tools)
+        .filter_map(|declared| {
+            let navigate = declared.tools.iter().find_map(|tool| match &tool.kind {
+                Some(tool::Kind::Navigate(navigate))
+                    if !navigate.selection.is_empty()
+                        && state.evaluator.is_active(&navigate.modes) =>
+                {
+                    Some(navigate)
+                }
+                _ => None,
+            })?;
+            let index = declared.index;
+            let plot = declared.plot;
+            let coords = declared.coords;
+            let channels: Vec<Channel> = match plot.kind {
+                CoordKind::Geo => vec![Channel::Longitude, Channel::Latitude],
+                CoordKind::Cartesian => moves(state, index, navigate).collect(),
+                _ => return None,
+            };
+            let mut conditions = Vec::new();
+            for channel in channels {
+                let Some(dim) = channel_dimension(state, index, channel) else {
+                    continue;
+                };
+                let Some(column) = state.evaluator.selection_column(index, None, channel) else {
+                    continue;
+                };
+                let Some(scale) = coords.scale(dim) else {
+                    continue;
+                };
+                let Ok((a, b)) = scale.numeric_interval_domain() else {
+                    continue;
+                };
+                if !a.is_finite() || !b.is_finite() {
+                    continue;
+                }
+                let condition = if coords.dimension(dim).period().is_some() {
+                    let period = coords.dimension(dim).data_period().unwrap_or(360.0);
+                    let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                    let (start, end) = if hi - lo >= period - 1e-9 {
+                        (-period / 2.0, period / 2.0)
+                    } else {
+                        let wrap = |v: f64| (v + period / 2.0).rem_euclid(period) - period / 2.0;
+                        (wrap(lo), wrap(hi))
+                    };
+                    Condition::CyclicRange {
+                        column,
+                        channel: label(channel),
+                        start,
+                        end,
+                        period,
+                        cells: None,
+                    }
+                } else {
+                    let (lo, hi) = (a.min(b), a.max(b));
+                    let ends: ArrayRef = if plot.kind == CoordKind::Geo {
+                        Arc::new(Float64Array::from(vec![lo, hi]))
+                    } else {
+                        scale
+                            .clone()
+                            .with_domain_interval((lo, hi))
+                            .domain()
+                            .clone()
+                    };
+                    Condition::Range {
+                        column,
+                        channel: label(channel),
+                        ends,
+                        exclude_start: false,
+                        exclude_end: false,
+                        cells: None,
+                    }
+                };
+                conditions.push(condition);
+            }
+            if conditions.is_empty() {
+                return None;
+            }
+            for column in &navigate.scope {
+                if let Some(value) = declared.owner.partition.get(column).cloned() {
+                    conditions.push(Condition::values(column.clone(), None, value));
+                }
+            }
+            Some((
+                declared.owner.clone(),
+                navigate.selection.clone(),
+                conditions,
+            ))
+        })
+        .collect();
+
+    let active_keys: Vec<(Identity, String)> = pending
+        .iter()
+        .map(|(id, sel, _)| (id.clone(), sel.clone()))
+        .collect();
+    state
+        .viewport_clauses
+        .retain(|(key, _)| active_keys.contains(key));
+
+    let mut wrote_any = false;
+    for (identity, selection, conditions) in pending {
+        let key = (identity.clone(), selection.clone());
+        let unchanged = state
+            .viewport_clauses
+            .iter()
+            .find(|(k, _)| *k == key)
+            .is_some_and(|(_, prev)| conditions_approx_eq(prev, &conditions));
+        if unchanged {
+            continue;
+        }
+        state.write(&selection, &identity, conditions.clone());
+        if let Some((_, prev)) = state.viewport_clauses.iter_mut().find(|(k, _)| *k == key) {
+            *prev = conditions;
+        } else {
+            state.viewport_clauses.push((key, conditions));
+        }
+        wrote_any = true;
+    }
+    if wrote_any {
+        state.report(ChartChange {
+            settled,
+            ..ChartChange::default()
+        });
+    }
+}
+
+fn approx_eq(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0)
+}
+
+fn array_approx_eq(a: &ArrayRef, b: &ArrayRef) -> bool {
+    if a.data_type() == &DataType::Float64 && b.data_type() == &DataType::Float64 {
+        let a = a.as_primitive::<Float64Type>();
+        let b = b.as_primitive::<Float64Type>();
+        if a.len() != b.len() {
+            return false;
+        }
+        return (0..a.len()).all(|i| match (a.is_null(i), b.is_null(i)) {
+            (true, true) => true,
+            (false, false) => approx_eq(a.value(i), b.value(i)),
+            _ => false,
+        });
+    }
+    a.to_data() == b.to_data()
+}
+
+fn conditions_approx_eq(a: &[Condition], b: &[Condition]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| match (x, y) {
+            (
+                Condition::Range {
+                    column: c1,
+                    channel: ch1,
+                    ends: e1,
+                    exclude_start: xs1,
+                    exclude_end: xe1,
+                    cells: None,
+                },
+                Condition::Range {
+                    column: c2,
+                    channel: ch2,
+                    ends: e2,
+                    exclude_start: xs2,
+                    exclude_end: xe2,
+                    cells: None,
+                },
+            ) => c1 == c2 && ch1 == ch2 && xs1 == xs2 && xe1 == xe2 && array_approx_eq(e1, e2),
+            (
+                Condition::CyclicRange {
+                    column: c1,
+                    channel: ch1,
+                    start: s1,
+                    end: e1,
+                    period: p1,
+                    cells: None,
+                },
+                Condition::CyclicRange {
+                    column: c2,
+                    channel: ch2,
+                    start: s2,
+                    end: e2,
+                    period: p2,
+                    cells: None,
+                },
+            ) => {
+                c1 == c2
+                    && ch1 == ch2
+                    && approx_eq(*s1, *s2)
+                    && approx_eq(*e1, *e2)
+                    && approx_eq(*p1, *p2)
+            }
+            (
+                Condition::Set {
+                    columns: c1,
+                    channels: ch1,
+                    values: v1,
+                    complement: cp1,
+                },
+                Condition::Set {
+                    columns: c2,
+                    channels: ch2,
+                    values: v2,
+                    complement: cp2,
+                },
+            ) => {
+                c1 == c2
+                    && ch1 == ch2
+                    && cp1 == cp2
+                    && v1.len() == v2.len()
+                    && v1.iter().zip(v2).all(|(a, b)| a.to_data() == b.to_data())
+            }
+            _ => false,
+        })
 }
 
 /// The tool of tooltips, which describes the instances of the marks of each plot and layer that

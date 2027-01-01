@@ -65,32 +65,61 @@ impl AppBuild<ChartAppState> for ChartBuild {
         state: &mut ChartAppState,
         scenes: &mut Scenes<'_>,
     ) -> Result<(), AvengerAppError> {
+        let mut rebuild_chart = false;
         for applied in state.updates.take() {
             match applied {
                 Applied::Chart(update, editors) => {
                     state.install(*update).map_err(app_error)?;
                     state.edit_revision = editors.revision();
                     crate::surface::acknowledge(state, scenes.time());
+                    rebuild_chart = true;
                 }
-                Applied::Styles(cascade) => state.evaluator.set_cascade(cascade),
-                Applied::Mode(mode, on) => state.evaluator.set_mode(mode, on),
-                Applied::Selection(name, selection) => state.set_selection(&name, selection),
-                Applied::Clauses(name, clauses) => state.set_clauses(&name, clauses),
-                Applied::ModesOn(names) => state.set_modes_on(&names),
+                Applied::Styles(cascade) => {
+                    state.evaluator.set_cascade(cascade);
+                    rebuild_chart = true;
+                }
+                Applied::Mode(mode, on) => {
+                    state.evaluator.set_mode(mode, on);
+                    rebuild_chart = true;
+                }
+                Applied::Selection(name, selection) => {
+                    state.set_selection(&name, selection);
+                    rebuild_chart = true;
+                }
+                Applied::Clauses(name, clauses) => {
+                    state.set_clauses(&name, clauses);
+                    rebuild_chart = true;
+                }
+                Applied::ModesOn(names) => {
+                    state.set_modes_on(&names);
+                    rebuild_chart = true;
+                }
                 Applied::Views(views) => {
                     for (identity, domain) in views {
                         state.evaluator.set_scale_view(&identity, domain);
                     }
+                    rebuild_chart = true;
                 }
                 Applied::ResetViews => {
                     state.evaluator.clear_scale_views();
                     state.refit_at_home();
+                    state.navigating = false;
+                    rebuild_chart = true;
                 }
-                Applied::RefitLayout => state.evaluator.refit_layout(),
-                Applied::Preferences(preferences) => state.preferences = preferences,
+                Applied::RefitLayout => {
+                    state.evaluator.refit_layout();
+                    rebuild_chart = true;
+                }
+                Applied::Preferences(preferences) => {
+                    state.preferences = preferences;
+                    rebuild_chart = true;
+                }
                 Applied::CaptureEvents(on) => state.capture.set(on),
                 Applied::ViewportSubscription(sub) => state.capture.set_viewport_subscription(sub),
-                Applied::PixelRatio(ratio) => state.pixel_ratio = ratio,
+                Applied::PixelRatio(ratio) => {
+                    state.pixel_ratio = ratio;
+                    rebuild_chart = true;
+                }
             }
         }
         tools::write_moved(state, None);
@@ -105,7 +134,7 @@ impl AppBuild<ChartAppState> for ChartBuild {
                 async_state.dirty = true;
             }
         }
-        if !scenes.requested(CHART_SCENE) {
+        if !rebuild_chart && !scenes.requested(CHART_SCENE) {
             state.interaction.paint(scenes, state.keyboard.as_ref());
             return Ok(());
         }
@@ -167,6 +196,7 @@ impl AppBuild<ChartAppState> for ChartBuild {
             state.pixel_ratio,
             || scenes.time(),
         );
+        tools::sync_viewport_selections(state, !state.navigating);
         state.warnings = evaluated.warnings;
         selections::refocus(state);
         crate::primitive::reconcile_all(state, scenes.size(), scenes.time());
