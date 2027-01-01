@@ -1187,10 +1187,10 @@ CallExpr =
 
 // A `*` is a call's only argument: a check of the validation pass.
 /// `([DISTINCT] arguments [{IGNORE | RESPECT} NULLS] [WHERE condition] [HAVING {MAX | MIN} x]
-/// [ORDER BY ...] [LIMIT n])` of a call, or the arguments of a table function call.
+/// [GROUP BY ...] [ORDER BY ...] [LIMIT n])` of a call, or the arguments of a table function call.
 ArgList =
   '(' 'distinct'? StarArg? (written_arguments:Argument (',' written_arguments:Argument)* ','?)? NullTreatment? CallWhere?
-  HavingClause? OrderBy? CallLimit? ')'
+  HavingClause? CallGroupBy? OrderBy? CallLimit? ')'
 
 Argument =
   Arg
@@ -1239,6 +1239,14 @@ CallWhere =
 /// `HAVING {MAX | MIN} expression` of an aggregate call.
 HavingClause =
   'having' ('max' | 'min') Expr
+
+/// `GROUP BY ...` of an aggregate call, which sets the grouping grain of the aggregate.
+CallGroupBy =
+  'group' 'by' ('(' ')' | 'all' CallGroupByExcept? | (keys:Expr (',' keys:Expr)* ','?))
+
+/// `EXCEPT (key, ...)` of a call's `GROUP BY ALL`.
+CallGroupByExcept =
+  'except' '(' (keys:Expr (',' keys:Expr)* ','?)? ')'
 
 /// `LIMIT n` of an aggregate call.
 CallLimit =

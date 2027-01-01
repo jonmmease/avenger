@@ -109,6 +109,7 @@ pub(super) fn functions() -> Vec<Function> {
             .family(Family::Mark);
         function.clauses.over = super::Over::Forbidden;
         function.clauses.having = false;
+        function.clauses.group_by = false;
         let mut args = Vec::new();
         // A channel with a scale takes its channel function, named after the channel.
         for channel in mark.channels {
@@ -791,6 +792,7 @@ fn aggregate_composition(spec: &'static Composition) -> Function {
         .family(Family::Composition);
     function.clauses.over = super::Over::Forbidden;
     function.clauses.having = false;
+    function.clauses.group_by = false;
     if !spec.kind.takes_key() {
         function = function.note(ORDER_NOTE);
     }
@@ -1511,9 +1513,10 @@ fn agg() -> Function {
     .description(
         "Evaluates a `MEASURE<T>` parameter declared on an enclosing component, tool, or \
          aggregate function. Inside `|> AGGREGATE` or `rasterize(AGG(m), ...)`, `AGG(m)` \
-         expands `m` to the caller's aggregate expression over the captured input rows. An \
-         optional `WHERE` clause (`AGG(m WHERE cond)`) restricts which rows contribute to the \
-         measure.",
+         expands `m` to the caller's aggregate expression over the captured input rows. Optional \
+         `WHERE` (`AGG(m WHERE cond)`) and inline `GROUP BY` (`AGG(m GROUP BY ...)`) clauses \
+         apply to every constituent aggregate (inline `GROUP BY` is not supported inside \
+         `rasterize(...)`).",
     )
     .param(
         "measure",
@@ -1534,6 +1537,7 @@ fn rasterize() -> Function {
     )
     .without_where()
     .without_window()
+    .without_group_by()
     .keeps_scale()
     .description(
         "Computes a single aggregate over each pixel cell of a 1D (`x`, `width`) or 2D (`x`, \

@@ -3171,6 +3171,15 @@ impl Pass<'_> {
             ..Scope::of(&rows, clause).aggregates().grouped(item_keys)
         };
         let saved_raster_domains = self.raster_domains.replace(Vec::new());
+        let (lod_group_names, lod_group_exprs): (Vec<String>, Vec<Expr>) = groups
+            .iter()
+            .filter_map(|g| Some((g.name.clone(), g.expr.clone()?)))
+            .unzip();
+        let saved_lod = self.begin_lod(
+            lod_group_names.clone(),
+            lod_group_exprs.clone(),
+            !panel_fields.is_empty(),
+        );
         let mut items = Vec::new();
         for item in op.aggregate_items() {
             let item_range = item.syntax().text_range();
@@ -3235,6 +3244,57 @@ impl Pass<'_> {
         }
         let raster_domains =
             std::mem::replace(&mut self.raster_domains, saved_raster_domains).unwrap_or_default();
+        let mut lods = self.end_lod(saved_lod);
+        let mut coarser_lods = Vec::new();
+        if !lods.is_empty() {
+            if grouping {
+                for lod in &lods {
+                    self.error(
+                        lod.clause_range,
+                        "Inline GROUP BY in aggregate calls cannot be combined with GROUPING SETS, ROLLUP, or CUBE",
+                    );
+                }
+                ok = false;
+            } else {
+                let mut base_map = std::collections::HashMap::new();
+                for lod in &mut lods {
+                    if !self.resolve_pipe_grain(lod, &lod_group_names, &lod_group_exprs) {
+                        ok = false;
+                        continue;
+                    }
+                    match lod.resolved {
+                        Some(super::lod::ResolvedGrain::Base) => {
+                            match super::lod::patch_lod_having(lod.agg_expr.clone(), &group_keys) {
+                                Ok(patched) => {
+                                    base_map.insert(lod.placeholder_id.clone(), patched);
+                                }
+                                Err(error) => {
+                                    self.datafusion_error(lod.clause_range, error);
+                                    ok = false;
+                                }
+                            }
+                        }
+                        Some(super::lod::ResolvedGrain::Coarser(_)) => {
+                            coarser_lods.push(lod.clone());
+                        }
+                        None => {}
+                    }
+                }
+                if !base_map.is_empty() {
+                    for item in &mut items {
+                        if let Some(expr) = item.expr.take() {
+                            match super::lod::substitute_placeholders(expr, &base_map) {
+                                Ok(expr) => item.expr = Some(expr),
+                                Err(error) => {
+                                    self.datafusion_error(item.range, error);
+                                    ok = false;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // Hoist auto-fitted `rasterize(...)` axis domains to a single shared 1-row aggregate
         // qualifier, replacing temporary placeholders in the items immediately so none escape.
         let dom_alias = (!raster_domains.is_empty()).then(|| {
@@ -3356,6 +3416,7 @@ impl Pass<'_> {
         for item in &items {
             if let Some(expr) = &item.expr {
                 if find_aggregate_exprs([expr]).is_empty()
+                    && !super::lod::has_placeholder(expr)
                     && !lifted(expr)
                     && !frame
                         .field_only_calls
@@ -3407,9 +3468,9 @@ impl Pass<'_> {
             }
             None => None,
         };
-        // The branches and the node of `GROUP ROWS` read one run of the input with the other
-        // items.
-        let plan = match branches.is_empty() && group_alias.is_none() {
+        // The branches, coarser LOD grains, and the node of `GROUP ROWS` read one run of the
+        // input with the other items.
+        let plan = match branches.is_empty() && group_alias.is_none() && coarser_lods.is_empty() {
             true => plan,
             false => shared(plan),
         };
@@ -3537,33 +3598,71 @@ impl Pass<'_> {
                 return failed();
             }
         };
+        // Join coarser-grain LOD aggregates before mark branches / GROUP ROWS / domains so
+        // `plan.schema().columns()[..keys.len()]` matches `keys`.
+        if !coarser_lods.is_empty() {
+            let base_group_cols: Vec<Column> = plan.schema().columns()[..keys.len()].to_vec();
+            let joined = super::lod::join_coarser(
+                plan,
+                lifting_input.clone(),
+                &keys,
+                &base_group_cols,
+                &coarser_lods,
+                &mut self.qualifiers,
+            );
+            let lod_map = match joined {
+                Ok((joined, map)) => {
+                    plan = joined;
+                    map
+                }
+                Err(error) => {
+                    self.datafusion_error(range, error);
+                    return failed();
+                }
+            };
+            for item in &mut items {
+                let expr = item.expr.take().expect("an item");
+                match super::lod::substitute_placeholders(expr, &lod_map) {
+                    Ok(expr) => item.expr = Some(expr),
+                    Err(error) => {
+                        self.datafusion_error(item.range, error);
+                        return failed();
+                    }
+                }
+            }
+        }
         // Each branch joins the aggregate on the groups, `NULL` equal to `NULL`.
         for (lifting, alias) in &mut branches {
-            let joined = lifting::branch(lifting_input.clone(), &keys, lifting, alias).and_then(
-                |(branch, filled)| {
-                    lifting.printed.filled = filled;
-                    let builder = LogicalPlanBuilder::from(plan.clone());
-                    let builder = match keys.is_empty() {
-                        true => builder.cross_join(branch)?,
-                        false => {
-                            let left: Vec<Column> = plan.schema().columns()[..keys.len()].to_vec();
-                            let right: Vec<Column> = (0..keys.len())
-                                .map(|index| {
-                                    Column::new(Some(alias.clone()), format!("__group_{index}"))
-                                })
-                                .collect();
-                            builder.join_detailed(
-                                branch,
-                                JoinType::Left,
-                                (left, right),
-                                None,
-                                NullEquality::NullEqualsNull,
-                            )?
-                        }
-                    };
-                    builder.build()
-                },
-            );
+            let joined = lifting::branch(
+                lifting_input.clone(),
+                &keys,
+                lifting,
+                alias,
+                &mut self.qualifiers,
+            )
+            .and_then(|(branch, filled)| {
+                lifting.printed.filled = filled;
+                let builder = LogicalPlanBuilder::from(plan.clone());
+                let builder = match keys.is_empty() {
+                    true => builder.cross_join(branch)?,
+                    false => {
+                        let left: Vec<Column> = plan.schema().columns()[..keys.len()].to_vec();
+                        let right: Vec<Column> = (0..keys.len())
+                            .map(|index| {
+                                Column::new(Some(alias.clone()), format!("__group_{index}"))
+                            })
+                            .collect();
+                        builder.join_detailed(
+                            branch,
+                            JoinType::Left,
+                            (left, right),
+                            None,
+                            NullEquality::NullEqualsNull,
+                        )?
+                    }
+                };
+                builder.build()
+            });
             plan = match joined {
                 Ok(plan) => plan,
                 Err(error) => {

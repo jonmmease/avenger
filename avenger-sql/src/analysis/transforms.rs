@@ -330,6 +330,7 @@ impl Pass<'_> {
                 || list.call_where().is_some()
                 || list.order_by().is_some()
                 || list.having_clause().is_some()
+                || list.call_group_by().is_some()
                 || list.call_limit().is_some();
             if clauses {
                 self.error(
@@ -389,7 +390,10 @@ impl Pass<'_> {
                     windows: false,
                     ..scope.aggregates()
                 };
-                let weight = self.expr(expr, weight_scope)?;
+                let saved_lod = self.suspend_lod();
+                let weight = self.expr(expr, weight_scope);
+                self.restore_lod(saved_lod);
+                let weight = weight?;
                 if find_aggregate_exprs([&weight]).is_empty() {
                     self.error(at, "The weight of lump is an aggregate of the rows of each category, such as SUM(tons)");
                     return None;
@@ -440,7 +444,9 @@ impl Pass<'_> {
                     ..scope.aggregates().windows()
                 };
                 let saved = self.categories.replace(ranked);
+                let saved_lod = self.suspend_lod();
                 let keep = self.expr(expr, keep_scope);
+                self.restore_lod(saved_lod);
                 self.categories = saved;
                 let keep = keep?;
                 if let Some(column) = bare_columns(&keep, &category).first() {
@@ -576,6 +582,13 @@ impl Pass<'_> {
                 self.error(
                     having.syntax().text_range(),
                     "rasterize does not support HAVING MAX or HAVING MIN",
+                );
+                return None;
+            }
+            if let Some(gb) = list.call_group_by() {
+                self.error(
+                    gb.syntax().text_range(),
+                    "rasterize does not support GROUP BY in arguments",
                 );
                 return None;
             }
@@ -1442,6 +1455,13 @@ impl Pass<'_> {
             self.error(
                 condition.syntax().text_range(),
                 "WHERE modifier is not supported for non-aggregate function calls",
+            );
+            return rows.fail();
+        }
+        if let Some(gb) = op.arg_list().and_then(|list| list.call_group_by()) {
+            self.error(
+                gb.syntax().text_range(),
+                "GROUP BY in arguments is not supported for non-aggregate function calls",
             );
             return rows.fail();
         }

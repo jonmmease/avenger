@@ -197,6 +197,7 @@ pub(crate) const BRACKET_CLAUSES: &[Clause] = &[
     clause(K::NULL_TREATMENT, &["IGNORE", "RESPECT"], false),
     clause(K::CALL_WHERE, &["WHERE"], false),
     clause(K::HAVING_CLAUSE, &["HAVING"], false),
+    clause(K::CALL_GROUP_BY, &["GROUP"], false),
     clause(K::ORDER_BY, &["ORDER"], true),
     clause(K::CALL_LIMIT, &["LIMIT"], false),
     clause(K::PARTITION_BY, &["PARTITION"], true),

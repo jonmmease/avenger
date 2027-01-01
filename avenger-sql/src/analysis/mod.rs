@@ -33,6 +33,7 @@ mod inputs;
 mod insert;
 mod lifting;
 mod locals;
+mod lod;
 mod match_recognize;
 mod model;
 mod module;
@@ -3116,6 +3117,11 @@ pub(crate) struct Pass<'a> {
     /// `AGGREGATE`, `None` outside), hoisted into a single shared 1-row aggregate and cross-joined
     /// onto the aggregate's input and output.
     raster_domains: Option<Vec<transforms::PendingRasterDomain>>,
+    /// Active inline-`GROUP BY` LOD collector frame (`Some` inside a pipe `AGGREGATE` or lifted
+    /// mark call, `None` outside).
+    lod_frame: Option<lod::LodFrame>,
+    /// Monotonic counter for synthetic `$__lod_<id>` placeholders.
+    next_lod_id: usize,
     /// Key qualifiers remain visible through arguments when a function hides the caller's frames.
     caller_group_keys: Vec<String>,
     /// A hash of the text of the script, which the names of its pipe `CASE`s hold: the plan of a
@@ -3290,6 +3296,8 @@ impl<'a> Pass<'a> {
             subqueries: 0,
             group_rows: Vec::new(),
             raster_domains: None,
+            lod_frame: None,
+            next_lod_id: 0,
             caller_group_keys: Vec::new(),
             tooltips: Vec::new(),
             tooltip_ctx: None,

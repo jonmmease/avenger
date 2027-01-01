@@ -218,7 +218,8 @@ pub(super) fn functions() -> Vec<Function> {
                 ))
             })
             .example(&format!("{NUMBERS} |> AGGREGATE COUNT(*) AS n, GROUPING(x) AS g GROUP BY ROLLUP(x) |> WHERE g = 1"), "x | n | g\nNULL | 5 | 1")
-            .without_window(),
+            .without_window()
+            .without_group_by(),
         unary("LOGICAL_AND", "Returns whether every value that is not `NULL` is `TRUE`.", "(value: BOOL) -> BOOL", bool_and_udaf)
             .example(&format!("{NUMBERS} |> AGGREGATE LOGICAL_AND(x > 0) AS all_positive"), "all_positive\nTRUE"),
         unary("LOGICAL_OR", "Returns whether any value is `TRUE`.", "(value: BOOL) -> BOOL", bool_or_udaf)

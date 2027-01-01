@@ -607,3 +607,31 @@ async fn extend_flag_and_measure_component_pre_aggregate() {
     preaggregates_filter(component, &islands(), &island_states(), 1).await;
     preaggregates_filter(component, &masses(), &mass_states(), 1).await;
 }
+
+#[tokio::test]
+async fn inline_group_by_lod_pre_aggregates_both_grains() {
+    let pipe_ratio = "DECLARE brush SELECTION;\n\
+                      FROM penguins\n\
+                      |> AGGREGATE\n\
+                           COUNT(* WHERE brush) / COUNT(* WHERE brush GROUP BY ()) AS share\n\
+                         GROUP BY species";
+    preaggregates_filter(pipe_ratio, &islands(), &island_states(), 2).await;
+    preaggregates_filter(pipe_ratio, &masses(), &mass_states(), 2).await;
+
+    let pipe_avg_diff = "DECLARE brush SELECTION;\n\
+                         FROM penguins\n\
+                         |> AGGREGATE\n\
+                              AVG(body_mass_g WHERE brush) - AVG(body_mass_g WHERE brush GROUP BY ()) AS diff\n\
+                            GROUP BY species";
+    preaggregates_filter(pipe_avg_diff, &islands(), &island_states(), 2).await;
+    preaggregates_filter(pipe_avg_diff, &masses(), &mass_states(), 2).await;
+
+    let mark_ratio = "DECLARE brush SELECTION;\n\
+                      FROM penguins\n\
+                      |> AGGREGATE mark_bar(\
+                           x => species,\
+                           y => COUNT(* WHERE brush) / COUNT(* WHERE brush GROUP BY ())\
+                         ) AS chart";
+    preaggregates_filter(mark_ratio, &islands(), &island_states(), 2).await;
+    preaggregates_filter(mark_ratio, &masses(), &mass_states(), 2).await;
+}

@@ -82,6 +82,30 @@ pub(crate) struct PrintedCall {
     /// built-in tool elements remain inside the lifted branch while SQL tool elements wrap the
     /// lifted mark in `layer(...)` outside the branch.
     pub tools: Option<PrintedTools>,
+    /// Expanded standalone text for inline `GROUP BY` clauses that reference mark scopes.
+    pub lod_clauses: Vec<PrintedLodClause>,
+    /// Whether the lifted call contains any coarser-grain inline-`GROUP BY` LOD aggregate.
+    pub has_coarser_lod: bool,
+    /// `detail => [...]` column names not present as channels, appended to Stage 3's `GROUP BY`.
+    pub detail_keys: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PrintedLodClause {
+    pub range: TextRange,
+    pub rewrite: PrintedLodRewrite,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum PrintedLodRewrite {
+    All,
+    Explicit(Vec<PrintedLodKey>),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum PrintedLodKey {
+    OuterGroup(usize),
+    Named(String),
 }
 
 #[derive(Clone, Debug)]
@@ -663,6 +687,25 @@ impl PrintedCall {
         }
         let group_columns: Vec<String> = names.iter().map(|name| quoted(name)).collect();
         if self.aggregating {
+            for clause in &self.lod_clauses {
+                let expanded = match &clause.rewrite {
+                    PrintedLodRewrite::All => "GROUP BY ALL".to_string(),
+                    PrintedLodRewrite::Explicit(keys) if keys.is_empty() => {
+                        "GROUP BY ()".to_string()
+                    }
+                    PrintedLodRewrite::Explicit(keys) => {
+                        let rendered: Vec<String> = keys
+                            .iter()
+                            .map(|key| match key {
+                                PrintedLodKey::OuterGroup(idx) => quoted(&names[*idx]),
+                                PrintedLodKey::Named(name) => quoted(name),
+                            })
+                            .collect();
+                        format!("GROUP BY {}", rendered.join(", "))
+                    }
+                };
+                writer.replace(clause.range, expanded);
+            }
             let mut items: Vec<String> = Vec::new();
             let mut aggregates: Vec<&Part> = by_size(PartKind::Aggregate);
             aggregates.reverse();
@@ -696,6 +739,12 @@ impl PrintedCall {
                 keys.push(aliased(&writer.at(channel.range), &channel.name));
                 keyed.push(channel.name.clone());
                 writer.replace(channel.range, quoted(&channel.name));
+            }
+            for detail in &self.detail_keys {
+                if !keyed.contains(detail) && !names.iter().any(|n| n == detail) {
+                    keys.push(quoted(detail));
+                    keyed.push(detail.clone());
+                }
             }
             let mut stage = String::from("|> AGGREGATE");
             if !items.is_empty() {
@@ -811,6 +860,12 @@ impl PrintedCall {
             };
             writer.replace(channel.range, text);
         }
+        for detail in &self.detail_keys {
+            if !projected.contains(detail) && !names.iter().any(|n| n == detail) {
+                projection.push(quoted(detail));
+                projected.push(detail.clone());
+            }
+        }
         for key in &self.order {
             let name = collapsed(&writer.text[*key]);
             if !projected.contains(&name) {
@@ -890,6 +945,8 @@ impl Writer<'_> {
                     .map(|clause| clause.syntax().text_range()),
                 list.call_where().map(|clause| clause.syntax().text_range()),
                 list.having_clause()
+                    .map(|clause| clause.syntax().text_range()),
+                list.call_group_by()
                     .map(|clause| clause.syntax().text_range()),
                 list.order_by().map(|clause| clause.syntax().text_range()),
                 list.call_limit().map(|clause| clause.syntax().text_range()),
@@ -980,6 +1037,7 @@ impl LiftedOperator {
         self.items.iter().flat_map(|item| &item.calls).all(|call| {
             (self.groups.is_empty() || call.condition.is_none())
                 && !call.tools.as_ref().is_some_and(|tools| tools.needs_rows)
+                && !(call.filled && call.has_coarser_lod)
         })
     }
 

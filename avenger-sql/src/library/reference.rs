@@ -143,6 +143,9 @@ fn clauses(function: &Function) -> Vec<&'static str> {
     if clauses.having {
         out.push("`HAVING MAX` and `HAVING MIN`");
     }
+    if clauses.group_by {
+        out.push("the `GROUP BY` modifier");
+    }
     if clauses.limit {
         out.push("`LIMIT`");
     }

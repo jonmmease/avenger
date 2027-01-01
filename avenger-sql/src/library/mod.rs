@@ -410,6 +410,8 @@ pub struct Clauses {
     /// `HAVING MAX` and `HAVING MIN`, which compute an aggregate over the rows of the greatest or
     /// the least value of an expression.
     pub having: bool,
+    /// Inline `GROUP BY ...`, which changes the grouping grain of an aggregate call.
+    pub group_by: bool,
     /// `LIMIT n`, which keeps the first values of an aggregate in its order.
     pub limit: bool,
     /// The `WHERE` modifier, which selects the rows that an aggregate reads, with `OVER` too.
@@ -424,6 +426,7 @@ impl Clauses {
         null_treatment: false,
         order_by: false,
         having: false,
+        group_by: false,
         limit: false,
         where_modifier: false,
         over: Over::Forbidden,
@@ -846,6 +849,7 @@ impl Function {
     pub(crate) fn aggregate(name: &str, summary: &str) -> Self {
         let clauses = Clauses {
             having: true,
+            group_by: true,
             where_modifier: true,
             over: Over::Optional {
                 order_by: Need::Allowed,
@@ -962,6 +966,12 @@ impl Function {
     /// An aggregate that takes no `WHERE` modifier.
     pub(crate) fn without_where(mut self) -> Self {
         self.clauses.where_modifier = false;
+        self
+    }
+
+    /// An aggregate that takes no inline `GROUP BY` modifier.
+    pub(crate) fn without_group_by(mut self) -> Self {
+        self.clauses.group_by = false;
         self
     }
 
