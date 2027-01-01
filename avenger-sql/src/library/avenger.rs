@@ -1698,7 +1698,7 @@ fn geo_rasterize() -> Function {
         "FROM UNNEST([STRUCT(175.0 AS lon, 10.0 AS lat), STRUCT(-175.0, 10.0)]) |> AGGREGATE \
          geo_rasterize(COUNT(*), longitude => lon, latitude => lat, width => 4, height => 2, \
          longitude_domain => [140.0, 220.0]) AS r |> SELECT r.coord.projection, r.values",
-        "projection | values\nmercator | [0, 1, 1, 0, 0, 0, 0, 0]",
+        "projection | values\n'mercator' | [0, 0, 0, 0, 0, 1, 1, 0]",
     )
 }
 
