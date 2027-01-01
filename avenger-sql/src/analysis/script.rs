@@ -3923,6 +3923,11 @@ impl Pass<'_> {
                     "HAVING MAX or HAVING MIN",
                 ),
                 (
+                    list.call_group_by()
+                        .map(|group_by| group_by.syntax().text_range()),
+                    "GROUP BY in its arguments",
+                ),
+                (
                     list.call_limit().map(|limit| limit.syntax().text_range()),
                     "LIMIT in its arguments",
                 ),

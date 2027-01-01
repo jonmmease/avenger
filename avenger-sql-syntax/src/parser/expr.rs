@@ -922,9 +922,10 @@ impl Parser<'_> {
                 // `=>` follows names an argument, as in `order => k`, and starts no clause.
                 let modifier = |p: &Self| {
                     p.nth(1) != FAT_ARROW
-                        && ["IGNORE", "RESPECT", "WHERE", "HAVING", "ORDER", "LIMIT"]
+                        && (["IGNORE", "RESPECT", "WHERE", "HAVING", "ORDER", "LIMIT"]
                             .iter()
                             .any(|keyword| p.keyword_at(0, keyword))
+                            || (p.keyword_at(0, "GROUP") && p.keyword_at(1, "BY")))
                 };
                 if !chained || !modifier(p) {
                     p.comma_list_until(Self::argument, modifier);
@@ -949,16 +950,8 @@ impl Parser<'_> {
                 p.expr();
                 having.complete(p, HAVING_CLAUSE);
             }
-            if p.keyword_at(0, "GROUP") {
-                let range = p.range();
-                p.error(
-                    DiagnosticCode::Unsupported,
-                    range,
-                    "avenger-sql doesn't support GROUP BY in an aggregate call",
-                );
-                p.skip_until(|p| {
-                    p.current() == R_PAREN || p.at_keyword("ORDER") || p.at_keyword("LIMIT")
-                });
+            if p.keyword_at(0, "GROUP") && p.keyword_at(1, "BY") {
+                p.parse_call_group_by();
             }
             if p.at_keyword("ORDER") {
                 p.order_by(|p| p.keyword_at(0, "LIMIT"));
@@ -977,6 +970,56 @@ impl Parser<'_> {
             self.window_ref();
             over.complete(self, OVER_CLAUSE);
         }
+    }
+
+    /// `GROUP BY ()`, `GROUP BY ALL [EXCEPT (key, ...)]`, or `GROUP BY key, ...` inside a call.
+    fn parse_call_group_by(&mut self) {
+        let group_by = self.start();
+        self.bump_keyword();
+        self.bump_keyword();
+        if self.current() == L_PAREN && self.nth(1) == R_PAREN {
+            self.bump();
+            self.bump();
+        } else if self.at_keyword("ALL") {
+            self.bump_keyword();
+            if self.at_keyword("EXCEPT") {
+                let except = self.start();
+                self.bump_keyword();
+                self.parens(|p| {
+                    if p.current() == R_PAREN {
+                        p.error(
+                            DiagnosticCode::Expected,
+                            p.range(),
+                            "GROUP BY ALL EXCEPT requires at least one key",
+                        );
+                    } else {
+                        p.comma_list_until(Self::expr, |p| p.current() == R_PAREN);
+                    }
+                });
+                except.complete(self, CALL_GROUP_BY_EXCEPT);
+            }
+        } else if self.keyword_at(0, "ROLLUP")
+            || self.keyword_at(0, "CUBE")
+            || (self.keyword_at(0, "GROUPING") && self.keyword_at(1, "SETS"))
+        {
+            let range = self.range();
+            self.error(
+                DiagnosticCode::Unsupported,
+                range,
+                "ROLLUP, CUBE, and GROUPING SETS are not supported in an aggregate call's GROUP BY",
+            );
+            self.skip_until(|p| {
+                p.current() == R_PAREN || p.at_keyword("ORDER") || p.at_keyword("LIMIT")
+            });
+        } else if self.current() == R_PAREN || self.at_keyword("ORDER") || self.at_keyword("LIMIT")
+        {
+            self.error_expected("a grouping key, `()`, or `ALL`");
+        } else {
+            self.comma_list_until(Self::expr, |p| {
+                p.at_keyword("ORDER") || p.at_keyword("LIMIT")
+            });
+        }
+        group_by.complete(self, CALL_GROUP_BY);
     }
 
     // The arrow distinguishes a parameter list from a tuple or grouped expression.

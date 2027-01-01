@@ -5520,6 +5520,7 @@ impl Pass<'_> {
         having: library::Having,
         filter: Option<Expr>,
         scope: Scope,
+        lod_having: bool,
         range: TextRange,
     ) -> Option<Expr> {
         use datafusion::functions_aggregate::min_max::{max_udaf, min_udaf};
@@ -5543,7 +5544,7 @@ impl Pass<'_> {
             if !value.is_volatile() {
                 return Some(value);
             }
-            let Some(inputs) = scope.having_inputs.filter(|_| !scope.marked) else {
+            let Some(inputs) = scope.having_inputs.filter(|_| !scope.marked && !lod_having) else {
                 self.error(range, format!("In {}, compute the volatile key or filter in a preceding |> EXTEND so each row uses one value", scope.clause));
                 return None;
             };
@@ -5561,7 +5562,9 @@ impl Pass<'_> {
             Some(condition) => Some(once(condition)?),
             None => None,
         };
-        let partition = if scope.marked {
+        let partition = if lod_having {
+            vec![lifting::mark_window(super::lod::LOD_HAVING)]
+        } else if scope.marked {
             vec![lifting::mark_window(lifting::HAVING)]
         } else {
             groups.to_vec()
@@ -5612,6 +5615,7 @@ impl Pass<'_> {
             || list.call_where().is_some()
             || list.order_by().is_some()
             || list.having_clause().is_some()
+            || list.call_group_by().is_some()
             || list.call_limit().is_some()
         {
             return None;
@@ -6248,6 +6252,7 @@ impl Pass<'_> {
                     list.call_where().is_some()
                         || list.order_by().is_some()
                         || list.having_clause().is_some()
+                        || list.call_group_by().is_some()
                         || list.call_limit().is_some()
                 }))
         {
@@ -6291,6 +6296,13 @@ impl Pass<'_> {
                         );
                         ok = false;
                     }
+                    if let Some(gb) = list.call_group_by() {
+                        self.error(
+                            gb.syntax().text_range(),
+                            "GROUP BY in arguments cannot be combined with an OVER clause",
+                        );
+                        ok = false;
+                    }
                 }
                 None => {
                     if list.order_by().is_some() && !clauses.order_by {
@@ -6306,6 +6318,36 @@ impl Pass<'_> {
                             format!("{fname} does not support HAVING MAX or HAVING MIN"),
                         );
                         ok = false;
+                    }
+                    if let Some(gb) = list.call_group_by() {
+                        if !clauses.group_by {
+                            let message = if function.family == library::Family::Mark {
+                                "GROUP BY in arguments is not supported on mark calls".to_string()
+                            } else {
+                                match function.kind {
+                                    library::FunctionKind::Scalar => {
+                                        "GROUP BY in arguments is not supported on scalar functions"
+                                            .to_string()
+                                    }
+                                    library::FunctionKind::Aggregate => {
+                                        format!("{fname} does not support GROUP BY in arguments")
+                                    }
+                                    library::FunctionKind::Window
+                                    | library::FunctionKind::Table => {
+                                        "GROUP BY in arguments is not supported for non-aggregate function calls"
+                                            .to_string()
+                                    }
+                                }
+                            };
+                            self.error(gb.syntax().text_range(), message);
+                            ok = false;
+                        } else if !self.match_recognize.is_empty() {
+                            self.error(
+                                gb.syntax().text_range(),
+                                "GROUP BY in arguments is not supported in MATCH_RECOGNIZE",
+                            );
+                            ok = false;
+                        }
                     }
                     if list.call_limit().is_some() && !clauses.limit {
                         self.error(
@@ -6509,6 +6551,7 @@ impl Pass<'_> {
                 .map(|_| names.join("."))
         };
         let bit_aggregate = matches!(fname.as_str(), "BIT_AND" | "BIT_OR" | "BIT_XOR");
+        let saved_mark_lods = marked.then(|| self.begin_mark_lod());
         for (position, argument) in list.iter().flat_map(|list| list.arguments()).enumerate() {
             // An error of a target is at the target, without its marker.
             let arg_range = match &argument {
@@ -7388,6 +7431,9 @@ impl Pass<'_> {
             Some(order) => self.sort_keys(&order, arg_scope),
             None => Some(Vec::new()),
         };
+        let mark_lods = saved_mark_lods
+            .map(|saved| self.end_lod(saved))
+            .unwrap_or_default();
         let over = match &over {
             Some(over) => {
                 // Check the resolved window before applying the implicit frame.
@@ -7706,6 +7752,16 @@ impl Pass<'_> {
             );
             return None;
         }
+        let call_group_by = list.as_ref().and_then(|list| list.call_group_by());
+        if let Some(gb) = &call_group_by {
+            if !matches!(planned, Planned::Aggregate { .. }) {
+                self.error(
+                    gb.syntax().text_range(),
+                    "GROUP BY in arguments is not supported for non-aggregate function calls",
+                );
+                return None;
+            }
+        }
         // The rows that the aggregate reads: those of its own filter, as of `COUNTIF`, that the
         // `WHERE` modifier selects.
         let selected = |filter: Option<Expr>| match (filter, condition.clone()) {
@@ -7895,7 +7951,13 @@ impl Pass<'_> {
                         }
                         Some(having) => (
                             func,
-                            Some(self.having_filter(having, selected(filter), scope, range)?),
+                            Some(self.having_filter(
+                                having,
+                                selected(filter),
+                                scope,
+                                call_group_by.is_some(),
+                                range,
+                            )?),
                             order_by,
                         ),
                         None => (func, selected(filter), order_by),
@@ -7966,6 +8028,7 @@ impl Pass<'_> {
                             order_range,
                             list.as_ref().and_then(|list| list.call_where()).as_ref(),
                             scope.groups,
+                            mark_lods,
                             range,
                         ) {
                             return None;
@@ -7979,6 +8042,16 @@ impl Pass<'_> {
                         }
                     }
                     let chart = typed(aggregate, result);
+                    if !marked {
+                        if let Some(gb) = call_group_by {
+                            let gb_range = gb.syntax().text_range();
+                            if !self.check_lod_allowed(gb_range, scope) {
+                                return None;
+                            }
+                            let spec = self.parse_lod_spec(&gb, scope)?;
+                            return self.hoist_lod_expr(chart, spec, gb_range, scope);
+                        }
+                    }
                     if function.family == library::Family::Mark && !attached.is_empty() {
                         let overlays: Vec<Expr> =
                             attached.into_iter().map(|(expr, _)| expr).collect();

@@ -110,11 +110,12 @@ fn contains_selection_read(expr: &Expr) -> bool {
 }
 
 /// Returns `true` if `expr` references a row column or `selected(...)` outside any
-/// `AggregateFunction` subtree.
+/// `AggregateFunction` or hoisted LOD placeholder subtree.
 fn has_bare_column_outside_aggregate(expr: &Expr) -> bool {
     let mut bare = false;
     let _ = expr.apply(|node| match node {
         Expr::AggregateFunction(_) => Ok(TreeNodeRecursion::Jump),
+        node if super::lod::is_placeholder(node) => Ok(TreeNodeRecursion::Jump),
         Expr::Column(_) => {
             bare = true;
             Ok(TreeNodeRecursion::Stop)
@@ -126,6 +127,32 @@ fn has_bare_column_outside_aggregate(expr: &Expr) -> bool {
         _ => Ok(TreeNodeRecursion::Continue),
     });
     bare
+}
+
+/// Conjoins `cond` onto `af.params.filter` and onto any window filter embedded in it (such as a
+/// `HAVING MAX`/`HAVING MIN` partition window).
+fn conjoin_aggregate_filter(af: &mut AggregateFunction, cond: &Expr) {
+    let filter = match af.params.filter.take() {
+        Some(existing) => {
+            let existing = existing
+                .transform_up(|mut inner| match &mut inner {
+                    Expr::WindowFunction(w) => {
+                        let wf = match w.params.filter.take() {
+                            Some(prev) => (*prev).and(cond.clone()),
+                            None => cond.clone(),
+                        };
+                        w.params.filter = Some(Box::new(wf));
+                        Ok(Transformed::yes(inner))
+                    }
+                    _ => Ok(Transformed::no(inner)),
+                })
+                .map(|t| t.data)
+                .expect("infallible window filter rewrite");
+            existing.and(cond.clone())
+        }
+        None => cond.clone(),
+    };
+    af.params.filter = Some(Box::new(filter));
 }
 
 /// Rewrites every `AggregateFunction` in `planned`, capturing row-referencing sub-expressions
@@ -279,7 +306,10 @@ impl Pass<'_> {
             (None, None) => return None,
         };
         let at = expr_ast.syntax().text_range();
-        let planned = self.expr(expr_ast, scope)?;
+        let saved_lod = self.suspend_lod();
+        let planned = self.expr(expr_ast, scope);
+        self.restore_lod(saved_lod);
+        let planned = planned?;
         let (planned, arg_record) = if !from_default {
             let first = self.records.len();
             let (unwrapped, record) =
@@ -385,9 +415,9 @@ impl Pass<'_> {
         Some(param.expr.is_some() == is.not_kw().is_some())
     }
 
-    /// Evaluates `AGG(measure [WHERE cond])` by validating the single bare `MEASURE<T>` parameter
-    /// argument, expanding it in `scope`, and conjoining any `WHERE` modifier onto every inner
-    /// aggregate function.
+    /// Evaluates `AGG(measure [WHERE cond] [GROUP BY ...])` by validating the single bare
+    /// `MEASURE<T>` parameter argument, expanding it in `scope`, conjoining any `WHERE` modifier
+    /// onto every inner aggregate function, and hoisting any inline `GROUP BY` grain modifier.
     pub(super) fn eval_measure_call(
         &mut self,
         call: &ast::CallExpr,
@@ -466,6 +496,7 @@ impl Pass<'_> {
             return None;
         }
         let mut expr = self.resolve_measure_param(&name, *arg_range, scope)?;
+
         if let Some(where_clause) = list.as_ref().and_then(|l| l.call_where()) {
             let where_scope = Scope {
                 clause: super::expr::WHERE_MODIFIER,
@@ -477,24 +508,51 @@ impl Pass<'_> {
             };
             let cond_ast = where_clause.expr()?;
             let cond = self.condition(&cond_ast, where_scope, super::expr::WHERE_MODIFIER)?;
+            let mut lod_ids = Vec::new();
             expr = expr
                 .transform_down(|node| match node {
                     Expr::AggregateFunction(mut af) => {
-                        let filter = match af.params.filter.take() {
-                            Some(existing) => (*existing).and(cond.clone()),
-                            None => cond.clone(),
-                        };
-                        af.params.filter = Some(Box::new(filter));
+                        conjoin_aggregate_filter(&mut af, &cond);
                         Ok(Transformed {
                             data: Expr::AggregateFunction(af),
                             transformed: true,
                             tnr: TreeNodeRecursion::Jump,
                         })
                     }
+                    Expr::Placeholder(ref p) if super::lod::is_placeholder(&node) => {
+                        lod_ids.push(p.id.clone());
+                        Ok(Transformed::no(node))
+                    }
                     other => Ok(Transformed::no(other)),
                 })
                 .map(|t| t.data)
                 .expect("infallible filter rewrite");
+            if !lod_ids.is_empty() {
+                if let Some(frame) = &mut self.lod_frame {
+                    for lod in &mut frame.lods {
+                        if lod_ids.contains(&lod.placeholder_id) {
+                            if let Expr::AggregateFunction(af) = &mut lod.agg_expr {
+                                conjoin_aggregate_filter(af, &cond);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(gb) = list.as_ref().and_then(|l| l.call_group_by()) {
+            let gb_range = gb.syntax().text_range();
+            if !self.check_lod_allowed(gb_range, scope) {
+                return None;
+            }
+            if super::lod::has_placeholder(&expr) {
+                self.error(
+                    gb_range,
+                    "Nested inline GROUP BY inside AGG(...) is not supported",
+                );
+                return None;
+            }
+            let spec = self.parse_lod_spec(&gb, scope)?;
+            expr = self.hoist_lod_expr(expr, spec, gb_range, scope)?;
         }
         let ty_name = self
             .type_of(&expr, scope)

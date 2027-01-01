@@ -106,6 +106,11 @@ fn named(window: &WindowFunction) -> Option<&str> {
     partition_window(&window.params.partition_by)
 }
 
+/// Whether `window` is tagged with the mark-window sentinel `name`.
+pub(crate) fn is_window_named(window: &WindowFunction, name: &str) -> bool {
+    named(window) == Some(name)
+}
+
 /// The window of the mark call that `partition` names.
 fn partition_window(partition: &[Expr]) -> Option<&str> {
     (partition.iter()).find_map(|expr| match expr {
@@ -159,6 +164,8 @@ pub(crate) struct Lifting {
     pub fill: bool,
     /// Extra columns captured by deferred tooltips on a row-preserving lifted mark.
     pub extras: Vec<String>,
+    /// Resolved inline-`GROUP BY` LOD aggregates inside this mark's channels or `ORDER BY`.
+    pub lods: Vec<super::lod::LodAggregate>,
     /// The text of the call, which the printer of the stages reads.
     pub printed: PrintedCall,
 }
@@ -329,9 +336,9 @@ pub(super) fn expr_aggregates(expr: &Expr) -> bool {
     aggregates(expr)
 }
 
-/// Whether `expr` holds an aggregate function.
+/// Whether `expr` holds an aggregate function or a hoisted inline-`GROUP BY` LOD placeholder.
 fn aggregates(expr: &Expr) -> bool {
-    !find_aggregate_exprs([expr]).is_empty()
+    !find_aggregate_exprs([expr]).is_empty() || super::lod::has_placeholder(expr)
 }
 
 /// Whether `expr` holds a window function.
@@ -384,7 +391,10 @@ fn part(expr: &Expr) -> bool {
 fn outside(expr: &Expr, known: &[&Expr]) -> Expr {
     expr.clone()
         .transform_down(|expr| {
-            if matches!(expr, Expr::AggregateFunction(_)) || known.contains(&&expr) {
+            if matches!(expr, Expr::AggregateFunction(_))
+                || super::lod::is_placeholder(&expr)
+                || known.contains(&&expr)
+            {
                 return Ok(Transformed::new(lit(true), true, TreeNodeRecursion::Jump));
             }
             Ok(Transformed::no(expr))
@@ -403,6 +413,10 @@ fn beside_aggregates(expr: &Expr) -> Vec<Expr> {
                 aggregated = true;
                 TreeNodeRecursion::Stop
             }
+            node if super::lod::is_placeholder(node) => {
+                aggregated = true;
+                TreeNodeRecursion::Stop
+            }
             Expr::WindowFunction(_) => TreeNodeRecursion::Jump,
             _ => TreeNodeRecursion::Continue,
         })
@@ -412,6 +426,7 @@ fn beside_aggregates(expr: &Expr) -> Vec<Expr> {
         let _ = expr.apply(|expr| {
             Ok(match expr {
                 Expr::AggregateFunction(_) => TreeNodeRecursion::Jump,
+                node if super::lod::is_placeholder(node) => TreeNodeRecursion::Jump,
                 Expr::WindowFunction(_) => {
                     found.push(expr.clone());
                     TreeNodeRecursion::Continue
@@ -602,6 +617,35 @@ pub(super) fn lifted_names(written: &[Written]) -> Vec<(Expr, String)> {
     names
 }
 
+fn mark_values(mark: &AggregateFunction) -> Vec<&Expr> {
+    let mut values = Vec::new();
+    for arg in &mark.params.args {
+        if let Some(entries) = kind::unwrap_detail_columns(arg) {
+            for (expr, _, _) in entries {
+                if part(expr) {
+                    values.push(expr);
+                }
+            }
+        } else {
+            let value = channel_value(arg);
+            if part(value) {
+                values.push(value);
+            }
+        }
+    }
+    values
+}
+
+fn mark_group_keys(values: &[Expr], groups: &[Expr]) -> Vec<Expr> {
+    let mut keys = groups.to_vec();
+    for value in values {
+        if !aggregates(value) && !names_late(value) && !keys.contains(value) {
+            keys.push(value.clone());
+        }
+    }
+    keys
+}
+
 impl Pass<'_> {
     /// The argument that titles `call` in a mark's channel: of a function of the script, its
     /// argument for the parameter that the function's `mark_title` names, and of a transform of
@@ -641,6 +685,7 @@ impl Pass<'_> {
         order_range: Option<TextRange>,
         condition: Option<&ast::CallWhere>,
         groups: Option<&[Expr]>,
+        mut mark_lods: Vec<super::lod::LodAggregate>,
         range: TextRange,
     ) -> bool {
         let holds = |test: fn(&Expr) -> bool| {
@@ -652,6 +697,15 @@ impl Pass<'_> {
             return true;
         }
         let Some(groups) = groups else {
+            if !mark_lods.is_empty() {
+                for lod in &mark_lods {
+                    self.error(
+                        lod.clause_range,
+                        "Inline GROUP BY in aggregate calls cannot be combined with GROUPING SETS, ROLLUP, or CUBE",
+                    );
+                }
+                return false;
+            }
             self.error(
                 range,
                 format!(
@@ -781,6 +835,198 @@ impl Pass<'_> {
             })
             .map(|function| function.to_ascii_lowercase())
             .collect();
+        let mut lod_clauses: Vec<print::PrintedLodClause> = Vec::new();
+        let mut has_coarser_lod = false;
+        if !mark_lods.is_empty() {
+            let Expr::AggregateFunction(mark_agg) = mark else {
+                unreachable!("a lifting holds a mark aggregate");
+            };
+            let values_owned: Vec<Expr> = mark_values(mark_agg).into_iter().cloned().collect();
+            let all_keys = mark_group_keys(&values_owned, groups);
+            let panel_idx: Vec<usize> = (0..groups.len()).collect();
+            let pos_idx: Vec<usize> = all_keys
+                .iter()
+                .enumerate()
+                .filter_map(|(i, expr)| partitions.position.contains(expr).then_some(i))
+                .collect();
+            let series_idx: Vec<usize> = all_keys
+                .iter()
+                .enumerate()
+                .filter_map(|(i, expr)| partitions.series.contains(expr).then_some(i))
+                .collect();
+            let outer_group_names: Vec<String> = self
+                .lod_frame
+                .as_ref()
+                .map(|f| f.outer_group_names.clone())
+                .unwrap_or_default();
+            // Do NOT use `names` (which strips `bin(...)` down to `body_mass_g`) for identifier
+            // matching or scope collision checks: only actual outer group aliases and bare column
+            // names participate.
+            let key_names: Vec<Vec<String>> = all_keys
+                .iter()
+                .enumerate()
+                .map(|(i, expr)| {
+                    let mut k_names = Vec::new();
+                    if i < groups.len() {
+                        if let Some(alias) = outer_group_names.get(i) {
+                            k_names.push(alias.clone());
+                        }
+                    }
+                    if let Expr::Column(col) = expr {
+                        if !k_names.iter().any(|n| n.eq_ignore_ascii_case(&col.name)) {
+                            k_names.push(col.name.clone());
+                        }
+                    }
+                    k_names
+                })
+                .collect();
+            let has_col_named = |target: &str| {
+                key_names
+                    .iter()
+                    .flatten()
+                    .any(|n| n.eq_ignore_ascii_case(target))
+            };
+            let match_explicit = |key: &super::lod::LodKey| -> Option<usize> {
+                if let Some(expr) = &key.expr {
+                    if let Some(idx) = all_keys.iter().position(|k| k == expr) {
+                        return Some(idx);
+                    }
+                }
+                if let Some(ident) = &key.single_ident {
+                    if let Some(idx) = key_names
+                        .iter()
+                        .position(|kns| kns.iter().any(|n| n.eq_ignore_ascii_case(ident)))
+                    {
+                        return Some(idx);
+                    }
+                }
+                None
+            };
+            let mut lod_ok = true;
+            for lod in &mut mark_lods {
+                let uses_scope = super::lod::spec_uses_scope(&lod.spec);
+                let indices = match &lod.spec {
+                    super::lod::LodSpec::GrandTotal => Vec::new(),
+                    super::lod::LodSpec::All => (0..all_keys.len()).collect(),
+                    super::lod::LodSpec::Keys(keys) => {
+                        let mut matched = Vec::new();
+                        for key in keys {
+                            if let Some(scope_name) = &key.unquoted_scope {
+                                if has_col_named(scope_name) {
+                                    self.error(
+                                        key.range,
+                                        format!(
+                                            "`{scope_name}` is ambiguous between the column `{scope_name}` and the `{scope_name}` mark scope; quote it as `` `{scope_name}` `` to refer to the column"
+                                        ),
+                                    );
+                                    lod_ok = false;
+                                } else {
+                                    matched.extend(panel_idx.iter().copied());
+                                    match scope_name.as_str() {
+                                        "position" => matched.extend(pos_idx.iter().copied()),
+                                        "series" => matched.extend(series_idx.iter().copied()),
+                                        _ => {}
+                                    }
+                                }
+                            } else if let Some(idx) = match_explicit(key) {
+                                matched.push(idx);
+                            } else {
+                                self.error(
+                                    key.range,
+                                    format!(
+                                        "GROUP BY key `{}` is not in the enclosing mark's grouping keys",
+                                        key.text
+                                    ),
+                                );
+                                lod_ok = false;
+                            }
+                        }
+                        matched
+                    }
+                    super::lod::LodSpec::AllExcept(keys) => {
+                        let mut excluded = Vec::new();
+                        for key in keys {
+                            if let Some(scope_name) = &key.unquoted_scope {
+                                if has_col_named(scope_name) {
+                                    self.error(
+                                        key.range,
+                                        format!(
+                                            "`{scope_name}` is ambiguous between the column `{scope_name}` and the `{scope_name}` mark scope; quote it as `` `{scope_name}` `` to refer to the column"
+                                        ),
+                                    );
+                                    lod_ok = false;
+                                } else {
+                                    match scope_name.as_str() {
+                                        "panel" => excluded.extend(panel_idx.iter().copied()),
+                                        "position" => excluded.extend(
+                                            pos_idx.iter().copied().filter(|&i| i >= groups.len()),
+                                        ),
+                                        "series" => excluded.extend(
+                                            series_idx
+                                                .iter()
+                                                .copied()
+                                                .filter(|&i| i >= groups.len()),
+                                        ),
+                                        _ => {}
+                                    }
+                                }
+                            } else if let Some(idx) = match_explicit(key) {
+                                excluded.push(idx);
+                            } else {
+                                self.error(
+                                    key.range,
+                                    format!(
+                                        "GROUP BY key `{}` is not in the enclosing mark's grouping keys",
+                                        key.text
+                                    ),
+                                );
+                                lod_ok = false;
+                            }
+                        }
+                        (0..all_keys.len())
+                            .filter(|i| !excluded.contains(i))
+                            .collect()
+                    }
+                };
+                if lod_ok {
+                    let resolved = super::lod::resolve_grain_indices(indices, all_keys.len());
+                    if matches!(resolved, super::lod::ResolvedGrain::Coarser(_)) {
+                        has_coarser_lod = true;
+                    }
+                    if uses_scope && !lod_clauses.iter().any(|c| c.range == lod.clause_range) {
+                        let rewrite = match &resolved {
+                            super::lod::ResolvedGrain::Base => print::PrintedLodRewrite::All,
+                            super::lod::ResolvedGrain::Coarser(idxs) => {
+                                let p_keys = idxs
+                                    .iter()
+                                    .map(|&i| {
+                                        if i < groups.len() {
+                                            print::PrintedLodKey::OuterGroup(i)
+                                        } else {
+                                            let key_name = names
+                                                .iter()
+                                                .find(|(e, _)| e == &all_keys[i])
+                                                .map(|(_, n)| n.clone())
+                                                .unwrap_or_else(|| display(&all_keys[i]));
+                                            print::PrintedLodKey::Named(key_name)
+                                        }
+                                    })
+                                    .collect();
+                                print::PrintedLodRewrite::Explicit(p_keys)
+                            }
+                        };
+                        lod_clauses.push(print::PrintedLodClause {
+                            range: lod.clause_range,
+                            rewrite,
+                        });
+                    }
+                    lod.resolved = Some(resolved);
+                }
+            }
+            if !lod_ok {
+                return false;
+            }
+        }
         let fill = aggregating
             && PATHS.contains(&name.to_ascii_lowercase().as_str())
             && written
@@ -797,6 +1043,13 @@ impl Pass<'_> {
                     .unwrap_or_else(|| value.text.clone()),
                 key: is_key(&value.value),
                 title: value.title.clone(),
+            })
+            .collect();
+        let detail_keys: Vec<String> = details
+            .iter()
+            .filter_map(|detail| {
+                let (_, name) = names.iter().find(|(expr, _)| expr == *detail)?;
+                (!printed_channels.iter().any(|c| c.name == *name)).then(|| name.clone())
             })
             .collect();
         let indices = |list: &[Expr]| -> Vec<usize> {
@@ -839,6 +1092,9 @@ impl Pass<'_> {
             }),
             controls: None,
             tools: None,
+            lod_clauses,
+            has_coarser_lod,
+            detail_keys,
         };
         self.liftings.push(Lifting {
             mark: mark.clone(),
@@ -847,6 +1103,7 @@ impl Pass<'_> {
             aggregating,
             fill,
             extras: Vec::new(),
+            lods: mark_lods,
             printed,
         });
         true
@@ -919,6 +1176,7 @@ pub(crate) fn branch(
     groups: &[Expr],
     lifting: &Lifting,
     alias: &str,
+    qualifiers: &mut super::rows::Qualifiers,
 ) -> Result<(LogicalPlan, bool)> {
     let Expr::AggregateFunction(mark) = &lifting.mark else {
         unreachable!("a lifting holds a mark aggregate");
@@ -926,21 +1184,7 @@ pub(crate) fn branch(
     // The values of the channels and `detail` columns, and the keys of the call's `ORDER BY`,
     // without constants, then the keys and measures of the windows, which each stage writes as its
     // columns.
-    let mut values: Vec<&Expr> = Vec::new();
-    for arg in &mark.params.args {
-        if let Some(entries) = kind::unwrap_detail_columns(arg) {
-            for (expr, _, _) in entries {
-                if part(expr) {
-                    values.push(expr);
-                }
-            }
-        } else {
-            let value = channel_value(arg);
-            if part(value) {
-                values.push(value);
-            }
-        }
-    }
+    let values: Vec<&Expr> = mark_values(mark);
     let order: Vec<&Expr> = mark.params.order_by.iter().map(|key| &key.expr).collect();
     let calls = &lifting.windows;
     let lengths = [
@@ -958,19 +1202,33 @@ pub(crate) fn branch(
         .chain(&calls.measures)
         .cloned()
         .collect();
+    // Split resolved LOD aggregates into base-grain (folded directly into Stage 3) and coarser.
+    let mut coarser_lods: Vec<super::lod::LodAggregate> = Vec::new();
+    let mut base_lod_map: std::collections::HashMap<String, Expr> =
+        std::collections::HashMap::new();
+    for lod in &lifting.lods {
+        match lod.resolved {
+            Some(super::lod::ResolvedGrain::Base) => {
+                let patched =
+                    super::lod::patch_lod_having(lod.agg_expr.clone(), &[mark_window(HAVING)])?;
+                base_lod_map.insert(lod.placeholder_id.clone(), patched);
+            }
+            Some(super::lod::ResolvedGrain::Coarser(_)) => {
+                coarser_lods.push(lod.clone());
+            }
+            None => {}
+        }
+    }
+    if !base_lod_map.is_empty() {
+        parts = parts
+            .into_iter()
+            .map(|part| super::lod::substitute_placeholders(part, &base_lod_map))
+            .collect::<Result<_>>()?;
+    }
     // A channel's HAVING window has the same keys as the aggregate below.
     // Expand its partition before finding inner windows, since keys can themselves be windows.
-    let group_keys = |values: &[Expr]| {
-        let mut keys = groups.to_vec();
-        for value in values {
-            if !aggregates(value) && !names_late(value) && !keys.contains(value) {
-                keys.push(value.clone());
-            }
-        }
-        keys
-    };
     if lifting.aggregating && parts.iter().any(names_window) {
-        let keys = group_keys(&parts[..values.len()]);
+        let keys = mark_group_keys(&parts[..values.len()], groups);
         parts = parts
             .into_iter()
             .map(|part| {
@@ -1000,6 +1258,11 @@ pub(crate) fn branch(
         .flat_map(|expr| beside_aggregates(expr))
         .collect();
     let late = |expr: &Expr| {
+        if let Expr::WindowFunction(window) = expr {
+            if named(window) == Some(super::lod::LOD_HAVING) {
+                return true;
+            }
+        }
         lifting.aggregating && (aggregates(expr) || names_late(expr) || beside.contains(expr))
     };
     // The windows on the rows, innermost first, each stage over the columns of the one before. A
@@ -1031,7 +1294,9 @@ pub(crate) fn branch(
         None => input,
     };
     loop {
-        let found: Vec<Expr> = (innermost_windows(&parts).into_iter())
+        let mut all_exprs: Vec<Expr> = parts.clone();
+        all_exprs.extend(coarser_lods.iter().map(|l| l.agg_expr.clone()));
+        let found: Vec<Expr> = (innermost_windows(&all_exprs).into_iter())
             .filter(|window| !late(window))
             .collect();
         if found.is_empty() {
@@ -1048,21 +1313,40 @@ pub(crate) fn branch(
             .map(|window| calls.resolve(window.clone(), row_names, &staged))
             .collect::<Result<_>>()?;
         parts = replaced(parts, &found, &resolved)?;
+        for lod in &mut coarser_lods {
+            let expr = std::mem::replace(&mut lod.agg_expr, lit(true));
+            lod.agg_expr = replaced(vec![expr], &found, &resolved)?
+                .pop()
+                .expect("one expr");
+        }
         plan = rows::windowed(plan, resolved.clone())?;
         parts = (parts.into_iter())
             .map(|part| rows::rebase(part, &resolved))
             .collect::<Result<_>>()?;
+        for lod in &mut coarser_lods {
+            let expr = std::mem::replace(&mut lod.agg_expr, lit(true));
+            lod.agg_expr = rows::rebase(expr, &resolved)?;
+        }
     }
     // The aggregate by the groups and the keys, when the call aggregates.
     let mut staged_groups: Vec<Expr> = groups.to_vec();
+    let mut lod_input: Option<LogicalPlan> = None;
+    let mut base_group_exprs: Vec<Expr> = Vec::new();
+    let mut base_group_cols: Vec<Column> = Vec::new();
     if lifting.aggregating {
         let split_parts = split(&parts);
-        let group_exprs = group_keys(&split_parts[0]);
+        let group_exprs = mark_group_keys(&split_parts[0], groups);
+        if !coarser_lods.is_empty() {
+            plan = avenger_datafusion_shared::shared(plan);
+            lod_input = Some(plan.clone());
+        }
         let read: Vec<&Expr> = split_parts[0].iter().chain(&split_parts[1]).collect();
         let aggregate_exprs = find_aggregate_exprs(read.iter().copied());
         let aggregated = LogicalPlanBuilder::from(plan)
             .aggregate(group_exprs.clone(), aggregate_exprs.clone())?
             .build()?;
+        base_group_cols = aggregated.schema().columns()[..group_exprs.len()].to_vec();
+        base_group_exprs = group_exprs.clone();
         let grouped: Vec<(Expr, Column)> = (group_exprs.iter().cloned())
             .zip(aggregated.schema().columns())
             .collect();
@@ -1086,9 +1370,26 @@ pub(crate) fn branch(
         .map(|part| calls.resolve(part, &["panel", "position", "series"], &staged))
         .collect::<Result<_>>()?;
     // A stacked path fills the keys that a series lacks with zero before its windows.
+    // Join coarser LOD aggregates AFTER `filled` so imputed rows never zero out coarser
+    // denominators (e.g. `stack(COUNT(*) / COUNT(* GROUP BY ()))`).
     let mut fills = false;
     if lifting.fill {
         (plan, fills) = filled(plan, values.as_slice(), &parts, &staged)?;
+    }
+    if !coarser_lods.is_empty() {
+        let (joined, lod_map) = super::lod::join_coarser(
+            plan,
+            lod_input.expect("lod_input set when coarser_lods non-empty"),
+            &base_group_exprs,
+            &base_group_cols,
+            &coarser_lods,
+            qualifiers,
+        )?;
+        plan = joined;
+        parts = parts
+            .into_iter()
+            .map(|part| super::lod::substitute_placeholders(part, &lod_map))
+            .collect::<Result<_>>()?;
     }
     loop {
         let found = innermost_windows(&parts);

@@ -107,6 +107,20 @@ fn a_script_formats_file_statements() {
     }
 }
 
+#[test]
+fn call_group_by_formats_and_round_trips() {
+    for text in [
+        "FROM t |> AGGREGATE COUNT(* GROUP BY ()) AS n",
+        "FROM t |> AGGREGATE AVG(x WHERE brush GROUP BY a, b) AS m GROUP BY a, b",
+        "FROM t |> AGGREGATE AVG(x GROUP BY ALL) AS m GROUP BY a",
+        "FROM t |> AGGREGATE AVG(x GROUP BY ALL EXCEPT (a, b,)) AS m GROUP BY a, b",
+        "FROM t |> AGGREGATE AVG(`group` GROUP BY ()) AS m",
+        "FROM t |> AGGREGATE ARRAY_AGG(x WHERE flag GROUP BY a ORDER BY x DESC LIMIT 1) AS xs GROUP BY a, b",
+    ] {
+        check(text, Role::Script);
+    }
+}
+
 /// The inputs of GoogleSQL's parser tests in the subset, when `tests/conformance/extract.py` has
 /// written them: an ignored test, since the corpus lives outside the repository.
 #[test]

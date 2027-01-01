@@ -29,6 +29,7 @@ impl Pass<'_> {
             || list.call_where().is_some()
             || list.order_by().is_some()
             || list.having_clause().is_some()
+            || list.call_group_by().is_some()
             || list.call_limit().is_some()
             || call.over_clause().is_some()
             || call.receiver().is_some();

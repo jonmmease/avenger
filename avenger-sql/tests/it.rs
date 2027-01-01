@@ -101,6 +101,9 @@ mod library;
 #[path = "it/lifting.rs"]
 mod lifting;
 
+#[path = "it/lod_group_by.rs"]
+mod lod_group_by;
+
 #[path = "it/mark_datashade.rs"]
 mod mark_datashade;
 

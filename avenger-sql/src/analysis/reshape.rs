@@ -124,6 +124,19 @@ impl Pass<'_> {
                         );
                         return None;
                     }
+                    let group_by = match &e {
+                        ast::Expr::CallExpr(call) => {
+                            call.arg_list().and_then(|l| l.call_group_by())
+                        }
+                        _ => None,
+                    };
+                    if let Some(group_by) = group_by {
+                        self.error(
+                            group_by.syntax().text_range(),
+                            "PIVOT expression cannot use aggregate GROUP BY clause",
+                        );
+                        return None;
+                    }
                     let planned = self.expr(&e, scope)?;
                     // A call of a function that plans to its argument, as `CONCAT(SUM(x))`,
                     // is no aggregate call, though its plan is one.

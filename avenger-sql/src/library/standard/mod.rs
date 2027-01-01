@@ -579,7 +579,9 @@ fn reference(create: &ast::CreateFunctionStmt, family: Family, name: &str) -> Op
         // A call of an aggregate function of avenger-sql takes none of the clauses of an
         // aggregate's arguments, and no `OVER` when its body reads `GROUP ROWS`.
         ast::FunctionKind::Aggregate => {
-            let mut function = Function::aggregate(&name, summary).without_where();
+            let mut function = Function::aggregate(&name, summary)
+                .without_where()
+                .without_group_by();
             function.clauses.having = false;
             let reads_group_rows = (create.syntax().descendants())
                 .any(|node| node.kind() == avenger_sql_syntax::SyntaxKind::GROUP_ROWS_SOURCE);
@@ -707,7 +709,9 @@ fn component_reference(create: &ast::CreateComponentStmt, name: &str) -> Option<
     };
     let function = match requires_rows {
         true => {
-            let mut function = Function::aggregate(&name, summary).without_where();
+            let mut function = Function::aggregate(&name, summary)
+                .without_where()
+                .without_group_by();
             function.clauses.having = false;
             function.clauses.over = Over::Forbidden;
             function
