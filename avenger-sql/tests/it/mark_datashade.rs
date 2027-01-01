@@ -32,13 +32,13 @@ use avenger_typst_label::LabelEngine;
 use datafusion::datasource::MemTable;
 use pass::{analysis_in, run_in, session};
 
-fn engine() -> LabelEngine {
+pub(crate) fn engine() -> LabelEngine {
     avenger_typst_label::bundled_label_engine()
         .with_number_formatting(Arc::new(GoogleSqlNumberFormatProvider::new()))
         .with_datetime_formatting(Arc::new(GoogleSqlDateTimeFormatProvider::new()))
 }
 
-fn cascade() -> Arc<Cascade> {
+pub(crate) fn cascade() -> Arc<Cascade> {
     let mut no_files = |url: &str, _: Option<&str>| Err(format!("no file `{url}`"));
     let options = ParseOptions {
         allow_import: true,
@@ -98,18 +98,20 @@ fn empty_points_batch() -> RecordBatch {
     RecordBatch::new_empty(points_batch().schema())
 }
 
-fn catalog_with(name: &str, batch: RecordBatch) -> avenger_sql::catalog::MemoryCatalog {
+pub(crate) fn catalog_with(name: &str, batch: RecordBatch) -> avenger_sql::catalog::MemoryCatalog {
     let table = Arc::new(MemTable::try_new(batch.schema(), vec![vec![batch]]).unwrap());
     pass::catalog().with_table(&[name], table)
 }
 
-fn first_chart(batch: &RecordBatch, col: &str) -> avenger_chart::Chart {
+pub(crate) fn first_chart(batch: &RecordBatch, col: &str) -> avenger_chart::Chart {
     let arr = batch.column_by_name(col).expect("chart column");
     let charts = charts_from_arrow(arr, Decode::Auto).unwrap();
     charts[0].as_ref().expect("chart").clone()
 }
 
-fn find_images(scene: &avenger_scenegraph::scene_graph::SceneGraph) -> Vec<&SceneImageMark> {
+pub(crate) fn find_images(
+    scene: &avenger_scenegraph::scene_graph::SceneGraph,
+) -> Vec<&SceneImageMark> {
     let mut out = Vec::new();
     fn walk<'a>(mark: &'a SceneMark, out: &mut Vec<&'a SceneImageMark>) {
         match mark {
@@ -128,7 +130,9 @@ fn find_images(scene: &avenger_scenegraph::scene_graph::SceneGraph) -> Vec<&Scen
     out
 }
 
-fn find_symbols(scene: &avenger_scenegraph::scene_graph::SceneGraph) -> Vec<&SceneSymbolMark> {
+pub(crate) fn find_symbols(
+    scene: &avenger_scenegraph::scene_graph::SceneGraph,
+) -> Vec<&SceneSymbolMark> {
     let mut out = Vec::new();
     fn walk<'a>(mark: &'a SceneMark, out: &mut Vec<&'a SceneSymbolMark>) {
         match mark {
@@ -193,7 +197,7 @@ fn symbol_legend_count(eval: &avenger_chart_eval::EvaluatedChart) -> usize {
         .count()
 }
 
-fn eval_chart(chart: avenger_chart::Chart) -> avenger_chart_eval::EvaluatedChart {
+pub(crate) fn eval_chart(chart: avenger_chart::Chart) -> avenger_chart_eval::EvaluatedChart {
     ChartEvaluator::new(chart, cascade(), engine(), Registry::new())
         .unwrap()
         .evaluate(&HostInputs::sized(400.0, 300.0))
@@ -468,9 +472,10 @@ FROM pts |> AGGREGATE mark_datashade(x => x, y => y, fill => MIN_BY(label, ts)) 
     assert_eq!(find_images(&eval_chart(chart).scene).len(), 1);
 }
 
-async fn run_with_viewport(
+pub(crate) async fn run_with_viewport_for(
     catalog: &avenger_sql::catalog::MemoryCatalog,
     sql: &str,
+    mark_id: &str,
     plot_size: (f64, f64),
     pixel_ratio: f64,
     x_domain: (&str, &str),
@@ -480,15 +485,15 @@ async fn run_with_viewport(
     assert!(updated.diagnostics.is_empty(), "{:?}", updated.diagnostics);
     let event = Event {
         ty: event_types::VIEWPORT.into(),
-        mark_id: Some("mark_datashade_1.raster".into()),
-        size_marks: vec![Some("mark_datashade_1.raster".into())],
+        mark_id: Some(mark_id.into()),
+        size_marks: vec![Some(mark_id.into())],
         size_widths: vec![Some(plot_size.0 + 40.0)],
         size_heights: vec![Some(plot_size.1 + 40.0)],
         plot_widths: vec![Some(plot_size.0)],
         plot_heights: vec![Some(plot_size.1)],
         pixel_ratio: Some(pixel_ratio),
         settled: true,
-        domain_marks: vec![Some("mark_datashade_1.raster".into())],
+        domain_marks: vec![Some(mark_id.into())],
         domain_texts: vec![
             Some(vec![Some(x_domain.0.into()), Some(x_domain.1.into())]),
             Some(vec![Some(y_domain.0.into()), Some(y_domain.1.into())]),
@@ -589,6 +594,26 @@ async fn run_with_viewport(
     }
     let batches = updated.run(&session()).await.unwrap();
     first_chart(&batches[0], "chart")
+}
+
+async fn run_with_viewport(
+    catalog: &avenger_sql::catalog::MemoryCatalog,
+    sql: &str,
+    plot_size: (f64, f64),
+    pixel_ratio: f64,
+    x_domain: (&str, &str),
+    y_domain: (&str, &str),
+) -> avenger_chart::Chart {
+    run_with_viewport_for(
+        catalog,
+        sql,
+        "mark_datashade_1.raster",
+        plot_size,
+        pixel_ratio,
+        x_domain,
+        y_domain,
+    )
+    .await
 }
 
 #[tokio::test]

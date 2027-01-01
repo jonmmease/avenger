@@ -5314,9 +5314,10 @@ impl super::Pass<'_> {
             .map(|(p, arg)| {
                 let origin = match arg {
                     Some((expr, _)) => self.argument_origin(expr, expr.range()),
-                    None if p.default.as_ref().is_some_and(|e| {
-                        matches!(e, datafusion::logical_expr::Expr::Literal(..))
-                    }) =>
+                    None if p
+                        .default
+                        .as_ref()
+                        .is_some_and(super::expr::is_literal_default) =>
                     {
                         super::pipe_if::Origin::Static
                     }

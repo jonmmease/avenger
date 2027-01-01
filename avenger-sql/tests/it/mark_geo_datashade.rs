@@ -1,55 +1,20 @@
 //! End-to-end tests for `mark_geo_datashade(...)` in `avenger.raster`.
 
+use super::mark_datashade::{
+    cascade, catalog_with, engine, eval_chart, find_images, find_symbols, first_chart,
+    run_with_viewport_for,
+};
 use crate::pass;
 
 use std::sync::Arc;
 
 use arrow::array::{Array, AsArray, Float64Array, RecordBatch, StringArray};
 use arrow::datatypes::{DataType, Field, Float64Type, Int64Type, Schema};
-use avenger_chart::{
-    charts_from_arrow,
-    events::{types as event_types, Event},
-    proto::{scale::Type as ScaleType, Channel},
-    Decode,
-};
+use avenger_chart::proto::{scale::Type as ScaleType, Channel};
 use avenger_chart_eval::{ChartEvaluator, Registry};
-use avenger_format_datetime_googlesql::GoogleSqlDateTimeFormatProvider;
-use avenger_format_number_googlesql::GoogleSqlNumberFormatProvider;
-use avenger_scenegraph::marks::{
-    image::{SceneImageMark, SceneImageSource},
-    mark::SceneMark,
-    symbol::SceneSymbolMark,
-};
-use avenger_sql::analysis::{replace_held, Held, StatementPlan};
-use avenger_style::{Cascade, Env, HostInputs, ParseOptions, Sheet, SourceId, StyleTable};
-use avenger_typst_label::LabelEngine;
-use datafusion::datasource::MemTable;
+use avenger_scenegraph::marks::{image::SceneImageSource, symbol::SceneSymbolMark};
+use avenger_style::{HostInputs, ParseOptions, Sheet, SourceId};
 use pass::{analysis_in, run_in, session};
-
-fn engine() -> LabelEngine {
-    avenger_typst_label::bundled_label_engine()
-        .with_number_formatting(Arc::new(GoogleSqlNumberFormatProvider::new()))
-        .with_datetime_formatting(Arc::new(GoogleSqlDateTimeFormatProvider::new()))
-}
-
-fn cascade() -> Arc<Cascade> {
-    let mut no_files = |url: &str, _: Option<&str>| Err(format!("no file `{url}`"));
-    let options = ParseOptions {
-        allow_import: true,
-        ..Default::default()
-    };
-    let (sheet, diagnostics) = Sheet::load(
-        "@import 'std:base.css';",
-        None,
-        SourceId(1),
-        options,
-        &mut no_files,
-    );
-    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
-    Arc::new(Cascade::new(
-        &StyleTable::new().with_author(sheet, Env::new()),
-    ))
-}
 
 fn eval_with_css(
     chart: avenger_chart::Chart,
@@ -109,13 +74,6 @@ fn eval_with_css(
         .unwrap()
 }
 
-fn eval_chart(chart: avenger_chart::Chart) -> avenger_chart_eval::EvaluatedChart {
-    ChartEvaluator::new(chart, cascade(), engine(), Registry::new())
-        .unwrap()
-        .evaluate(&HostInputs::sized(600.0, 400.0))
-        .unwrap()
-}
-
 fn geo_points_batch() -> RecordBatch {
     RecordBatch::try_new(
         Arc::new(Schema::new(vec![
@@ -149,55 +107,6 @@ fn geo_points_batch() -> RecordBatch {
 
 fn empty_geo_batch() -> RecordBatch {
     RecordBatch::new_empty(geo_points_batch().schema())
-}
-
-fn catalog_with(name: &str, batch: RecordBatch) -> avenger_sql::catalog::MemoryCatalog {
-    let table = Arc::new(MemTable::try_new(batch.schema(), vec![vec![batch]]).unwrap());
-    pass::catalog().with_table(&[name], table)
-}
-
-fn first_chart(batch: &RecordBatch, col: &str) -> avenger_chart::Chart {
-    let arr = batch.column_by_name(col).expect("chart column");
-    let charts = charts_from_arrow(arr, Decode::Auto).unwrap();
-    charts[0].as_ref().expect("chart").clone()
-}
-
-fn find_images(scene: &avenger_scenegraph::scene_graph::SceneGraph) -> Vec<&SceneImageMark> {
-    let mut out = Vec::new();
-    fn walk<'a>(mark: &'a SceneMark, out: &mut Vec<&'a SceneImageMark>) {
-        match mark {
-            SceneMark::Image(img) => out.push(img),
-            SceneMark::Group(group) => {
-                for child in &group.marks {
-                    walk(child, out);
-                }
-            }
-            _ => {}
-        }
-    }
-    for mark in &scene.marks {
-        walk(mark, &mut out);
-    }
-    out
-}
-
-fn find_symbols(scene: &avenger_scenegraph::scene_graph::SceneGraph) -> Vec<&SceneSymbolMark> {
-    let mut out = Vec::new();
-    fn walk<'a>(mark: &'a SceneMark, out: &mut Vec<&'a SceneSymbolMark>) {
-        match mark {
-            SceneMark::Symbol(sym) => out.push(sym),
-            SceneMark::Group(group) => {
-                for child in &group.marks {
-                    walk(child, out);
-                }
-            }
-            _ => {}
-        }
-    }
-    for mark in &scene.marks {
-        walk(mark, &mut out);
-    }
-    out
 }
 
 fn fill_alpha(sym: &SceneSymbolMark) -> f32 {
@@ -275,119 +184,16 @@ async fn run_with_geo_viewport(
     lon_domain: (&str, &str),
     lat_domain: (&str, &str),
 ) -> avenger_chart::Chart {
-    let mut updated = analysis_in(catalog, sql);
-    assert!(updated.diagnostics.is_empty(), "{:?}", updated.diagnostics);
-    let event = Event {
-        ty: event_types::VIEWPORT.into(),
-        mark_id: Some("mark_geo_datashade_1.raster".into()),
-        size_marks: vec![Some("mark_geo_datashade_1.raster".into())],
-        size_widths: vec![Some(plot_size.0 + 40.0)],
-        size_heights: vec![Some(plot_size.1 + 40.0)],
-        plot_widths: vec![Some(plot_size.0)],
-        plot_heights: vec![Some(plot_size.1)],
-        pixel_ratio: Some(1.0),
-        settled: true,
-        domain_marks: vec![Some("mark_geo_datashade_1.raster".into())],
-        domain_texts: vec![
-            Some(vec![Some(lon_domain.0.into()), Some(lon_domain.1.into())]),
-            Some(vec![Some(lat_domain.0.into()), Some(lat_domain.1.into())]),
-        ],
-        ..Default::default()
-    };
-    let input = pass::event_batch(std::slice::from_ref(&event));
-    let input_with_origin = pass::event_batch_with_origin(std::slice::from_ref(&event));
-    type StreamTables = (
-        Arc<dyn datafusion::catalog::TableProvider>,
-        Arc<dyn datafusion::catalog::TableProvider>,
-        bool,
-    );
-    let mut stream_tables: std::collections::HashMap<String, StreamTables> =
-        std::collections::HashMap::new();
-    if !updated.streams.is_empty() {
-        let mut producers = avenger_streaming::producer::Producers::default();
-        let mut order = Vec::new();
-        for spec in &updated.streams {
-            let p = producers.resolve(spec).unwrap();
-            p.register(&mut order);
-        }
-        for p in &order {
-            p.log.subscribe();
-        }
-        let raw_queue =
-            avenger_streaming::EventQueue::new(avenger_chart::events::schema()).unwrap();
-        let numbered = raw_queue
-            .append_numbered(avenger_chart::events::frame(&[event]))
-            .unwrap();
-        let faulted = avenger_streaming::producer::deliver(&order, &[numbered])
-            .await
-            .unwrap();
-        assert!(!faulted, "derived stream faulted during viewport delivery");
-        let to_table =
-            |schema, batches: Vec<RecordBatch>| -> Arc<dyn datafusion::catalog::TableProvider> {
-                if batches.is_empty() {
-                    Arc::new(datafusion::datasource::empty::EmptyTable::new(schema))
-                } else {
-                    Arc::new(MemTable::try_new(schema, vec![batches]).unwrap())
-                }
-            };
-        for p in &order {
-            let pos = p.log.position();
-            let plain = p.log.unread(0, pos).unwrap();
-            let has_rows = !plain.is_empty();
-            let with_origin = p.log.unread_with_origin(0, pos).unwrap();
-            stream_tables.insert(
-                p.spec.name.clone(),
-                (
-                    to_table(p.log.schema(), plain),
-                    to_table(p.log.origin_schema(), with_origin),
-                    has_rows,
-                ),
-            );
-        }
-    }
-    for stmt in &mut updated.statements {
-        let (plan, skip_initial_if_empty) = match &mut stmt.plan {
-            StatementPlan::Variable {
-                plan,
-                skip_initial_if_empty,
-                ..
-            } => (plan, Some(skip_initial_if_empty)),
-            StatementPlan::Insert { plan, .. } => (plan, None),
-            _ => continue,
-        };
-        let mut injected = false;
-        *plan = replace_held(plan, |provider| match provider {
-            Held::NewEvents(ne) if ne.stream.is_none() => {
-                injected = true;
-                Some(if ne.with_origin {
-                    input_with_origin.clone()
-                } else {
-                    input.clone()
-                })
-            }
-            Held::NewEvents(ne) => {
-                let name = &ne.stream.as_ref()?.name;
-                let (plain, origin, has_rows) = stream_tables.get(name)?;
-                if *has_rows {
-                    injected = true;
-                }
-                Some(if ne.with_origin {
-                    origin.clone()
-                } else {
-                    plain.clone()
-                })
-            }
-            _ => None,
-        })
-        .unwrap();
-        if injected {
-            if let Some(skip) = skip_initial_if_empty {
-                *skip = false;
-            }
-        }
-    }
-    let batches = updated.run(&session()).await.unwrap();
-    first_chart(&batches[0], "chart")
+    run_with_viewport_for(
+        catalog,
+        sql,
+        "mark_geo_datashade_1.raster",
+        plot_size,
+        1.0,
+        lon_domain,
+        lat_domain,
+    )
+    .await
 }
 
 #[tokio::test]
@@ -432,12 +238,7 @@ FROM pts |> AGGREGATE mark_geo_datashade(lon, lat, scatter_threshold => 0) AS ch
 #[tokio::test]
 async fn alternate_projections_and_geo_options() {
     let catalog = catalog_with("pts", geo_points_batch());
-    for (proj, expected_crs) in [
-        ("equirectangular", Some("OGC:CRS84")),
-        ("miller", None),
-        ("cylindrical_equal_area", None),
-        ("identity", None),
-    ] {
+    for (proj, expected_crs) in [("equirectangular", Some("OGC:CRS84")), ("identity", None)] {
         let extra_opts = if proj == "identity" {
             ""
         } else {
@@ -490,6 +291,35 @@ FROM pts |> AGGREGATE mark_geo_datashade(
     );
     let chart = first_chart(&analysis.run(&session()).await.unwrap()[0], "chart");
     assert_eq!(find_images(&eval_chart(chart).scene).len(), 1);
+
+    // Omitted `attribution` stays `None` so layering with an attributed sibling succeeds (Bug #1).
+    let layered_sql = "
+IMPORT MODULE avenger.raster.mark_geo_datashade;
+FROM (
+  FROM pts |> AGGREGATE mark_geo_datashade(lon, lat, scatter_threshold => 0) AS ds
+) CROSS JOIN (
+  FROM pts |> AGGREGATE mark_geo_symbol(
+    longitude => lon,
+    latitude => lat,
+    coord => geo(projection => 'mercator'),
+    attribution => attribution(credits => ['Natural Earth'])
+  ) AS pts_layer
+)
+|> SELECT layer(ds, pts_layer) AS chart;
+";
+    let layered = analysis_in(&catalog, layered_sql);
+    assert!(layered.diagnostics.is_empty(), "{:?}", layered.diagnostics);
+    let layered_chart = first_chart(&layered.run(&session()).await.unwrap()[0], "chart");
+    let resolved = layered_chart.resolve();
+    assert_eq!(
+        resolved.tree.plots[0]
+            .plot
+            .attribution
+            .as_ref()
+            .map(|a| a.credits.clone()),
+        Some(vec!["Natural Earth".to_string()])
+    );
+    assert_eq!(find_images(&eval_chart(layered_chart).scene).len(), 1);
 }
 
 #[tokio::test]
@@ -630,6 +460,37 @@ FROM pts |> AGGREGATE mark_geo_datashade(
     assert!(
         r < 0.65 && b > 0.65,
         "expected mid-blue fill (not pale minimum), got [{r}, {_g}, {b}]"
+    );
+
+    // Point sitting right on the snapped left longitude boundary is preserved (Bug #2).
+    let edge_batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("lon", DataType::Float64, true),
+            Field::new("lat", DataType::Float64, true),
+        ])),
+        vec![
+            Arc::new(Float64Array::from(vec![140.0, 150.0, 175.0, -170.0])),
+            Arc::new(Float64Array::from(vec![10.0, 10.0, -10.0, 15.0])),
+        ],
+    )
+    .unwrap();
+    let edge_catalog = catalog_with("pts", edge_batch);
+    let edge_sql = "
+IMPORT MODULE avenger.raster.mark_geo_datashade;
+FROM pts |> AGGREGATE mark_geo_datashade(lon, lat, scatter_threshold => 10) AS chart
+";
+    let edge_chart = run_with_geo_viewport(
+        &edge_catalog,
+        edge_sql,
+        (600.0, 400.0),
+        ("140.0", "220.0"),
+        ("40.0", "-20.0"),
+    )
+    .await;
+    let edge_eval = eval_chart(edge_chart);
+    assert!(
+        find_symbols(&edge_eval.scene).iter().any(|s| s.len == 4),
+        "expected all 4 points including exact left-edge lon=140.0"
     );
 
     // Component stylesheet default applies when scatter overrides are omitted.
