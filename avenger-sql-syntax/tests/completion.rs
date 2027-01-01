@@ -119,7 +119,6 @@ fn completion_leaves_out_the_forms_that_avenger_sql_rejects() {
     assert!(words("FROM t |> UNION ALL (").contains(&"SELECT".to_owned()));
     none("CREATE ", &["CONSTANT"]);
     none("CREATE ", &["PUBLIC", "PRIVATE"]);
-    none("FROM t |> AGGREGATE COUNT(x ", &["GROUP"]);
     none("FROM t |> LIMIT ", &["ALL"]);
     assert!(words("CREATE FUNCTION f(x INT64) RETURNS INT64 ").contains(&"LANGUAGE".to_owned()));
     none("FROM t |> SELECT CAST(x AS ", &["RANGE"]);
@@ -205,4 +204,48 @@ fn completion_offers_the_statements_of_the_role_of_the_text() {
         assert!(has(role, "LOAD DATA INTO t ", "FROM FILES"), "{role:?}");
         assert!(has(role, "CREATE EXTERNAL TABLE t ", "OPTIONS"), "{role:?}");
     }
+}
+
+#[test]
+fn completion_probes_inline_group_by_in_calls() {
+    let at_agg = at_end("FROM t |> AGGREGATE AVG(x ");
+    assert!(at_agg.contains(&Expected::Keyword(GROUP_KW)), "{at_agg:?}");
+
+    let after_group = at_end("FROM t |> AGGREGATE AVG(x GROUP ");
+    assert!(
+        after_group.contains(&Expected::Keyword(BY_KW)),
+        "{after_group:?}"
+    );
+
+    let after_by = at_end("FROM t |> AGGREGATE AVG(x GROUP BY ");
+    assert!(
+        after_by.contains(&Expected::Keyword(ALL_KW)),
+        "{after_by:?}"
+    );
+    assert!(after_by.contains(&Expected::Expression), "{after_by:?}");
+
+    let after_all = at_end("FROM t |> AGGREGATE AVG(x GROUP BY ALL ");
+    assert!(
+        after_all.contains(&Expected::Keyword(EXCEPT_KW)),
+        "{after_all:?}"
+    );
+
+    let after_except_open = at_end("FROM t |> AGGREGATE AVG(x GROUP BY ALL EXCEPT (");
+    assert!(
+        after_except_open.contains(&Expected::Expression),
+        "{after_except_open:?}"
+    );
+
+    let after_comma = at_end("FROM t |> AGGREGATE AVG(x GROUP BY a, ");
+    assert!(
+        after_comma.contains(&Expected::Expression),
+        "{after_comma:?}"
+    );
+
+    // Trailing comma before `GROUP ` still recognizes the modifier start.
+    let after_trailing_comma = at_end("FROM t |> AGGREGATE AVG(x, GROUP ");
+    assert!(
+        after_trailing_comma.contains(&Expected::Keyword(BY_KW)),
+        "{after_trailing_comma:?}"
+    );
 }

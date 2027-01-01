@@ -42,6 +42,15 @@ pub fn layout_only_option(name: &str) -> bool {
             | "reserve"
     )
 }
+
+/// Whether `param` is a data channel of the built-in mark `mark`.
+pub fn is_mark_channel(mark: &str, param: &str) -> bool {
+    avenger_chart::functions::mark(mark).is_some_and(|spec| {
+        spec.channels
+            .iter()
+            .any(|c| c.name.eq_ignore_ascii_case(param))
+    })
+}
 pub mod binding;
 pub(crate) mod bitwise;
 pub(crate) mod bucket;

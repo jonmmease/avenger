@@ -1945,3 +1945,175 @@ fn select_offers_builtin_marks_but_not_required_row_marks_or_facets() {
     assert!(item(&items, "mark_rule").is_some());
     assert!(item(&items, "mark_datashade").is_none());
 }
+
+#[test]
+fn inline_group_by_keyword_and_key_completions() {
+    // Keyword `GROUP BY` is offered inside pipe `AGGREGATE` aggregate calls only.
+    let (items, _) =
+        complete("FROM penguins |> AGGREGATE AVG(body_mass_g $0) AS a GROUP BY species");
+    assert!(item(&items, "GROUP BY").is_some(), "{:?}", items.items);
+
+    let (items, _) = complete("FROM penguins |> SELECT AVG(body_mass_g $0) AS a");
+    assert!(item(&items, "GROUP BY").is_none(), "{:?}", items.items);
+
+    let (items, _) =
+        complete("FROM penguins |> AGGREGATE ABS(body_mass_g $0) AS a GROUP BY species");
+    assert!(item(&items, "GROUP BY").is_none(), "{:?}", items.items);
+
+    let (items, _) = complete("FROM penguins |> EXTEND AVG(body_mass_g $0) OVER () AS a");
+    assert!(item(&items, "GROUP BY").is_none(), "{:?}", items.items);
+
+    let (items, _) = complete(
+        "FROM penguins |> AGGREGATE rasterize(COUNT(* $0), body_mass_g, 4) AS r GROUP BY species",
+    );
+    assert!(item(&items, "GROUP BY").is_none(), "{:?}", items.items);
+
+    let (items, _) =
+        complete("FROM penguins |> AGGREGATE AVG(body_mass_g $0) AS a GROUP BY ROLLUP(species)");
+    assert!(item(&items, "GROUP BY").is_none(), "{:?}", items.items);
+
+    let (items, _) = complete(
+        "CREATE AGGREGATE FUNCTION f(m MEASURE<FLOAT64>) RETURNS FLOAT64 AS ((FROM GROUP ROWS |> AGGREGATE AGG(m)));\n\
+         FROM penguins |> AGGREGATE f(AVG(body_mass_g $0)) AS a GROUP BY species",
+    );
+    assert!(item(&items, "GROUP BY").is_none(), "{:?}", items.items);
+
+    // `OVER` is not offered after an inline `GROUP BY` modifier.
+    let (items, _) = complete(
+        "FROM penguins |> AGGREGATE AVG(body_mass_g GROUP BY ()) $0 AS a GROUP BY species",
+    );
+    assert!(item(&items, "OVER").is_none(), "{:?}", items.items);
+
+    // `GROUP $0` completes `BY`.
+    let (items, _) =
+        complete("FROM penguins |> AGGREGATE AVG(body_mass_g GROUP $0) AS a GROUP BY species");
+    assert!(item(&items, "BY").is_some(), "{:?}", items.items);
+
+    // `GROUP BY $0` offers `()`, `ALL`, and outer group keys (including aliases), not ungrouped
+    // columns or scalar functions.
+    let (items, _) = complete(
+        "FROM penguins |> AGGREGATE AVG(body_mass_g GROUP BY $0) AS a GROUP BY island, UPPER(species) AS sp",
+    );
+    assert!(item(&items, "()").is_some(), "{:?}", items.items);
+    assert!(item(&items, "ALL").is_some(), "{:?}", items.items);
+    assert!(item(&items, "island").is_some(), "{:?}", items.items);
+    assert!(item(&items, "sp").is_some(), "{:?}", items.items);
+    assert!(item(&items, "body_mass_g").is_none(), "{:?}", items.items);
+    assert!(item(&items, "ABS").is_none(), "{:?}", items.items);
+    assert!(item(&items, "panel").is_none(), "{:?}", items.items);
+
+    // `GROUP BY ALL $0` offers `EXCEPT`.
+    let (items, _) = complete(
+        "FROM penguins |> AGGREGATE AVG(body_mass_g GROUP BY ALL $0) AS a GROUP BY island",
+    );
+    assert!(item(&items, "EXCEPT").is_some(), "{:?}", items.items);
+
+    // `GROUP BY ALL EXCEPT ($0` offers outer keys without `()` or `ALL`.
+    let (items, _) = complete(
+        "FROM penguins |> AGGREGATE AVG(body_mass_g GROUP BY ALL EXCEPT ($0)) AS a GROUP BY island, species",
+    );
+    assert!(item(&items, "()").is_none(), "{:?}", items.items);
+    assert!(item(&items, "ALL").is_none(), "{:?}", items.items);
+    assert!(item(&items, "island").is_some(), "{:?}", items.items);
+    assert!(item(&items, "species").is_some(), "{:?}", items.items);
+
+    // `GROUP BY island, $0` excludes already-listed `island` and omits `()`/`ALL`.
+    let (items, _) = complete(
+        "FROM penguins |> AGGREGATE AVG(body_mass_g GROUP BY island, $0) AS a GROUP BY island, species",
+    );
+    assert!(item(&items, "()").is_none(), "{:?}", items.items);
+    assert!(item(&items, "ALL").is_none(), "{:?}", items.items);
+    assert!(item(&items, "island").is_none(), "{:?}", items.items);
+    assert!(item(&items, "species").is_some(), "{:?}", items.items);
+}
+
+#[test]
+fn inline_group_by_mark_channel_and_mark_level_completions() {
+    // Inside a mark channel: outer keys + channel keys + mark scopes.
+    let (items, _) = complete(
+        "FROM penguins |> AGGREGATE mark_bar(x => species, color => bill_length_mm, y => AVG(body_mass_g GROUP BY $0)) AS chart GROUP BY island",
+    );
+    for expected in [
+        "()",
+        "ALL",
+        "island",
+        "species",
+        "bill_length_mm",
+        "panel",
+        "position",
+        "series",
+    ] {
+        assert!(
+            item(&items, expected).is_some(),
+            "missing {expected}: {:?}",
+            items.items
+        );
+    }
+    assert_eq!(
+        item(&items, "panel").unwrap().detail.as_deref(),
+        Some("panel grain (island)")
+    );
+    assert_eq!(
+        item(&items, "position").unwrap().detail.as_deref(),
+        Some("panel + position keys (island, species)")
+    );
+
+    // Colliding column named `position` is inserted backtick-quoted, and the unquoted scope is omitted.
+    let (items, _) = complete(
+        "FROM UNNEST([STRUCT('a' AS position, 's' AS s, 1.0 AS v)]) AS r |> AGGREGATE mark_bar(x => `position`, color => s, y => AVG(v GROUP BY $0)) AS chart",
+    );
+    let pos_col = items
+        .items
+        .iter()
+        .find(|i| i.kind == CompletionKind::Column && i.label == "position")
+        .expect("position column");
+    assert_eq!(pos_col.insert, "`position`");
+    assert!(
+        !items
+            .items
+            .iter()
+            .any(|i| i.kind == CompletionKind::Window && i.label == "position"),
+        "{:?}",
+        items.items
+    );
+
+    // Mark-level `GROUP BY island` matches an aliased outer key `island AS isl` by raw name.
+    let (items, _) = complete(
+        "FROM penguins |> AGGREGATE mark_bar(x => species, y => AVG(body_mass_g GROUP BY $0) GROUP BY island) AS chart GROUP BY island AS isl, species",
+    );
+    assert!(item(&items, "isl").is_some(), "{:?}", items.items);
+    assert_eq!(
+        item(&items, "panel").unwrap().detail.as_deref(),
+        Some("panel grain (isl)")
+    );
+
+    // Inside a mark channel whose enclosing mark has `GROUP BY ()`: outer `island` is excluded,
+    // and `panel` resolves to grand total `()`.
+    let (items, _) = complete(
+        "FROM penguins |> AGGREGATE mark_bar(x => species, y => AVG(body_mass_g GROUP BY $0) GROUP BY ()) AS chart GROUP BY island",
+    );
+    assert!(item(&items, "island").is_none(), "{:?}", items.items);
+    assert!(item(&items, "species").is_some(), "{:?}", items.items);
+    assert_eq!(
+        item(&items, "panel").unwrap().detail.as_deref(),
+        Some("grand total ()")
+    );
+
+    // On the mark call's OWN `GROUP BY`: only outer `PIPE_AGGREGATE` keys, no channel keys, no
+    // mark scopes.
+    let (items, _) = complete(
+        "FROM penguins |> AGGREGATE mark_symbol(x => bill_length_mm, y => body_mass_g GROUP BY $0) AS chart GROUP BY island",
+    );
+    assert!(item(&items, "()").is_some(), "{:?}", items.items);
+    assert!(item(&items, "ALL").is_some(), "{:?}", items.items);
+    assert!(item(&items, "island").is_some(), "{:?}", items.items);
+    assert!(
+        item(&items, "bill_length_mm").is_none(),
+        "{:?}",
+        items.items
+    );
+    assert!(item(&items, "body_mass_g").is_none(), "{:?}", items.items);
+    assert!(item(&items, "panel").is_none(), "{:?}", items.items);
+    assert!(item(&items, "position").is_none(), "{:?}", items.items);
+    assert!(item(&items, "series").is_none(), "{:?}", items.items);
+}

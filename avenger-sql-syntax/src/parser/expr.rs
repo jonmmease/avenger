@@ -925,7 +925,8 @@ impl Parser<'_> {
                         && (["IGNORE", "RESPECT", "WHERE", "HAVING", "ORDER", "LIMIT"]
                             .iter()
                             .any(|keyword| p.keyword_at(0, keyword))
-                            || (p.keyword_at(0, "GROUP") && p.keyword_at(1, "BY")))
+                            || (p.keyword_at(0, "GROUP")
+                                && (p.keyword_at(1, "BY") || p.nth(1) == EOF)))
                 };
                 if !chained || !modifier(p) {
                     p.comma_list_until(Self::argument, modifier);
@@ -950,7 +951,10 @@ impl Parser<'_> {
                 p.expr();
                 having.complete(p, HAVING_CLAUSE);
             }
-            if p.keyword_at(0, "GROUP") && p.keyword_at(1, "BY") {
+            if p.at_cursor() {
+                p.record(Expected::Keyword(GROUP_KW));
+            }
+            if p.keyword_at(0, "GROUP") && (p.keyword_at(1, "BY") || p.nth(1) == EOF) {
                 p.parse_call_group_by();
             }
             if p.at_keyword("ORDER") {
@@ -976,7 +980,14 @@ impl Parser<'_> {
     fn parse_call_group_by(&mut self) {
         let group_by = self.start();
         self.bump_keyword();
-        self.bump_keyword();
+        if !self.expect_keyword("BY") {
+            group_by.complete(self, CALL_GROUP_BY);
+            return;
+        }
+        if self.at_cursor() {
+            self.record(Expected::Keyword(ALL_KW));
+            self.record(Expected::Expression);
+        }
         if self.current() == L_PAREN && self.nth(1) == R_PAREN {
             self.bump();
             self.bump();
@@ -986,7 +997,10 @@ impl Parser<'_> {
                 let except = self.start();
                 self.bump_keyword();
                 self.parens(|p| {
-                    if p.current() == R_PAREN {
+                    if p.current() == R_PAREN || p.at_eof() {
+                        if p.at_cursor() {
+                            p.record(Expected::Expression);
+                        }
                         p.error(
                             DiagnosticCode::Expected,
                             p.range(),

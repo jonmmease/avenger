@@ -66,6 +66,9 @@ impl Document {
         if let Some(hover) = self.argument_name(&root, offset) {
             return Some(hover);
         }
+        if let Some(hover) = self.lod_scope_hover(&root, offset) {
+            return Some(hover);
+        }
         if let Some(hover) = self.braced_field_hover(&root, model, offset) {
             return Some(hover);
         }
@@ -478,6 +481,57 @@ impl Document {
         markdown.push_str("\n\nA field of a struct.");
         Some(Hover {
             range: key_range,
+            markdown,
+        })
+    }
+
+    fn lod_scope_hover(&self, root: &SyntaxNode, offset: Offset) -> Option<Hover> {
+        let token = root
+            .token_at_offset(offset)
+            .find(|t| t.kind() == SyntaxKind::WORD)?;
+        let scope = token.text().to_ascii_lowercase();
+        if !matches!(scope.as_str(), "panel" | "position" | "series") {
+            return None;
+        }
+        let (call_group_by, except) = crate::lod::owning_group_by_key(&token.parent()?)?;
+        let ctx = crate::lod::context_for(self, &call_group_by)?;
+        if !ctx.in_mark_channel {
+            return None;
+        }
+        let written = token.text();
+        let markdown = if ctx.colliding_scopes.contains(&scope) {
+            format!(
+                "```googlesql\n{written}\n```\n\nAmbiguous between the column `{written}` and the `{scope}` mark scope. Quote it as `` `{written}` `` to refer to the column."
+            )
+        } else if except {
+            let excluded = ctx.excluded_keys(&scope);
+            let body = if excluded.is_empty() {
+                format!("Removes no keys from the mark's grouping set (`{scope}` is empty).")
+            } else {
+                let list = excluded
+                    .iter()
+                    .map(|k| format!("`{k}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("Excludes {scope} keys: {list}")
+            };
+            format!("```googlesql\n{written}\n```\n\nA mark scope in `GROUP BY ALL EXCEPT (...)`. {body}")
+        } else {
+            let grain = ctx.allowlist_keys(&scope);
+            let body = if grain.is_empty() {
+                "Evaluates at grand total `()`.".to_string()
+            } else {
+                let list = grain
+                    .iter()
+                    .map(|k| format!("`{k}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("Evaluates at grain: {list}")
+            };
+            format!("```googlesql\n{written}\n```\n\nA mark scope in inline `GROUP BY`. {body}")
+        };
+        Some(Hover {
+            range: token.text_range(),
             markdown,
         })
     }

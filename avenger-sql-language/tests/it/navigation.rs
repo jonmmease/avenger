@@ -623,3 +623,15 @@ fn argument_title_links_to_the_formal_even_when_a_column_shadows_it() {
         Some(("species", usize::from(find(&doc, "species", 0))))
     );
 }
+
+#[test]
+fn inline_group_by_aliased_outer_key_goes_to_its_alias() {
+    let doc = document(
+        "FROM penguins |> AGGREGATE AVG(body_mass_g GROUP BY sp) AS v GROUP BY UPPER(species) AS sp",
+    );
+    assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+    assert_eq!(
+        target(&doc, "sp", 0),
+        Some(("sp", usize::from(find(&doc, "AS sp", 0)) + 3))
+    );
+}
