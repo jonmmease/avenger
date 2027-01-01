@@ -177,8 +177,10 @@ fn a_standard_module_and_its_functions_have_pages() {
     // A search finds it, and so does the family of marks.
     let (status, stdout, _) = avenger(&here, &["docs", "search", "box", "plot"]);
     assert_eq!(status, 0);
+    let first_line = stdout.lines().next().unwrap_or("");
     assert!(
-        stdout.starts_with("avenger.distribution.mark_boxplot  mark"),
+        first_line.starts_with("avenger.distribution.mark_boxplot  ")
+            && first_line.contains("  mark  "),
         "{stdout}"
     );
     let (_, stdout, _) = avenger(&here, &["docs", "--family", "mark"]);

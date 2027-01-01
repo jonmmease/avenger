@@ -1742,3 +1742,164 @@ async fn mark_datashade_zoom_debounce_pan_immediate_settle_flush_and_bake() {
     let r_baked = send(&baked, Some(vp("0.0", "100.0", "0.0", "100.0", true)), 0).await;
     assert_eq!(r_baked, (400, 300, vec![0.0, 100.0], vec![0.0, 100.0]));
 }
+
+#[tokio::test]
+async fn mark_geo_datashade_zoom_debounce_pan_immediate_settle_flush_and_bake() {
+    use avenger_chart::{charts_from_arrow, Decode};
+    use avenger_query_graph::chart_graph::NextTick;
+    use datafusion::arrow::{array::AsArray, datatypes::Float64Type, datatypes::Int64Type};
+    use std::f64::consts::PI;
+
+    let merc_x = |lon: f64| lon * PI / 180.0;
+    let merc_y = |lat: f64| (PI / 4.0 + lat * PI / 360.0).tan().ln();
+    let merc_inv_y = |y: f64| (2.0 * y.exp().atan() - PI / 2.0) * 180.0 / PI;
+
+    let sql = r#"
+        IMPORT MODULE avenger.geo_raster.mark_geo_datashade;
+        FROM UNNEST([
+            STRUCT(-120.0 AS lon, -60.0 AS lat),
+            STRUCT(0.0 AS lon, 0.0 AS lat),
+            STRUCT(120.0 AS lon, 60.0 AS lat)
+        ])
+        |> AGGREGATE mark_geo_datashade(
+            longitude => lon,
+            latitude => lat,
+            scatter_threshold => 0
+        ) AS chart;
+    "#;
+    let (_dir, graph) = run_graph(sql).await;
+    assert!(graph.has_debounced_streams());
+    assert_eq!(graph.next_tick(), None);
+
+    let vp = |lon0: f64, lon1: f64, lat_top: f64, lat_bot: f64, settled: bool| Event {
+        ty: event_types::VIEWPORT.into(),
+        mark_id: Some("mark_geo_datashade_1.raster".into()),
+        size_marks: vec![Some("mark_geo_datashade_1.raster".into())],
+        size_widths: vec![Some(440.0)],
+        size_heights: vec![Some(340.0)],
+        plot_widths: vec![Some(400.0)],
+        plot_heights: vec![Some(300.0)],
+        pixel_ratio: Some(1.0),
+        settled,
+        domain_marks: vec![Some("mark_geo_datashade_1.raster".into())],
+        domain_texts: vec![
+            Some(vec![Some(lon0.to_string()), Some(lon1.to_string())]),
+            Some(vec![Some(lat_top.to_string()), Some(lat_bot.to_string())]),
+        ],
+        ..Default::default()
+    };
+    async fn send(g: &ChartGraph, ev: Option<Event>, at_ms: u64) -> (i64, i64, Vec<f64>, Vec<f64>) {
+        let clauses = BTreeMap::new();
+        let input = ev.is_some();
+        let frames = ev.map_or_else(Vec::new, |e| vec![event_frame(&[e])]);
+        g.update(frames, Some(Duration::from_millis(at_ms)), input, &clauses)
+            .await
+            .unwrap();
+        let runs = g.run(&clauses, None).await.unwrap();
+        let charts = charts_from_arrow(runs[0][0].column(0), Decode::Auto).unwrap();
+        let resolved = charts[0].as_ref().expect("chart").resolve();
+        let layer = resolved
+            .tree
+            .layers
+            .iter()
+            .find(|l| l.table.column_by_name("r").is_some())
+            .expect("geo raster layer");
+        let r = layer.table.column_by_name("r").unwrap().as_struct();
+        let i64_col = |name| {
+            r.column_by_name(name)
+                .unwrap()
+                .as_primitive::<Int64Type>()
+                .value(0)
+        };
+        let dom_col = |name| {
+            r.column_by_name(name)
+                .unwrap()
+                .as_list::<i32>()
+                .value(0)
+                .as_primitive::<Float64Type>()
+                .values()
+                .to_vec()
+        };
+        (
+            i64_col("width"),
+            i64_col("height"),
+            dom_col("longitude_domain"),
+            dom_col("latitude_domain"),
+        )
+    }
+    let at = |ms: u64| Some(NextTick::At(Duration::from_millis(ms)));
+
+    // Initial mount (t=0, settled=true): updates immediately with no timer.
+    let r0 = send(&graph, Some(vp(-120.0, 120.0, 60.0, -60.0, true)), 0).await;
+    assert_eq!(graph.next_tick(), None);
+    assert_eq!((r0.2, r0.3), (vec![-120.0, 120.0], vec![-60.0, 60.0]));
+
+    // Unsettled zooms (t=10ms, 80ms) are held until settle or trailing wait expires.
+    let held1 = send(&graph, Some(vp(-60.0, 60.0, 30.0, -30.0, false)), 10).await;
+    assert_eq!(graph.next_tick(), at(210));
+    assert_eq!(held1.2, vec![-120.0, 120.0]);
+    let held2 = send(&graph, Some(vp(-40.0, 40.0, 20.0, -20.0, false)), 80).await;
+    assert_eq!(graph.next_tick(), at(280));
+    assert_eq!(held2.2, vec![-120.0, 120.0]);
+
+    // Settle (t=120ms): flushes immediately, cancels timer, projected step matches native base_step.
+    let (w, h, lond, latd) = send(&graph, Some(vp(-40.0, 40.0, 20.0, -20.0, true)), 120).await;
+    assert_eq!(graph.next_tick(), None);
+    let expected_step =
+        ((merc_x(40.0) - merc_x(-40.0)) / 400.0).max((merc_y(20.0) - merc_y(-20.0)) / 300.0);
+    let step_x = (merc_x(lond[1]) - merc_x(lond[0])) / w as f64;
+    let step_y = (merc_y(latd[1]) - merc_y(latd[0])) / h as f64;
+    assert!(
+        (step_x - expected_step).abs() < 1e-6,
+        "step_x={step_x}, expected={expected_step}"
+    );
+    assert!(
+        (step_y - expected_step).abs() < 1e-6,
+        "step_y={step_y}, expected={expected_step}"
+    );
+
+    // Unsettled vertical Mercator pan (same projected span_uy, shifted northward):
+    // must flush immediately (not misclassified as zoom) and keep the exact same step.
+    let pan_dy = 0.25;
+    let pan_lat_bot = merc_inv_y(merc_y(-20.0) + pan_dy);
+    let pan_lat_top = merc_inv_y(merc_y(20.0) + pan_dy);
+    let (pw, ph, plond, platd) = send(
+        &graph,
+        Some(vp(-40.0, 40.0, pan_lat_top, pan_lat_bot, false)),
+        300,
+    )
+    .await;
+    assert_eq!(graph.next_tick(), None);
+    let pstep_x = (merc_x(plond[1]) - merc_x(plond[0])) / pw as f64;
+    let pstep_y = (merc_y(platd[1]) - merc_y(platd[0])) / ph as f64;
+    assert!(
+        (pstep_x - expected_step).abs() < 1e-6 && (pstep_y - expected_step).abs() < 1e-6,
+        "vertical pan changed step: ({pstep_x}, {pstep_y}) vs {expected_step}"
+    );
+    assert!(
+        platd[0] <= pan_lat_bot + 1e-6 && platd[1] >= pan_lat_top - 1e-6,
+        "platd={platd:?} did not cover [{pan_lat_bot}, {pan_lat_top}]"
+    );
+
+    // Unsettled pan arriving while a zoom timer is pending flushes immediately and cancels it.
+    let _ = send(&graph, Some(vp(-25.0, 25.0, 15.0, -15.0, false)), 400).await;
+    assert_eq!(graph.next_tick(), at(600));
+    let (_cw, _ch, clond, _clatd) =
+        send(&graph, Some(vp(-20.0, 30.0, 15.0, -15.0, false)), 450).await;
+    assert_eq!(graph.next_tick(), None);
+    assert!(
+        clond[0] <= -20.0 + 1e-6 && clond[1] >= 30.0 - 1e-6,
+        "clond={clond:?}"
+    );
+
+    // In-process bake preserves debounced streams and executes cleanly on mount.
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let baked = graph.bake(&session.state()).await.unwrap();
+    assert!(baked.has_debounced_streams());
+    assert_eq!(baked.next_tick(), None);
+    let r_baked = send(&baked, Some(vp(-120.0, 120.0, 60.0, -60.0, true)), 0).await;
+    assert_eq!(
+        (r_baked.2, r_baked.3),
+        (vec![-120.0, 120.0], vec![-60.0, 60.0])
+    );
+}
