@@ -183,7 +183,7 @@ pub(super) fn functions() -> Vec<Function> {
             "plot_tools",
             "Filters a `TOOLS` parameter to plot-level tools for forwarding in `tools => ...`.",
         )
-        .description("Keeps `navigate(...)`, coordinate-based `select(...)` (`interval()`, default `select(&s)`, unkeyed `lasso()`), and scalar SQL `CREATE TOOL` overlays while dropping layer-level tools (`tooltip`, `point()`, keyed/channel `lasso()`).")
+        .description("Keeps `navigate(...)` (including `navigate(selection => &s)`), coordinate-based `select(...)` (`interval()`, default `select(&s)`, unkeyed `lasso()`), and scalar SQL `CREATE TOOL` overlays while dropping layer-level tools (`tooltip`, `point()`, keyed/channel `lasso()`).")
         .param("tools", "A `TOOLS` parameter declared by the enclosing mark or component.")
         .form("(tools: TOOLS) -> TOOLS", planned_by_the_pass),
     );
@@ -260,8 +260,9 @@ pub(super) fn constructors() -> Vec<Function> {
             let required = param.required && !constructor.fills.contains(&param.name);
             args.push(FormArg {
                 named_only: !param.positional,
-                // The selection of a select tool, which the tool writes.
-                writes: constructor.name == "select" && param.name == "selection",
+                // The selection of a select or navigate tool, which the tool writes.
+                writes: matches!(constructor.name, "select" | "navigate")
+                    && param.name == "selection",
                 ..arg(param.name, ty_of(param.accepts), required)
             });
         }

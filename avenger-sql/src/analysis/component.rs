@@ -81,12 +81,14 @@ pub(crate) struct ColumnsParam {
     pub default: Option<Vec<String>>,
 }
 
-/// A forwarded `select(...)` call bound on a `TOOLS` parameter, carrying the caller's
-/// already-resolved selection name so `mark_selections` attributes writes accurately.
+/// A forwarded `select(...)` or `navigate(selection => ...)` call bound on a `TOOLS` parameter,
+/// carrying the caller's already-resolved selection name so `mark_selections` attributes writes
+/// accurately.
 #[derive(Clone, Debug)]
 pub(crate) struct ForwardedSelect {
     pub call: ast::CallExpr,
     pub selection: Option<String>,
+    pub is_navigate: bool,
 }
 
 /// Bound tools for a `TOOLS` parameter on a `CREATE MARK` or `CREATE COMPONENT`.
@@ -5473,6 +5475,16 @@ impl super::Pass<'_> {
                 ok = false;
                 continue;
             }
+            if builtin.name == "navigate"
+                && super::selection::named(elem_call.arg_list().as_ref(), "selection").is_some()
+            {
+                self.error(
+                    elem_range,
+                    "`navigate(selection => ...)` cannot be used in a TOOLS DEFAULT",
+                );
+                ok = false;
+                continue;
+            }
             match self.expr(&elem, scope) {
                 Some(expr) if builtin.name == "navigate" => bound.plot_builtin.push(expr),
                 Some(expr) => bound.layer_builtin.push(expr),
@@ -5811,7 +5823,26 @@ impl super::Pass<'_> {
                     if builtin.is_tool() {
                         match self.expr(&elem, arg_scope) {
                             Some(expr) => match builtin.name {
-                                "navigate" => bound.plot_builtin.push(expr),
+                                "navigate" => {
+                                    bound.plot_builtin.push(expr);
+                                    if let Some(sel_expr) = super::selection::named(
+                                        elem_call.arg_list().as_ref(),
+                                        "selection",
+                                    ) {
+                                        let selection = super::selection::single_name(&sel_expr)
+                                            .and_then(|(sel_name, _)| match self.instance {
+                                                Some(inst) => {
+                                                    self.instance_variable(inst, &sel_name)
+                                                }
+                                                None => Some(sel_name),
+                                            });
+                                        bound.plot_select_calls.push(ForwardedSelect {
+                                            call: elem_call.clone(),
+                                            selection,
+                                            is_navigate: true,
+                                        });
+                                    }
+                                }
                                 "select" => {
                                     let selection = elem_call
                                         .arg_list()
@@ -5822,6 +5853,15 @@ impl super::Pass<'_> {
                                             }
                                             _ => None,
                                         })
+                                        .or_else(|| {
+                                            super::selection::named(
+                                                elem_call.arg_list().as_ref(),
+                                                "selection",
+                                            )
+                                            .and_then(
+                                                |sel_expr| super::selection::single_name(&sel_expr),
+                                            )
+                                        })
                                         .and_then(|(sel_name, _)| match self.instance {
                                             Some(inst) => self.instance_variable(inst, &sel_name),
                                             None => Some(sel_name),
@@ -5829,6 +5869,7 @@ impl super::Pass<'_> {
                                     let forwarded = ForwardedSelect {
                                         call: elem_call.clone(),
                                         selection,
+                                        is_navigate: false,
                                     };
                                     if is_plot_select(elem_call) {
                                         bound.plot_builtin.push(expr);

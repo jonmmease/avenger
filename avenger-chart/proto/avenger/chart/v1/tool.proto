@@ -60,9 +60,11 @@ message Mode {
 // navigation moves the scale of each of `channels`, so every plot that shares the scale shows the
 // new domain, and a scale whose domain is a selection domain writes the selection instead. On a geo
 // plot, a navigation moves the projection, so every geo plot that shares the projection shows the
-// new view. The limits of the navigation of a scale, such as its bounds, are in its spec, and the
-// navigation of a projection, such as the pan mode of a geo plot, is in its options. A navigation
-// is invalid on a polar plot, and a plot has at most one.
+// new view. With `selection`, the navigation also keeps that selection synced to the plot's
+// visible viewport interval (on mount, pan/zoom, resize, and home) on Cartesian and unrotated
+// orthogonal geo plots. The limits of the navigation of a scale, such as its bounds, are in its
+// spec, and the navigation of a projection, such as the pan mode of a geo plot, is in its options.
+// A navigation is invalid on a polar plot, and a plot has at most one.
 message Navigate {
   // The channels whose scales the navigation moves: `CHANNEL_X`, `CHANNEL_Y`, or both on a
   // Cartesian plot. Empty moves every scale that the coordinate system navigates by, which are `x`
@@ -75,6 +77,19 @@ message Navigate {
   // navigation is active while one of them is on. Empty makes it active always, as in a chart
   // without modes.
   repeated string modes = 2;
+  // Optional name of a selection of the chart kept synced to the plot's visible viewport interval
+  // while the navigation is active. On a Cartesian plot, writes an exact range for each navigated
+  // channel; on an unrotated orthogonal geo plot, writes a cyclic range of longitude and a range
+  // of latitude (or linear ranges for `identity`).
+  string selection = 3;
+  // Partition columns of the plot, its own or its ancestors', whose values limit each clause of
+  // `selection` to the rows of the plot's facet. Valid only when `selection` is set.
+  repeated string scope = 4;
+  // The least time, in milliseconds, between the reports of viewport selection changes while a
+  // pan or zoom gesture is in progress. When unset, 20. Zero reports every move. The change that
+  // settles a gesture, mount, resize, or home is always reported. Valid only when `selection` is
+  // set or when navigating a scale whose domain reads a selection.
+  optional uint32 throttle = 5;
 }
 
 // A tooltip describes the instance of a mark of the plot that the pointer finds, with values of

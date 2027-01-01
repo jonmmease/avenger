@@ -1816,3 +1816,217 @@ async fn editing_a_module_to_call_a_styled_component_restyles_the_view() {
     let outcomes = edit(&mut session, &root, "modules/team/ui.av.sql", updated).await;
     assert_eq!(kinds(&outcomes), ["restyled", "ran"]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn geo_datashade_navigate_selection_drives_linked_query_end_to_end() {
+    use std::sync::{Arc, Mutex};
+
+    use avenger_chart_app::{ChartApp, ChartChange, ChartUpdate, ChartUpdates, Layout};
+    use avenger_common::time::Instant;
+    use avenger_eventstream::window::{
+        ElementState, MouseButton, MouseScrollDelta, WindowCursorMoved, WindowEvent,
+        WindowMouseInput, WindowMouseWheel,
+    };
+
+    let (_directory, root) = project();
+    let sql = "
+DECLARE vp SELECTION;
+IMPORT MODULE avenger.geo_raster.mark_geo_datashade;
+IMPORT MODULE avenger.tools.navigate;
+CREATE TABLE pts AS (
+    FROM UNNEST([
+        STRUCT(-120.0 AS lon, -40.0 AS lat),
+        STRUCT(-10.0 AS lon, 10.0 AS lat),
+        STRUCT(0.0 AS lon, 0.0 AS lat),
+        STRUCT(10.0 AS lon, -10.0 AS lat),
+        STRUCT(120.0 AS lon, 40.0 AS lat)
+    ])
+);
+FROM (
+    FROM pts |> AGGREGATE mark_geo_datashade(
+        longitude => lon,
+        latitude => lat,
+        scatter_threshold => 0,
+        tools => [navigate(selection => &vp, throttle => 0)]
+    ) AS map
+) CROSS JOIN (
+    FROM pts
+    |> WHERE vp
+    |> AGGREGATE mark_bar(x => 'all', y => COUNT(*), id => 'hist') AS hist
+)
+|> SELECT hconcat(map, hist) AS chart;
+";
+    let path = root.join("charts/geo_vp.av.sql");
+    std::fs::write(&path, sql).unwrap();
+    let unwrap_chart = |outcome: &Outcome| -> avenger_chart::Chart {
+        match outcome {
+            Outcome::Ran(result) => {
+                let column = result.chart_columns()[0];
+                result.chart(0, column).expect("a chart").clone()
+            }
+            Outcome::Published {
+                result: Some(inner),
+                ..
+            } => match inner.as_ref() {
+                Outcome::Ran(result) => {
+                    let column = result.chart_columns()[0];
+                    result.chart(0, column).expect("a chart").clone()
+                }
+                Outcome::Failed(errs) => panic!("published inner failed: {errs:?}"),
+                _ => panic!("unexpected published inner outcome"),
+            },
+            Outcome::Failed(errs) => panic!("chart failed: {errs:?}"),
+            _ => panic!("unexpected outcome variant"),
+        }
+    };
+    let (mut session, first) = Session::open(path.to_str().unwrap()).await.unwrap();
+    let initial_chart = unwrap_chart(&first);
+
+    let updates = ChartUpdates::new();
+    updates.capture_events(true);
+    updates.set_viewport_subscription(session.viewport_subscription());
+    let changes: Arc<Mutex<Vec<ChartChange>>> = Arc::new(Mutex::new(Vec::new()));
+    let heard = changes.clone();
+    let engine = avenger_sql_project::charts::label_engine();
+    let cascade = avenger_style::chart_cascade("#ffffff", false, [], []);
+    let mut app = ChartApp::new(initial_chart, cascade, engine)
+        .size([800.0, 500.0])
+        .updates(&updates)
+        .on_change(move |c| heard.lock().unwrap().push(c.clone()))
+        .build()
+        .await
+        .unwrap()
+        .with_runtime(tokio::runtime::Handle::current())
+        .unwrap();
+
+    let visible_count = |outcome: &Outcome| -> i64 {
+        let chart = unwrap_chart(outcome);
+        let resolved = chart.resolve();
+        let hist = resolved
+            .tree
+            .layers
+            .iter()
+            .find(|l| l.identity.given_id() == Some("hist"))
+            .expect("hist layer");
+        let y_col = hist
+            .layer
+            .mark()
+            .and_then(|m| m.encoding(avenger_chart::proto::Channel::Y))
+            .and_then(|e| match e.kind.as_ref() {
+                Some(avenger_chart::proto::encoding::Kind::ScaledField(name)) => {
+                    Some(name.as_str())
+                }
+                _ => None,
+            })
+            .expect("hist y column");
+        let col = hist.table.column_by_name(y_col).expect("hist y values");
+        if col.is_empty() {
+            return 0;
+        }
+        col.as_any()
+            .downcast_ref::<arrow::array::Int64Array>()
+            .unwrap()
+            .value(0)
+    };
+
+    // 1. Mount writes initial viewport clause covering all 5 points and captures viewport event.
+    let init_changes = std::mem::take(&mut *changes.lock().unwrap());
+    assert!(
+        init_changes
+            .iter()
+            .any(|c| c.settled && c.selection("vp").is_some()),
+        "expected mount vp change, got {init_changes:?}"
+    );
+    let vp_events = app.state_mut().take_viewport_events();
+    assert!(
+        !vp_events.is_empty(),
+        "expected mark_geo_datashade mount viewport event"
+    );
+    let mount_out = session
+        .pass(
+            init_changes,
+            vec![avenger_chart::events::frame(&vp_events)],
+            Some(Duration::ZERO),
+        )
+        .await
+        .expect("mount pass output");
+    assert_eq!(visible_count(&mount_out), 5);
+
+    // Reinstalling the refreshed chart with the same viewport emits zero spurious vp changes.
+    let refreshed_chart = unwrap_chart(&mount_out);
+    changes.lock().unwrap().clear();
+    updates.send(ChartUpdate::new(refreshed_chart).layout(Layout::Hold));
+    tokio::task::block_in_place(|| updates.settle(Instant::now() + Duration::from_secs(5)));
+    app.refresh().await;
+    assert!(
+        changes.lock().unwrap().is_empty(),
+        "expected no spurious vp rewrite on raster refresh, got {:?}",
+        *changes.lock().unwrap()
+    );
+
+    // 2. Zooming in around (0, 0) narrows vp so fewer than 5 points remain visible.
+    let [px, py, pw, ph] = app.state().plots()[0].rect;
+    let center = [px + pw / 2.0, py + ph / 2.0];
+    app.update(
+        &WindowEvent::CursorMoved(WindowCursorMoved { position: center }),
+        Instant::now(),
+    )
+    .await;
+    for _ in 0..8 {
+        app.update(
+            &WindowEvent::MouseWheel(WindowMouseWheel {
+                delta: MouseScrollDelta::LineDelta(0.0, 2.0),
+            }),
+            Instant::now(),
+        )
+        .await;
+    }
+    let zoom_changes = std::mem::take(&mut *changes.lock().unwrap());
+    assert!(zoom_changes.iter().any(|c| c.selection("vp").is_some()));
+    let vp_events = app.state_mut().take_viewport_events();
+    let frames = if vp_events.is_empty() {
+        Vec::new()
+    } else {
+        vec![avenger_chart::events::frame(&vp_events)]
+    };
+    let zoom_out = session
+        .pass(zoom_changes, frames, Some(Duration::from_millis(500)))
+        .await
+        .expect("zoom pass output");
+    let count_after_zoom = visible_count(&zoom_out);
+    assert!(
+        (1..5).contains(&count_after_zoom),
+        "expected zoomed visible_count in 1..5, got {count_after_zoom}"
+    );
+
+    // 3. Double-click home restores all 5 points.
+    std::thread::sleep(Duration::from_millis(600));
+    for state in [
+        ElementState::Pressed,
+        ElementState::Released,
+        ElementState::Pressed,
+        ElementState::Released,
+    ] {
+        app.update(
+            &WindowEvent::MouseInput(WindowMouseInput {
+                state,
+                button: MouseButton::Left,
+            }),
+            Instant::now(),
+        )
+        .await;
+    }
+    app.refresh().await;
+    let home_changes = std::mem::take(&mut *changes.lock().unwrap());
+    let vp_events = app.state_mut().take_viewport_events();
+    let frames = if vp_events.is_empty() {
+        Vec::new()
+    } else {
+        vec![avenger_chart::events::frame(&vp_events)]
+    };
+    let home_out = session
+        .pass(home_changes, frames, Some(Duration::from_millis(1200)))
+        .await
+        .expect("home pass output");
+    assert_eq!(visible_count(&home_out), 5);
+}

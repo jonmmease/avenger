@@ -2649,3 +2649,132 @@ FROM pts |> AGGREGATE outer_mark(x => x, y => y, tools => [badge()]) AS chart;
         "expected splatted SQL badge() overlay on nested plot"
     );
 }
+
+#[tokio::test]
+async fn mark_datashade_navigate_selection_composes_in_raster_scatter_and_layer() {
+    use avenger_chart::proto::tool;
+
+    let catalog = catalog_with("pts", points_batch());
+    let mut plot_ids = Vec::new();
+    for threshold in [0, 100] {
+        let sql = format!(
+            "
+DECLARE vp SELECTION;
+IMPORT MODULE avenger.raster.mark_datashade;
+IMPORT MODULE avenger.tools.navigate;
+FROM pts |> AGGREGATE mark_datashade(
+    x => xi,
+    y => yi,
+    scatter_threshold => {threshold},
+    tools => [navigate(selection => &vp)]
+) AS chart;
+"
+        );
+        let analysis = analysis_in(&catalog, &sql);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "threshold {threshold}: {:?}",
+            analysis.diagnostics
+        );
+        assert!(
+            analysis.warnings.is_empty(),
+            "threshold {threshold}: {:?}",
+            analysis.warnings
+        );
+        let sess = session();
+        let query = analysis
+            .planned_query(
+                &Default::default(),
+                &sess,
+                &avenger_sql::analysis::Overrides::new(),
+            )
+            .await
+            .unwrap();
+        assert!(query.written_selections.contains("vp"));
+        let batches = query
+            .dataframe(&sess)
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        let chart = first_chart(&batches[0], "chart");
+        let resolved = chart.resolve();
+        let plot = &resolved.tree.plots[0].plot;
+        assert!(!plot.id.is_empty(), "threshold {threshold}: plot needs id");
+        assert!(plot.tools.iter().any(|t| matches!(
+            &t.kind,
+            Some(tool::Kind::Navigate(n)) if n.selection == "vp"
+        )));
+        assert!(resolved.tree.layers.iter().any(|l| l
+            .identity
+            .given_id()
+            .is_some_and(|id| id.ends_with(".raster"))));
+        plot_ids.push(plot.id.clone());
+
+        let eval = ChartEvaluator::new(chart, cascade(), engine(), Registry::default()).unwrap();
+        assert_eq!(
+            eval.selection_column(0, None, Channel::X).as_deref(),
+            Some("xi")
+        );
+        assert_eq!(
+            eval.selection_column(0, None, Channel::Y).as_deref(),
+            Some("yi")
+        );
+    }
+    assert_eq!(plot_ids[0], plot_ids[1]);
+
+    // Linked hconcat with WHERE vp histogram + coexisting select(&brush) + outer layer().
+    let linked_sql = "
+DECLARE vp SELECTION;
+DECLARE brush SELECTION;
+IMPORT MODULE avenger.raster.mark_datashade;
+IMPORT MODULE avenger.tools.*;
+FROM (
+  FROM pts
+  |> AGGREGATE mark_datashade(
+       x => xi,
+       y => yi,
+       scatter_threshold => 0,
+       tools => [navigate(selection => &vp), select(&brush, type => interval())]
+     ) AS ds
+) CROSS JOIN (
+  FROM pts
+  |> WHERE vp
+  |> AGGREGATE mark_bar(x => grp, y => COUNT(*)) AS hist
+)
+|> SELECT hconcat(ds, hist) AS chart;
+";
+    let linked = analysis_in(&catalog, linked_sql);
+    assert!(linked.diagnostics.is_empty(), "{:?}", linked.diagnostics);
+    assert!(linked.warnings.is_empty(), "{:?}", linked.warnings);
+    let linked_query = linked
+        .planned_query(
+            &Default::default(),
+            &session(),
+            &avenger_sql::analysis::Overrides::new(),
+        )
+        .await
+        .unwrap();
+    assert!(linked_query.written_selections.contains("vp"));
+    assert!(linked_query.written_selections.contains("brush"));
+
+    let outer_sql = "
+DECLARE vp SELECTION;
+IMPORT MODULE avenger.raster.mark_datashade;
+IMPORT MODULE avenger.tools.navigate;
+FROM pts |> AGGREGATE layer(
+    mark_datashade(x => xi, y => yi, scatter_threshold => 0),
+    tools => [navigate(selection => &vp)]
+) AS chart;
+";
+    let outer = analysis_in(&catalog, outer_sql);
+    assert!(outer.diagnostics.is_empty(), "{:?}", outer.diagnostics);
+    let chart = first_chart(&outer.run(&session()).await.unwrap()[0], "chart");
+    let resolved = chart.resolve();
+    assert!(!resolved.tree.plots[0].plot.id.is_empty());
+    assert!(resolved.tree.plots[0].plot.tools.iter().any(|t| matches!(
+        &t.kind,
+        Some(tool::Kind::Navigate(n)) if n.selection == "vp"
+    )));
+}

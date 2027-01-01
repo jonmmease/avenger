@@ -7152,14 +7152,19 @@ impl Pass<'_> {
                 }
                 continue;
             }
-            // The selection that a select tool writes, by its name.
-            let writes = fills
+            // The selection that a select or navigate tool writes, by its name.
+            let is_navigate = fills
                 .as_ref()
-                .is_some_and(|fills| fills.builds.constructor == "select")
+                .is_some_and(|fills| fills.builds.constructor == "navigate")
+                || builtin_used.is_some_and(|b| b.is_tool() && b.name == "navigate");
+            let writes = is_navigate
+                || fills
+                    .as_ref()
+                    .is_some_and(|fills| fills.builds.constructor == "select")
                 || builtin_used.is_some_and(|b| b.is_tool() && b.name == "select");
             if writes && param_is("selection") {
                 self.target_marker(marker.as_ref(), &value, fname);
-                match self.written_selection(&value) {
+                match self.written_selection(&value, is_navigate) {
                     Some(name) => {
                         args.push((
                             named,

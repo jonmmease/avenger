@@ -990,7 +990,10 @@ const CONTENT: &[(&str, &[&str])] = &[
     ("Tool", &["navigate", "tooltip", "select"]),
     ("LayerTool", &["tooltip", "select"]),
     ("Mode", &["name", "label", "group", "on"]),
-    ("Navigate", &["channels", "modes"]),
+    (
+        "Navigate",
+        &["channels", "modes", "selection", "scope", "throttle"],
+    ),
     (
         "Tooltip",
         &[

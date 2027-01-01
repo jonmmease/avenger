@@ -332,7 +332,7 @@ impl Pass<'_> {
             generated,
             range,
             scope,
-            |pass, select| {
+            |pass, select, is_navigate| {
                 let column = |channel: &str| {
                     (columns.iter())
                         .find(|(name, _)| name == channel)
@@ -346,6 +346,16 @@ impl Pass<'_> {
                             .collect(),
                     )
                 };
+                if is_navigate {
+                    return match named(select.arg_list().as_ref(), "channels")
+                        .and_then(|channels| strings(&channels))
+                    {
+                        Some(channels) if !channels.is_empty() => {
+                            channels.iter().map(|channel| column(channel)).collect()
+                        }
+                        _ => positions(),
+                    };
+                }
                 let kind = named(select.arg_list().as_ref(), "type");
                 let kind = kind.as_ref().and_then(|kind| match kind {
                     ast::Expr::CallExpr(call) => Some((call_name(call)?, call.arg_list())),
@@ -414,14 +424,19 @@ impl Pass<'_> {
         range: TextRange,
         scope: super::expr::Scope,
     ) {
-        self.record_tool_selections(list, forwarded_selects, generated, range, scope, |_, _| {
-            None
-        });
+        self.record_tool_selections(
+            list,
+            forwarded_selects,
+            generated,
+            range,
+            scope,
+            |_, _, _| None,
+        );
     }
 
-    /// Records `select(...)` tool writes (direct and forwarded) for a mark or `layer(...)` call.
-    /// Deduplicates by `(mark, instance)` so two instances of a component with an anonymous mark
-    /// each record their own write.
+    /// Records `select(...)` and `navigate(selection => ...)` tool writes (direct and forwarded)
+    /// for a mark or `layer(...)` call. Deduplicates by `(mark, instance)` so two instances of a
+    /// component with an anonymous mark each record their own write.
     fn record_tool_selections(
         &mut self,
         list: Option<&ast::ArgList>,
@@ -429,7 +444,7 @@ impl Pass<'_> {
         generated: Option<&str>,
         range: TextRange,
         scope: super::expr::Scope,
-        mut fields_for: impl FnMut(&mut Self, &ast::CallExpr) -> Option<Vec<String>>,
+        mut fields_for: impl FnMut(&mut Self, &ast::CallExpr, bool) -> Option<Vec<String>>,
     ) {
         let known = (self.selection_writes.iter())
             .any(|write| write.mark == range && write.instance == self.instance);
@@ -441,23 +456,31 @@ impl Pass<'_> {
             .or_else(|| generated.map(str::to_string)))
         .map(|id| self.instance_qualified(&id));
         let selects = self
-            .select_calls(list)
+            .selection_tool_calls(list)
             .into_iter()
-            .map(|call| (call, None))
+            .map(|(call, is_navigate)| (call, None, is_navigate))
             .chain(
                 forwarded_selects
                     .iter()
-                    .map(|fs| (fs.call.clone(), fs.selection.clone())),
+                    .map(|fs| (fs.call.clone(), fs.selection.clone(), fs.is_navigate)),
             );
-        for (select, pre_resolved) in selects {
-            let first = (select.arg_list()).and_then(|list| list.arguments().next());
-            let Some((selection, _)) = first.and_then(|arg| match arg {
-                ast::Argument::Arg(arg) => single_name(&arg.expr()?),
-                _ => None,
-            }) else {
+        for (select, pre_resolved, is_navigate) in selects {
+            let arg_expr = if is_navigate {
+                named(select.arg_list().as_ref(), "selection")
+            } else {
+                select
+                    .arg_list()
+                    .and_then(|list| list.arguments().next())
+                    .and_then(|arg| match arg {
+                        ast::Argument::Arg(arg) => arg.expr(),
+                        _ => None,
+                    })
+                    .or_else(|| named(select.arg_list().as_ref(), "selection"))
+            };
+            let Some((selection, _)) = arg_expr.and_then(|expr| single_name(&expr)) else {
                 continue;
             };
-            let fields = fields_for(self, &select);
+            let fields = fields_for(self, &select, is_navigate);
             // Inside a component body, only selections bound through the instance's targets are in
             // scope; do not fall back to outer script selections. Forwarded `select(...)` calls
             // already resolved their selection in the caller's scope.

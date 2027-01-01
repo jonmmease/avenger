@@ -273,19 +273,19 @@ impl Host {
         start_pass: usize,
     ) -> Result<Vec<usize>, String> {
         let sub = self.session.viewport_subscription();
-        if !sub.is_active() {
-            return Ok(Vec::new());
-        }
         let mut changed = Vec::new();
         for pass in start_pass..=MAX_SETTLE_PASSES {
             let mut captured = Vec::new();
-            for cell in &mut self.cells {
-                captured.extend(cell.app.state_mut().take_viewport_events());
+            if sub.is_active() {
+                for cell in &mut self.cells {
+                    captured.extend(cell.app.state_mut().take_viewport_events());
+                }
             }
-            if captured.is_empty() {
+            let changes = std::mem::take(&mut self.reports.lock().unwrap().changes);
+            if captured.is_empty() && changes.is_empty() {
                 break;
             }
-            if pass == MAX_SETTLE_PASSES {
+            if pass == MAX_SETTLE_PASSES && !captured.is_empty() {
                 let mut ids = std::collections::BTreeSet::new();
                 for row in &captured {
                     if let Some(id) = &row.mark_id {
@@ -296,7 +296,11 @@ impl Host {
                 eprintln!("warning: {}", viewport_oscillation_warning(&ids));
                 break;
             }
-            let frames = vec![frame(&captured)];
+            let frames = if captured.is_empty() {
+                Vec::new()
+            } else {
+                vec![frame(&captured)]
+            };
             let has_debounced = self
                 .session
                 .graph()
@@ -304,9 +308,13 @@ impl Host {
             let at = has_debounced.then(|| now.saturating_duration_since(self.origin));
             let outcome = self
                 .session
-                .pass_with_timing(Vec::new(), frames, at, None)
+                .pass_with_timing(changes, frames, at, None)
                 .await;
             if let Some(outcome) = outcome {
+                let published = match &outcome {
+                    Outcome::Published { change, .. } => Some(change.selections.clone()),
+                    _ => None,
+                };
                 for (unit, result) in results(outcome)?.1 {
                     for (i, cell) in self
                         .cells
@@ -326,6 +334,17 @@ impl Host {
                         cell.settle(now, self.timeout).await?;
                         if !changed.contains(&i) {
                             changed.push(i);
+                        }
+                    }
+                }
+                if let Some(selections) = published {
+                    for (index, cell) in self.cells.iter_mut().enumerate() {
+                        for (name, clauses) in &selections {
+                            cell.updates.set_clauses(name, clauses.clone());
+                        }
+                        cell.settle(now, self.timeout).await?;
+                        if !changed.contains(&index) {
+                            changed.push(index);
                         }
                     }
                 }

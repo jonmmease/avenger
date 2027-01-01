@@ -446,6 +446,15 @@ pub struct ChartAppState {
     /// The scales that navigations move in place of the scales whose domains read a selection,
     /// by plot and channel, until the next build writes them to their selections.
     pub(crate) moved: Vec<(Identity, Channel, ConfiguredScale)>,
+    /// Whether a pan/zoom navigation gesture is currently in progress.
+    pub(crate) navigating: bool,
+    /// Last scene size passed to `ChartBuild::build`, used to mark resize-triggered viewport
+    /// selection syncs as settled.
+    pub(crate) last_size: Option<[f32; 2]>,
+    /// Last viewport selection conditions written per active `(plot_identity, selection)`.
+    /// Preserved across `install()` so chart refreshes (e.g. datashade re-bins) with an
+    /// unchanged viewport do not re-emit spurious selection updates.
+    pub(crate) viewport_clauses: Vec<(SelectionArea, Vec<Condition>)>,
     pub(crate) updates: ChartUpdates,
     on_change: Option<OnChange>,
     reports: Reports,
@@ -513,6 +522,9 @@ impl ChartAppState {
             content_size: None,
             min_width: None,
             moved: Vec::new(),
+            navigating: false,
+            last_size: None,
+            viewport_clauses: Vec::new(),
             updates,
             on_change,
             reports,
@@ -957,18 +969,48 @@ impl ChartAppState {
     }
 
     /// The throttle of the reports of the selections written and the variables set since the last
-    /// report: the least throttle of the select tools that write the selections, or the throttle
-    /// of a select tool that sets none.
+    /// report: the least throttle of the select or navigate tools that write the selections, or
+    /// the throttle of a tool that sets none.
     fn throttle(&self) -> Duration {
         let milliseconds = (self.declarations.iter())
-            .flat_map(|declaration| &declaration.tools)
-            .filter_map(|tool| match &tool.kind {
-                Some(proto::tool::Kind::Select(select))
-                    if self.written.contains(&select.selection) =>
-                {
-                    Some(select.throttle.unwrap_or(THROTTLE))
-                }
-                _ => None,
+            .flat_map(|declaration| {
+                let plot = declaration.plot;
+                declaration
+                    .tools
+                    .iter()
+                    .filter_map(move |tool| match &tool.kind {
+                        Some(proto::tool::Kind::Select(select))
+                            if self.written.contains(&select.selection) =>
+                        {
+                            Some(select.throttle.unwrap_or(THROTTLE))
+                        }
+                        Some(proto::tool::Kind::Navigate(navigate)) => {
+                            if !navigate.selection.is_empty()
+                                && self.written.contains(&navigate.selection)
+                            {
+                                Some(navigate.throttle.unwrap_or(THROTTLE))
+                            } else if navigate.selection.is_empty() && navigate.throttle.is_some() {
+                                let writes_written = self
+                                    .plots
+                                    .get(plot)
+                                    .into_iter()
+                                    .flat_map(|p| p.kind.navigated().iter().copied())
+                                    .filter(|channel| {
+                                        navigate.channels.is_empty()
+                                            || navigate.channels.contains(&(*channel as i32))
+                                    })
+                                    .any(|channel| {
+                                        self.evaluator
+                                            .domain_selection(plot, channel)
+                                            .is_some_and(|name| self.written.contains(&name))
+                                    });
+                                writes_written.then_some(navigate.throttle).flatten()
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    })
             })
             .min()
             .unwrap_or(THROTTLE);

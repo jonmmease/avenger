@@ -304,3 +304,150 @@ async fn mercator_geo_plot_focuses_and_writes_cyclic_cells() {
         .any(|c| matches!(c, Condition::Polygon { cells: Some(_), .. })));
     assert!(focus.serves(&SelectionState::new(Resolution::Intersect, l_clauses)));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn navigate_selection_syncs_orthogonal_geo_wrap_home_and_skips_noop_reinstall() {
+    use avenger_chart_app::ChartUpdate;
+    use avenger_selection::Condition;
+
+    let vp_of = |app: &AvengerApp<ChartAppState>| {
+        app.state().evaluator().selections()["vp"].clauses.clone()
+    };
+    let make_geo = |proj: ProjectionBuilder| {
+        let places = GeoLayer::symbol(
+            cities(),
+            GeoSymbolMark::builder().longitude("lon").latitude("lat"),
+        );
+        Chart::builder(
+            Plot::geo(GeoPlot::new(Geo::new(proj), [places]))
+                .id("map")
+                .tools([Navigate::builder().selection("vp").throttle(0)]),
+        )
+        .selections([Selection::new("vp", SelectionResolution::Intersect)])
+        .build()
+        .unwrap()
+    };
+
+    // 1. Whole-sphere Mercator emits CyclicRange [-180, 180] and ascending lat Range.
+    let chart = make_geo(Projection::builtin(ProjectionType::Mercator).whole_sphere());
+    let (mut merc_app, updates, changes) = app(chart.clone()).await;
+    let init = &vp_of(&merc_app)[0].conditions;
+    assert_eq!(init.len(), 2);
+    match &init[0] {
+        Condition::CyclicRange {
+            column,
+            start,
+            end,
+            period,
+            cells,
+            ..
+        } => {
+            assert_eq!(column, "lon");
+            assert_eq!(*start, -180.0);
+            assert_eq!(*end, 180.0);
+            assert_eq!(*period, 360.0);
+            assert!(cells.is_none());
+        }
+        other => panic!("expected CyclicRange, got {other:?}"),
+    }
+    match &init[1] {
+        Condition::Range {
+            column,
+            ends,
+            cells,
+            ..
+        } => {
+            assert_eq!(column, "lat");
+            let arr = ends.as_any().downcast_ref::<Float64Array>().unwrap();
+            assert!(arr.value(0) < arr.value(1), "lat must be ascending");
+            assert!(cells.is_none());
+        }
+        other => panic!("expected Range, got {other:?}"),
+    }
+
+    // Reinstalling identical chart emits zero spurious vp updates.
+    changes.lock().unwrap().clear();
+    updates.send(ChartUpdate::new(chart));
+    tokio::task::block_in_place(|| {
+        updates.settle(avenger_common::time::Instant::now() + Duration::from_secs(5))
+    });
+    merc_app.refresh().await;
+    assert!(changes.lock().unwrap().is_empty());
+
+    // Zoom in and pan across the antimeridian so CyclicRange wraps with start > end.
+    let at = center(&merc_app, 0);
+    send(&mut merc_app, [moved(at), wheel(4.0)]).await;
+    std::thread::sleep(Duration::from_millis(600));
+    send(&mut merc_app, drag(at, [at[0] + 250.0, at[1]])).await;
+    let wrapped = &vp_of(&merc_app)[0].conditions[0];
+    match wrapped {
+        Condition::CyclicRange { start, end, .. } => {
+            assert!(
+                start > end,
+                "expected antimeridian wrap start > end, got ({start}, {end})"
+            );
+        }
+        other => panic!("expected CyclicRange, got {other:?}"),
+    }
+
+    // Double-click returns to fitted home [-180, 180].
+    std::thread::sleep(Duration::from_millis(600));
+    send(&mut merc_app, double_click(at)).await;
+    merc_app.refresh().await;
+    match &vp_of(&merc_app)[0].conditions[0] {
+        Condition::CyclicRange { start, end, .. } => {
+            assert_eq!((*start, *end), (-180.0, 180.0));
+        }
+        other => panic!("expected CyclicRange, got {other:?}"),
+    }
+
+    // 2. Fitted Mercator updates vp on resize with settled=true (even after a bare click that
+    //    must not leave `navigating` stuck true); Identity emits linear Ranges.
+    use avenger_eventstream::window::{ElementState, WindowEvent, WindowResizeEvent};
+    let (mut fit_app, _, fit_changes) =
+        app(make_geo(Projection::builtin(ProjectionType::Mercator))).await;
+    assert!(matches!(
+        vp_of(&fit_app)[0].conditions[0],
+        Condition::CyclicRange { .. }
+    ));
+    let before_resize = vp_of(&fit_app)[0].conditions.clone();
+    let at = center(&fit_app, 0);
+    send(
+        &mut fit_app,
+        [
+            moved(at),
+            mouse(ElementState::Pressed),
+            mouse(ElementState::Released),
+        ],
+    )
+    .await;
+    fit_changes.lock().unwrap().clear();
+    send(
+        &mut fit_app,
+        [WindowEvent::WindowResize(WindowResizeEvent {
+            size: [400.0, 500.0],
+        })],
+    )
+    .await;
+    let after_resize = vp_of(&fit_app)[0].conditions.clone();
+    assert!(
+        fit_changes
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.settled && c.selection("vp").is_some()),
+        "expected settled vp change on resize, got {:?}",
+        *fit_changes.lock().unwrap()
+    );
+    assert_ne!(
+        format!("{before_resize:?}"),
+        format!("{after_resize:?}"),
+        "expected resize to change fitted Mercator viewport bounds"
+    );
+
+    let (id_app, _, _) = app(make_geo(Projection::builtin(ProjectionType::Identity))).await;
+    let id_conds = &vp_of(&id_app)[0].conditions;
+    assert_eq!(id_conds.len(), 2);
+    assert!(matches!(id_conds[0], Condition::Range { .. }));
+    assert!(matches!(id_conds[1], Condition::Range { .. }));
+}

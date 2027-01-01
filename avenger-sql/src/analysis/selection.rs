@@ -474,25 +474,33 @@ impl Pass<'_> {
         }
     }
 
-    /// The name of the selection that `value`, the first argument of a select tool, writes: a
-    /// selection that the script declares, by its name.
-    pub(super) fn written_selection(&mut self, value: &ast::Expr) -> Option<String> {
+    /// The name of the selection that `value` writes (the target of a `select` or `navigate`
+    /// tool): a selection that the script declares, by its name.
+    pub(super) fn written_selection(
+        &mut self,
+        value: &ast::Expr,
+        is_navigate: bool,
+    ) -> Option<String> {
         let reference = single_name(value);
         let selection = reference.and_then(|(name, at)| self.use_selection(&name, at));
         if selection.is_none() {
-            self.error(
-                value.syntax().text_range(),
+            let message = if is_navigate {
+                "a navigate tool writes a selection that the script declares, as \
+                 `navigate(selection => &vp)` after `DECLARE vp SELECTION`"
+            } else {
                 "a select tool writes a selection that the script declares, as `select(&brush)` \
-                 after `DECLARE brush SELECTION`",
-            );
+                 after `DECLARE brush SELECTION`"
+            };
+            self.error(value.syntax().text_range(), message);
         }
         selection.map(|selection| selection.name)
     }
 
-    /// The id of the mark call `fname` at `range`, whose arguments are `list`, when it has a select
-    /// tool and no `id`: the mark's name and the call's number among the calls of the script
-    /// that take a generated id, the marks with select tools and the widgets, so it stays while
-    /// the script keeps those calls in their order.
+    /// The id of the mark call `fname` at `range`, whose arguments are `list`, when it has a
+    /// selection-writing tool (`select(...)` or `navigate(selection => ...)`) and no `id`: the
+    /// mark's name and the call's number among the calls of the script that take a generated id,
+    /// the marks with selection tools and the widgets, so it stays while the script keeps those
+    /// calls in their order.
     pub(super) fn generated_id(
         &mut self,
         list: Option<&ast::ArgList>,
@@ -501,7 +509,7 @@ impl Pass<'_> {
         range: TextRange,
     ) -> Option<String> {
         if named(list, "id").is_some()
-            || (self.select_calls(list).is_empty() && forwarded_selects.is_empty())
+            || (self.selection_tool_calls(list).is_empty() && forwarded_selects.is_empty())
         {
             return None;
         }
@@ -561,21 +569,36 @@ pub(super) fn named(list: Option<&ast::ArgList>, name: &str) -> Option<ast::Expr
 }
 
 impl Pass<'_> {
-    /// The calls of `avenger.tools.select(...)` (by any imported form) in the `tools` of the mark
-    /// call whose arguments are `list`.
-    pub(super) fn select_calls(&self, list: Option<&ast::ArgList>) -> Vec<ast::CallExpr> {
+    /// The calls of `avenger.tools.select(...)` and `avenger.tools.navigate(selection => ...)`
+    /// (by any imported form) in the `tools` of the mark call whose arguments are `list`, each
+    /// paired with `is_navigate`. Plain `navigate()` without `selection` is excluded.
+    pub(super) fn selection_tool_calls(
+        &self,
+        list: Option<&ast::ArgList>,
+    ) -> Vec<(ast::CallExpr, bool)> {
         let tools = named(list, "tools");
         (tools
             .into_iter()
             .flat_map(|tools| tools.syntax().descendants()))
         .filter_map(ast::CallExpr::cast)
-        .filter(|call| {
+        .filter_map(|call| {
             let names = call
                 .path()
                 .and_then(|path| path.names())
                 .unwrap_or_default();
-            self.imported_builtin(&names)
-                .is_some_and(|builtin| builtin.is_tool() && builtin.name == "select")
+            let builtin = self.imported_builtin(&names)?;
+            if !builtin.is_tool() {
+                return None;
+            }
+            if builtin.name == "select" {
+                Some((call, false))
+            } else if builtin.name == "navigate"
+                && named(call.arg_list().as_ref(), "selection").is_some()
+            {
+                Some((call, true))
+            } else {
+                None
+            }
         })
         .collect()
     }
