@@ -623,11 +623,19 @@ impl Pass<'_> {
             return None;
         };
         let names = call.path()?.names()?;
-        if !matches!(names.as_slice(), [name] if name.eq_ignore_ascii_case("rasterize"))
+        let is_geo =
+            matches!(names.as_slice(), [name] if name.eq_ignore_ascii_case("geo_rasterize"));
+        if (!is_geo
+            && !matches!(names.as_slice(), [name] if name.eq_ignore_ascii_case("rasterize")))
             || self.temp_function(&names).is_some()
         {
             return None;
         }
+        let (x_key, y_key) = if is_geo {
+            ("longitude", "latitude")
+        } else {
+            ("x", "y")
+        };
         let mut x_rec = None;
         let mut y_rec = None;
         for arg in call.arg_list()?.arguments() {
@@ -638,9 +646,9 @@ impl Pass<'_> {
                 let Some(expr) = named.expr() else {
                     continue;
                 };
-                if arg_name.eq_ignore_ascii_case("x") {
+                if arg_name.eq_ignore_ascii_case(x_key) {
                     x_rec = self.record_of(&expr, scope);
-                } else if arg_name.eq_ignore_ascii_case("y") {
+                } else if arg_name.eq_ignore_ascii_case(y_key) {
                     y_rec = self.record_of(&expr, scope);
                 }
             }
@@ -649,8 +657,10 @@ impl Pass<'_> {
     }
 
     fn raster_axis_record(&self, col_name: &str, field_name: &str, scope: Scope) -> Option<usize> {
-        let is_x = field_name.eq_ignore_ascii_case("x_domain");
-        let is_y = field_name.eq_ignore_ascii_case("y_domain");
+        let is_x = field_name.eq_ignore_ascii_case("x_domain")
+            || field_name.eq_ignore_ascii_case("longitude_domain");
+        let is_y = field_name.eq_ignore_ascii_case("y_domain")
+            || field_name.eq_ignore_ascii_case("latitude_domain");
         if !is_x && !is_y {
             return None;
         }
@@ -775,7 +785,32 @@ impl Pass<'_> {
         mark: &str,
         scope: Scope,
     ) -> (Expr, Option<String>) {
-        let Some(function) = avenger_chart::functions::channel_function(channel) else {
+        let mark_spec = avenger_chart::functions::mark(mark);
+        let function = avenger_chart::functions::channel_function(channel);
+        let is_direct = match function {
+            None => mark_spec.is_some_and(|m| {
+                m.channels
+                    .iter()
+                    .any(|c| c.name.eq_ignore_ascii_case(channel))
+            }),
+            Some(function) => mark_spec.is_some_and(|m| m.coord.direct_position(function.channel)),
+        };
+        if is_direct {
+            let node = lifting::channel_node(value, channel);
+            let fielded = self.fielded(&node);
+            if let Some(index) = self.record_of(&node, scope) {
+                if self.records[index].null {
+                    return (Expr::Literal(ScalarValue::Null, None), None);
+                }
+                if let (Some(name), Some(field)) = (fielded, self.records[index].field.clone()) {
+                    if !name.eq_ignore_ascii_case(&field) {
+                        return (kind::wrap_selection_field(planned, field), None);
+                    }
+                }
+            }
+            return (planned, None);
+        }
+        let Some(function) = function else {
             return (planned, None);
         };
         let Some(title_at) = (function.options.iter()).position(|option| option.name == "title")
@@ -805,16 +840,6 @@ impl Pass<'_> {
             node = argument;
             title_only = true;
         };
-        // Direct coordinates have no axis to title. Preserve an omitted argument,
-        // but leave explicit scale options for check_records to diagnose if unused.
-        if avenger_chart::functions::mark(mark)
-            .is_some_and(|m| m.coord.direct_position(function.channel))
-        {
-            if !title_only && found.is_ok_and(|index| self.records[index].null) {
-                return (Expr::Literal(ScalarValue::Null, None), None);
-            }
-            return (planned, None);
-        }
         let (inner, mut options) = match (kind::channel_function(&planned), &planned) {
             (Some(own), Expr::ScalarFunction(call)) if own.name == function.name => {
                 let mut options: Vec<Option<Expr>> = (call.args[1..].iter())
@@ -975,6 +1000,9 @@ fn field_of(value: &Expr) -> Option<String> {
 /// The `selection_field` of the planned channel `planned` of a mark, when its channel function
 /// sets one to a string.
 pub(super) fn planned_selection_field(planned: &Expr) -> Option<String> {
+    if let (_, Some(field)) = kind::unwrap_selection_field(planned) {
+        return Some(field.to_string());
+    }
     let function = kind::channel_function(planned)?;
     let Expr::ScalarFunction(call) = planned else {
         return None;

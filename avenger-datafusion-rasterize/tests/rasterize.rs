@@ -783,3 +783,97 @@ async fn temporal_autofit_and_domain_fit_with_aggregate_exprs() {
         vec![0, 0, 0, 1, 1, 1, 1, 0]
     );
 }
+
+#[tokio::test]
+async fn rasterize_geo_scales_wrap_antimeridian_and_filter_poles() {
+    use avenger_scales::scales::geo::{LongitudeScale, MercatorLatScale, MERCATOR_MAX_LAT};
+
+    let ctx = SessionContext::new();
+    let schema = Arc::new(arrow::datatypes::Schema::new(vec![
+        Field::new("lon", DataType::Float64, false),
+        Field::new("lat", DataType::Float64, false),
+    ]));
+    // Points straddling the antimeridian (175° and -175°) plus a polar point (89°).
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(Float64Array::from(vec![175.0, -175.0, 145.0, 0.0])),
+            Arc::new(Float64Array::from(vec![10.0, 10.0, -20.0, 89.0])),
+        ],
+    )
+    .unwrap();
+    let table_name = "geo_pts";
+    ctx.register_batch(table_name, batch).unwrap();
+    let df = ctx.table(table_name).await.unwrap();
+    let input = df.logical_plan().clone();
+
+    // LongitudeScale without explicit `wrap_center` centers on domain midpoint (180.0).
+    let x_dom = list_f64(vec![140.0, 220.0]);
+    let y_dom = list_f64(vec![-MERCATOR_MAX_LAT, MERCATOR_MAX_LAT]);
+    let x_axis =
+        RasterAxis::new(col("lon"), Arc::new(LongitudeScale), lit(4_i64)).with_domain(x_dom);
+    let y_axis =
+        RasterAxis::new(col("lat"), Arc::new(MercatorLatScale), lit(2_i64)).with_domain(y_dom);
+    let plan = Rasterize::new(x_axis)
+        .with_y(y_axis)
+        .aggregate(count(lit(1)).alias("n"))
+        .plan(input.clone())
+        .unwrap();
+    let batches = ctx
+        .execute_logical_plan(plan)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let counts = batches[0]
+        .column(0)
+        .as_list::<i32>()
+        .value(0)
+        .as_primitive::<Int64Type>()
+        .values()
+        .to_vec();
+    // 4 cols over [140, 220] -> [140..160), [160..180), [180..200), [200..220].
+    // 2 rows (top lat >= 0, bottom lat < 0):
+    //   175° -> col 1 top, -175° (wraps to 185°) -> col 2 top, 145° -> col 0 bottom.
+    //   (0°, 89°) is outside MERCATOR_MAX_LAT and excluded.
+    assert_eq!(counts, vec![0, 1, 1, 0, 1, 0, 0, 0]);
+
+    // Auto-fitted MercatorLatScale ignores the polar row (89.0) and stays in [-MERCATOR_MAX_LAT, MERCATOR_MAX_LAT].
+    let fit = RasterAxis::new(col("lat"), Arc::new(MercatorLatScale), lit(4_i64))
+        .domain_fit(input.schema(), col("__s"))
+        .unwrap();
+    let fit_plan = LogicalPlanBuilder::from(input.clone())
+        .aggregate(Vec::<Expr>::new(), vec![fit.summary.alias("__s")])
+        .unwrap()
+        .project(vec![fit.domain.alias("dom")])
+        .unwrap()
+        .build()
+        .unwrap();
+    let fit_batches = ctx
+        .execute_logical_plan(fit_plan)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let fitted = fit_batches[0]
+        .column(0)
+        .as_list::<i32>()
+        .value(0)
+        .as_primitive::<arrow::datatypes::Float64Type>()
+        .values()
+        .to_vec();
+    assert!(
+        (fitted[0] - (-20.0)).abs() < 1e-4 && (fitted[1] - 10.0).abs() < 1e-4,
+        "{fitted:?}"
+    );
+}
+
+fn list_f64(values: Vec<f64>) -> Expr {
+    let arr: arrow::array::ArrayRef = Arc::new(arrow::array::Float64Array::from(values));
+    let field = Arc::new(Field::new_list_field(DataType::Float64, true));
+    let offsets = arrow::buffer::OffsetBuffer::from_lengths([arr.len()]);
+    let list = arrow::array::ListArray::new(field, offsets, arr, None);
+    lit(datafusion::common::ScalarValue::List(Arc::new(list)))
+}

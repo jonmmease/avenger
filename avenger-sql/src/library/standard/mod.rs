@@ -149,6 +149,13 @@ pub const MODULES: &[StandardModule] = &[
         )],
     },
     StandardModule {
+        path: &["avenger", "geo_raster"],
+        family: None,
+        internal: false,
+        text: include_str!("avenger/geo_raster.av.sql"),
+        stylesheets: &[],
+    },
+    StandardModule {
         path: &["avenger", "internal", "widgets"],
         family: None,
         internal: true,

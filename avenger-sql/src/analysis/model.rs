@@ -155,7 +155,9 @@ impl Place {
         if self.kind == PlaceKind::ColumnList {
             return false;
         }
-        if function.name.eq_ignore_ascii_case("rasterize") {
+        if function.name.eq_ignore_ascii_case("rasterize")
+            || function.name.eq_ignore_ascii_case("geo_rasterize")
+        {
             return self.rasterize;
         }
         match (function.family, function.kind) {

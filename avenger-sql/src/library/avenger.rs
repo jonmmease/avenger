@@ -166,7 +166,14 @@ pub(super) fn functions() -> Vec<Function> {
     for marker in [datum(), value()] {
         functions.push(marker.family(Family::Constructor));
     }
-    for transform in [bin(), timeunit(), lump(), impute(), rasterize()] {
+    for transform in [
+        bin(),
+        timeunit(),
+        lump(),
+        impute(),
+        rasterize(),
+        geo_rasterize(),
+    ] {
         functions.push(transform.family(Family::Transform));
     }
     functions.push(agg());
@@ -1619,6 +1626,80 @@ fn rasterize() -> Function {
         "FROM UNNEST([0.5, 0.5, 2.5, 3.5]) AS x |> AGGREGATE rasterize(COUNT(*), x => x, width \
          => 4, x_domain => [0.0, 4.0]) AS r |> SELECT r.width, r.values",
         "width | values\n4 | [2, 0, 1, 1]",
+    )
+}
+
+fn geo_rasterize() -> Function {
+    Function::aggregate(
+        "geo_rasterize",
+        "Bins longitude/latitude rows into a 2D geographic pixel grid and aggregates each cell.",
+    )
+    .without_where()
+    .without_window()
+    .without_group_by()
+    .keeps_scale()
+    .description(
+        "Computes a single aggregate over each pixel cell of an orthogonal geographic projection \
+         grid (`'mercator'`, `'equirectangular'`, `'miller'`, `'cylindrical_equal_area'`, or \
+         `'identity'`) inside `|> AGGREGATE`, composing directly with `GROUP BY`, scalar \
+         aggregates, and additional `geo_rasterize(...)` calls in a single scan. Stores the \
+         coordinate system descriptor in `coord` (`STRUCT<kind STRING, projection STRING, crs \
+         STRING>`). For `'mercator'`, latitudes beyond `±85.051129°` are excluded. Unwrapped \
+         antimeridian domains such as `[140.0, 220.0]` wrap longitudes around the domain \
+         midpoint automatically. Structural type aliases (`GeoRaster`, `GeoRasterCoord`) \
+         live in `avenger.geo_raster`.",
+    )
+    .param(
+        "aggregate",
+        "A direct aggregate expression such as `COUNT(*)` or `AVG(v)`. `DISTINCT` aggregates are \
+         not supported.",
+    )
+    .param(
+        "longitude",
+        "The longitude coordinate expression (in degrees, numeric).",
+    )
+    .param(
+        "latitude",
+        "The latitude coordinate expression (in degrees, numeric).",
+    )
+    .param(
+        "width",
+        "The grid width in pixels (a constant or variable expression, cast to `INT64`).",
+    )
+    .param(
+        "height",
+        "The grid height in pixels (a constant or variable expression, cast to `INT64`).",
+    )
+    .param(
+        "projection",
+        "The orthogonal projection name: `'mercator'` (default), `'equirectangular'`, `'miller'`, \
+         `'cylindrical_equal_area'`, or `'identity'`.",
+    )
+    .param(
+        "longitude_domain",
+        "The horizontal longitude domain `[west, east]` as a two-element numeric `ARRAY` constant \
+         or variable. May unwrap across the antimeridian (e.g. `[140.0, 220.0]`). Auto-fits when \
+         omitted.",
+    )
+    .param(
+        "latitude_domain",
+        "The vertical latitude domain `[south, north]` as a two-element numeric `ARRAY` constant \
+         or variable. Auto-fits when omitted.",
+    )
+    .form(
+        "(aggregate: MEASURE<ANY>, longitude => ANY, latitude => ANY, width => INT64, height => \
+         INT64[, projection => 'mercator' | 'equirectangular' | 'miller' | \
+         'cylindrical_equal_area' | 'identity'][, longitude_domain => ARRAY<ANY>][, \
+         latitude_domain => ARRAY<ANY>]) -> STRUCT<width INT64, height INT64, coord STRUCT<kind \
+         STRING, projection STRING, crs STRING>, longitude_domain ARRAY<FLOAT64>, latitude_domain \
+         ARRAY<FLOAT64>, values ARRAY<ANY>>",
+        planned_by_the_pass,
+    )
+    .example(
+        "FROM UNNEST([STRUCT(175.0 AS lon, 10.0 AS lat), STRUCT(-175.0, 10.0)]) |> AGGREGATE \
+         geo_rasterize(COUNT(*), longitude => lon, latitude => lat, width => 4, height => 2, \
+         longitude_domain => [140.0, 220.0]) AS r |> SELECT r.coord.projection, r.values",
+        "projection | values\n'mercator' | [0, 0, 0, 0, 0, 1, 1, 0]",
     )
 }
 

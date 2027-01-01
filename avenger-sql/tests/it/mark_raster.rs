@@ -301,3 +301,114 @@ async fn sql_rasterize_into_mark_raster() {
     };
     assert_eq!((rgba.width, rgba.height), (2, 2));
 }
+
+#[tokio::test]
+async fn geo_rasterize_to_mark_geo_raster_continuous_and_categorical() {
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("grp", DataType::Utf8, false),
+            Field::new("lon", DataType::Float64, false),
+            Field::new("lat", DataType::Float64, false),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec!["a", "a", "b", "b"])),
+            Arc::new(Float64Array::from(vec![-120.0, -40.0, 40.0, 120.0])),
+            Arc::new(Float64Array::from(vec![-30.0, 20.0, -10.0, 40.0])),
+        ],
+    )
+    .unwrap();
+
+    // 1. Continuous mode with symlog fill scale on Web Mercator.
+    let eval = eval_sql(
+        batch.clone(),
+        "FROM t \
+         |> AGGREGATE geo_rasterize(COUNT(*), longitude => lon, latitude => lat, width => 4, height => 2) AS r \
+         |> AGGREGATE mark_geo_raster(r, fill => fill(r, scale => scale(type => 'symlog')), coord => geo(projection => 'mercator')) AS chart",
+    )
+    .await;
+    let imgs = find_images(&eval.scene);
+    assert_eq!(imgs.len(), 1);
+    let SceneImageSource::Inline(rgba) = imgs[0].image.as_vec(1, None)[0].clone() else {
+        panic!("expected inline image");
+    };
+    assert_eq!((rgba.width, rgba.height), (4, 2));
+
+    // 2. Categorical mode (GROUP BY grp, color => grp, weight => r) blended into a single 4x2 image.
+    let eval_cat = eval_sql(
+        batch,
+        "FROM t \
+         |> AGGREGATE geo_rasterize(COUNT(*), longitude => lon, latitude => lat, width => 4, height => 2, longitude_domain => [-180.0, 180.0], latitude_domain => [-60.0, 60.0]) AS r GROUP BY grp \
+         |> AGGREGATE mark_geo_raster(r, color => grp, weight => r, coord => geo(projection => 'mercator')) AS chart",
+    )
+    .await;
+    let imgs = find_images(&eval_cat.scene);
+    assert_eq!(imgs.len(), 1);
+    let SceneImageSource::Inline(rgba) = imgs[0].image.as_vec(1, None)[0].clone() else {
+        panic!("expected inline image");
+    };
+    assert_eq!((rgba.width, rgba.height), (4, 2));
+}
+
+#[tokio::test]
+async fn direct_channel_selection_field_propagation_and_non_channel_safety() {
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("orig_lon", DataType::Float64, false),
+            Field::new("orig_lat", DataType::Float64, false),
+        ])),
+        vec![
+            Arc::new(Float64Array::from(vec![-100.0, 20.0])),
+            Arc::new(Float64Array::from(vec![10.0, 40.0])),
+        ],
+    )
+    .unwrap();
+    let sql = "DECLARE sel SELECTION;
+IMPORT MODULE avenger.tools.*;
+CREATE COMPONENT geo_pts(
+    INOUT s SELECTION,
+    my_lon FLOAT64,
+    my_lat FLOAT64,
+    is_filled BOOL DEFAULT FALSE NOT AGGREGATE
+)
+BEGIN
+    FROM GROUP ROWS
+    |> AGGREGATE mark_geo_symbol(
+         longitude => my_lon,
+         latitude => my_lat,
+         filled => is_filled,
+         coord => geo(projection => 'mercator'),
+         tools => [select(&s, type => interval(channels => ['longitude', 'latitude']))],
+         id => 'pts'
+       ) AS chart;
+END;
+FROM t
+|> AGGREGATE geo_pts(&sel, orig_lon, orig_lat, is_filled => FALSE) AS chart";
+
+    let ctx = session_with(batch);
+    let batches = mounted::sql(&ctx, sql)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let col = batches[0].column_by_name("chart").expect("chart column");
+    let charts = charts_from_arrow(col, Decode::Auto).unwrap();
+    let chart = charts[0].as_ref().expect("a chart").clone();
+    let resolved = chart.resolve();
+    let layer = resolved
+        .tree
+        .layers
+        .iter()
+        .find(|l| l.identity.name().ends_with("pts"))
+        .expect("pts layer");
+    let lon = layer
+        .mark
+        .encoding(avenger_chart::proto::Channel::Longitude)
+        .expect("longitude encoding");
+    let lat = layer
+        .mark
+        .encoding(avenger_chart::proto::Channel::Latitude)
+        .expect("latitude encoding");
+    assert_eq!(lon.selection_field, "orig_lon");
+    assert_eq!(lat.selection_field, "orig_lat");
+}

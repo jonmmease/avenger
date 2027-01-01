@@ -2909,7 +2909,7 @@ impl Pass<'_> {
         }
         if let Some(names) = ast::CallExpr::cast(node.clone()).and_then(|call| call.path()?.names())
         {
-            if matches!(names.as_slice(), [name] if name.eq_ignore_ascii_case("rasterize"))
+            if matches!(names.as_slice(), [name] if name.eq_ignore_ascii_case("rasterize") || name.eq_ignore_ascii_case("geo_rasterize"))
                 && self.temp_function(&names).is_none()
             {
                 return false;

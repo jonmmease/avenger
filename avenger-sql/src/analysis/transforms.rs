@@ -15,7 +15,12 @@ use avenger_datafusion_transforms::{
     table_function::{constant, ArgAt, ArgError},
 };
 use avenger_scales::scales::{
-    linear::LinearScale, log::LogScale, pow::PowScale, symlog::SymlogScale, time::TimeScale,
+    geo::{LongitudeScale, MercatorLatScale, MillerLatScale, SinLatScale, MERCATOR_MAX_LAT},
+    linear::LinearScale,
+    log::LogScale,
+    pow::PowScale,
+    symlog::SymlogScale,
+    time::TimeScale,
     ScaleImpl,
 };
 use avenger_sql_syntax::{
@@ -28,7 +33,8 @@ use datafusion::{
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
         Column, DFSchema, ScalarValue,
     },
-    logical_expr::{cast, expr::Placeholder, lit, utils::find_aggregate_exprs, Expr},
+    functions_nested::expr_fn::{array_element, make_array},
+    logical_expr::{cast, expr::Placeholder, lit, utils::find_aggregate_exprs, when, Expr},
 };
 
 use super::{
@@ -67,6 +73,50 @@ fn bare_columns(expr: &Expr, category: &Expr) -> Vec<Column> {
         Ok(stripped) => stripped.data.column_refs().into_iter().cloned().collect(),
         Err(_) => Vec::new(),
     }
+}
+
+/// Clamps a 2-element `ARRAY<FLOAT64>` latitude domain expression to `[-limit, limit]`.
+/// Constant literals fold at plan time; runtime expressions clamp via a null-preserving `CASE`.
+fn clamp_lat_domain(d_f64: Expr, list_ty: DataType, limit: f64) -> Expr {
+    if let Ok(ScalarValue::List(list)) = constant(&d_f64) {
+        use datafusion::arrow::array::{Array, Float64Array, ListArray};
+        use datafusion::arrow::buffer::OffsetBuffer;
+        if list.len() == 1 && !list.is_null(0) {
+            let values = list.value(0);
+            if values.len() == 2 {
+                let arr = values
+                    .as_any()
+                    .downcast_ref::<Float64Array>()
+                    .expect("cast to Float64");
+                if !arr.is_null(0) && !arr.is_null(1) {
+                    let clamped = Arc::new(Float64Array::from(vec![
+                        arr.value(0).clamp(-limit, limit),
+                        arr.value(1).clamp(-limit, limit),
+                    ]));
+                    let field = Arc::new(Field::new("item", DataType::Float64, true));
+                    let out = ListArray::new(field, OffsetBuffer::from_lengths([2]), clamped, None);
+                    return lit(ScalarValue::List(Arc::new(out)));
+                }
+            }
+        }
+    }
+    let clamp_elem = |idx: i64| {
+        let elem = array_element(d_f64.clone(), lit(idx));
+        when(elem.clone().lt(lit(-limit)), lit(-limit))
+            .when(elem.clone().gt(lit(limit)), lit(limit))
+            .otherwise(elem)
+            .expect("valid clamp CASE")
+    };
+    let clamped_arr = cast(
+        make_array(vec![clamp_elem(1), clamp_elem(2)]),
+        list_ty.clone(),
+    );
+    when(
+        d_f64.clone().is_null(),
+        cast(lit(ScalarValue::Null), list_ty),
+    )
+    .otherwise(clamped_arr)
+    .expect("valid null-preserving CASE")
 }
 
 /// Whether `ty` is a temporal type (`DATE`, `DATETIME`, or `TIMESTAMP`) that defaults to `'time'`.
@@ -141,6 +191,10 @@ impl ParsedRasterScale {
             "pow" => Arc::new(PowScale),
             "symlog" => Arc::new(SymlogScale),
             "time" => Arc::new(TimeScale),
+            "longitude" => Arc::new(LongitudeScale),
+            "mercator_lat" => Arc::new(MercatorLatScale),
+            "miller_lat" => Arc::new(MillerLatScale),
+            "sin_lat" => Arc::new(SinLatScale),
             other => unreachable!("validated raster scale type: {other}"),
         };
         let mut axis = RasterAxis::new(values, scale, size);
@@ -528,78 +582,8 @@ impl Pass<'_> {
         scope: Scope,
         range: TextRange,
     ) -> Option<Expr> {
-        if scope.raster_cell {
-            self.error(range, "rasterize cannot be nested inside rasterize");
-            return None;
-        }
-        if !scope.aggregates {
-            let message = match scope.clause {
-                super::expr::ARGUMENT => "Aggregations of aggregations are not allowed".to_string(),
-                clause => format!("Aggregate function rasterize not allowed in {clause}"),
-            };
-            self.error(range, message);
-            return None;
-        }
-        if let Some(over) = call.over_clause() {
-            self.error(
-                over.syntax().text_range(),
-                "rasterize does not support an OVER clause",
-            );
-            return None;
-        }
+        self.check_rasterize_call(call, scope, range, "rasterize")?;
         let list = call.arg_list();
-        if let Some(list) = &list {
-            if list.distinct_kw().is_some() {
-                self.error(range, "rasterize does not support DISTINCT");
-                return None;
-            }
-            if list.star_arg().is_some() {
-                self.error(range, "rasterize takes an aggregate expression, not *");
-                return None;
-            }
-            if list.null_treatment().is_some() {
-                self.error(
-                    range,
-                    "IGNORE NULLS and RESPECT NULLS are not supported on rasterize",
-                );
-                return None;
-            }
-            if let Some(condition) = list.call_where() {
-                self.error(
-                    condition.syntax().text_range(),
-                    "rasterize Function does not support WHERE modifier",
-                );
-                return None;
-            }
-            if let Some(order) = list.order_by() {
-                self.error(
-                    order.range(),
-                    "rasterize does not support ORDER BY in arguments",
-                );
-                return None;
-            }
-            if let Some(having) = list.having_clause() {
-                self.error(
-                    having.syntax().text_range(),
-                    "rasterize does not support HAVING MAX or HAVING MIN",
-                );
-                return None;
-            }
-            if let Some(gb) = list.call_group_by() {
-                self.error(
-                    gb.syntax().text_range(),
-                    "rasterize does not support GROUP BY in arguments",
-                );
-                return None;
-            }
-            if let Some(limit) = list.call_limit() {
-                self.error(
-                    limit.range(),
-                    "Aggregate function rasterize does not support LIMIT in arguments",
-                );
-                return None;
-            }
-        }
         let args = self.arguments(list.iter().flat_map(|list| list.arguments()), "rasterize")?;
         let [(agg_ast, agg_range)] = args.positional.as_slice() else {
             self.error(
@@ -659,7 +643,7 @@ impl Pass<'_> {
             ..scope.aggregates()
         };
         let planned_agg = self.expr(agg_ast, agg_scope)?;
-        let cell_aggregate = self.check_raster_aggregate(planned_agg, *agg_range)?;
+        let cell_aggregate = self.check_raster_aggregate(planned_agg, *agg_range, "rasterize")?;
 
         // Analyze axis coordinates, dimensions, domains, and scale specs.
         let row_scope = Scope {
@@ -807,8 +791,488 @@ impl Pass<'_> {
         Some(outer)
     }
 
+    /// Lowers `geo_rasterize(agg, longitude => ..., latitude => ..., width => ..., height => ...[,
+    /// projection => ...][, longitude_domain => ...][, latitude_domain => ...])` into the same
+    /// single-scan `Rasterize` UDAF pipeline using orthogonal geo scales, packing the result as a
+    /// self-describing `GeoRaster` struct carrying `coord`.
+    pub(super) fn geo_rasterize(
+        &mut self,
+        call: &ast::CallExpr,
+        scope: Scope,
+        range: TextRange,
+    ) -> Option<Expr> {
+        self.check_rasterize_call(call, scope, range, "geo_rasterize")?;
+        let list = call.arg_list();
+        let args = self.arguments(
+            list.iter().flat_map(|list| list.arguments()),
+            "geo_rasterize",
+        )?;
+        let [(agg_ast, agg_range)] = args.positional.as_slice() else {
+            self.error(
+                range,
+                "geo_rasterize takes one positional argument, the cell aggregate expression",
+            );
+            return None;
+        };
+        for (name, _, at) in &args.named {
+            if !matches!(
+                name.as_str(),
+                "longitude"
+                    | "latitude"
+                    | "width"
+                    | "height"
+                    | "projection"
+                    | "longitude_domain"
+                    | "latitude_domain"
+            ) {
+                self.error(
+                    *at,
+                    format!("geo_rasterize has no parameter named `{name}`"),
+                );
+                return None;
+            }
+        }
+        let named = |name: &str| args.named.iter().find(|(n, ..)| n == name);
+        let Some((_, lon_ast, _)) = named("longitude") else {
+            self.error(range, "geo_rasterize requires named argument `longitude`");
+            return None;
+        };
+        let Some((_, lat_ast, _)) = named("latitude") else {
+            self.error(range, "geo_rasterize requires named argument `latitude`");
+            return None;
+        };
+        let Some((_, width_ast, _)) = named("width") else {
+            self.error(range, "geo_rasterize requires named argument `width`");
+            return None;
+        };
+        let Some((_, height_ast, _)) = named("height") else {
+            self.error(range, "geo_rasterize requires named argument `height`");
+            return None;
+        };
+
+        // Analyze arg 0 in per-cell aggregate scope.
+        let agg_scope = Scope {
+            clause: "an aggregate of geo_rasterize",
+            windows: false,
+            groups: None,
+            having_inputs: None,
+            marked: false,
+            raster_cell: true,
+            ..scope.aggregates()
+        };
+        let planned_agg = self.expr(agg_ast, agg_scope)?;
+        let cell_aggregate =
+            self.check_raster_aggregate(planned_agg, *agg_range, "geo_rasterize")?;
+
+        let row_scope = Scope {
+            marked: false,
+            raster_cell: false,
+            ..scope.arguments()
+        };
+        let empty = DFSchema::empty();
+        let const_scope = Scope::constant(&empty, "a geo_rasterize option");
+
+        let projection_name: &'static str = match named("projection") {
+            None => "mercator",
+            Some((_, proj_ast, proj_range)) => {
+                let planned = self.expr(proj_ast, const_scope)?;
+                let Ok(value) = constant(&planned) else {
+                    self.error(
+                        *proj_range,
+                        "The `projection` of geo_rasterize must be a constant STRING",
+                    );
+                    return None;
+                };
+                if value.is_null() {
+                    "mercator"
+                } else if let Some(text) = value.try_as_str().flatten() {
+                    match text.to_ascii_lowercase().as_str() {
+                        "mercator" => "mercator",
+                        "equirectangular" => "equirectangular",
+                        "miller" => "miller",
+                        "cylindrical_equal_area" => "cylindrical_equal_area",
+                        "identity" => "identity",
+                        other => {
+                            self.error(
+                                *proj_range,
+                                format!(
+                                    "Unsupported geo_rasterize projection `{other}` (expected \
+                                     'mercator', 'equirectangular', 'miller', \
+                                     'cylindrical_equal_area', or 'identity')"
+                                ),
+                            );
+                            return None;
+                        }
+                    }
+                } else {
+                    self.error(
+                        *proj_range,
+                        format!(
+                            "The `projection` of geo_rasterize must be a STRING; found {}",
+                            types::googlesql_name(&value.data_type())
+                        ),
+                    );
+                    return None;
+                }
+            }
+        };
+
+        let (x_scale_type, y_scale_type, crs): (&'static str, &'static str, Option<&'static str>) =
+            match projection_name {
+                "mercator" => ("longitude", "mercator_lat", Some("EPSG:3857")),
+                "equirectangular" => ("longitude", "linear", Some("OGC:CRS84")),
+                "miller" => ("longitude", "miller_lat", None),
+                "cylindrical_equal_area" => ("longitude", "sin_lat", None),
+                "identity" => ("linear", "linear", None),
+                _ => unreachable!(),
+            };
+
+        let x_scale = ParsedRasterScale {
+            scale_type: x_scale_type,
+            base: None,
+            exponent: None,
+            constant: None,
+        };
+        let y_scale = ParsedRasterScale {
+            scale_type: y_scale_type,
+            base: None,
+            exponent: None,
+            constant: None,
+        };
+
+        let parse_coord_axis = |pass: &mut Pass<'_>,
+                                axis_name: &str,
+                                dim_name: &str,
+                                dom_name: &str,
+                                axis_ast: &ast::Expr,
+                                dim_ast: &ast::Expr,
+                                dom_ast: Option<&ast::Expr>,
+                                scale_type: &str,
+                                clamp_lat: Option<f64>|
+         -> Option<(Expr, Expr, Option<Expr>)> {
+            let axis_range = axis_ast.syntax().text_range();
+            let axis_expr = pass.expr(axis_ast, row_scope)?;
+            let axis_ty = pass.type_of(&axis_expr, row_scope)?;
+            if !axis_ty.is_numeric() && !axis_ty.is_null() {
+                pass.error(
+                    axis_range,
+                    format!(
+                        "The `{axis_name}` of geo_rasterize must be numeric; found {}",
+                        types::googlesql_name(&axis_ty)
+                    ),
+                );
+                return None;
+            }
+            let dim_expr = pass.parse_raster_dim(dim_ast, dim_name, "geo_rasterize")?;
+            let dom_expr = match dom_ast {
+                None => None,
+                Some(d_ast) => match pass.parse_raster_domain(
+                    d_ast,
+                    dom_name,
+                    "geo_rasterize",
+                    axis_name,
+                    &axis_ty,
+                    scale_type,
+                )? {
+                    None => None,
+                    Some(d_expr) => {
+                        let list_ty =
+                            DataType::List(Arc::new(Field::new("item", DataType::Float64, true)));
+                        let mut d_f64 = cast(d_expr, list_ty.clone());
+                        if let Some(limit) = clamp_lat {
+                            d_f64 = clamp_lat_domain(d_f64, list_ty, limit);
+                        }
+                        Some(d_f64)
+                    }
+                },
+            };
+            Some((axis_expr, dim_expr, dom_expr))
+        };
+
+        let clamp_lat = match projection_name {
+            "mercator" => Some(MERCATOR_MAX_LAT),
+            "miller" | "cylindrical_equal_area" => Some(90.0),
+            _ => None,
+        };
+        let (lon_expr, width_expr, lon_domain) = parse_coord_axis(
+            self,
+            "longitude",
+            "width",
+            "longitude_domain",
+            lon_ast,
+            width_ast,
+            named("longitude_domain").map(|(_, e, _)| e),
+            x_scale_type,
+            None,
+        )?;
+        let (lat_expr, height_expr, lat_domain) = parse_coord_axis(
+            self,
+            "latitude",
+            "height",
+            "latitude_domain",
+            lat_ast,
+            height_ast,
+            named("latitude_domain").map(|(_, e, _)| e),
+            y_scale_type,
+            clamp_lat,
+        )?;
+
+        let schema = scope.schema?;
+        if self.raster_domains.is_none() {
+            self.error(
+                range,
+                format!(
+                    "Aggregate function geo_rasterize not allowed in {}",
+                    scope.clause
+                ),
+            );
+            return None;
+        }
+
+        let inner_agg_type = self.type_of(&cell_aggregate, agg_scope)?;
+        let x_axis = x_scale.to_axis(lon_expr.clone(), width_expr.clone(), None);
+        let y_axis = y_scale.to_axis(lat_expr.clone(), height_expr.clone(), None);
+        let lon_domain = match lon_domain {
+            Some(domain) => domain,
+            None => self.raster_domain_placeholder(&lon_expr, &x_scale, &x_axis, schema, range)?,
+        };
+        let lat_domain = match lat_domain {
+            Some(domain) => domain,
+            None => self.raster_domain_placeholder(&lat_expr, &y_scale, &y_axis, schema, range)?,
+        };
+
+        let query = Rasterize::new(x_axis.with_domain(lon_domain.clone()))
+            .with_y(y_axis.with_domain(lat_domain.clone()))
+            .aggregate(cell_aggregate);
+        let mut agg_exprs = match query.aggregate_exprs() {
+            Ok(exprs) => exprs,
+            Err(error) => {
+                self.datafusion_error(range, error);
+                return None;
+            }
+        };
+        let values_expr = agg_exprs.remove(0);
+
+        let coord_expr = Self::constructed_struct(
+            vec![
+                self.string_literal("kind"),
+                self.string_literal("orthogonal"),
+                self.string_literal("projection"),
+                self.string_literal(projection_name),
+                self.string_literal("crs"),
+                lit(ScalarValue::Utf8(crs.map(str::to_string))),
+            ],
+            Vec::new(),
+        );
+        let outer = Self::constructed_struct(
+            vec![
+                self.string_literal("width"),
+                width_expr,
+                self.string_literal("height"),
+                height_expr,
+                self.string_literal("coord"),
+                coord_expr,
+                self.string_literal("longitude_domain"),
+                lon_domain,
+                self.string_literal("latitude_domain"),
+                lat_domain,
+                self.string_literal("values"),
+                values_expr,
+            ],
+            Vec::new(),
+        );
+
+        let result_name = self
+            .type_of(&outer, scope)
+            .map(|ty| types::googlesql_name(&ty))
+            .unwrap_or_else(|| "STRUCT".to_string());
+        let agg_desc = types::googlesql_name(&inner_agg_type);
+        self.model.calls.push(CallForm {
+            range,
+            form: format!(
+                "geo_rasterize(MEASURE<{agg_desc}>, longitude => FLOAT64, latitude => FLOAT64, \
+                 width => INT64, height => INT64) -> {result_name}"
+            )
+            .into(),
+            index: Some(0),
+        });
+        self.record_enum_options("geo_rasterize", &args);
+        Some(outer)
+    }
+
+    /// Validates shared call-level restrictions for `rasterize` and `geo_rasterize`.
+    fn check_rasterize_call(
+        &mut self,
+        call: &ast::CallExpr,
+        scope: Scope,
+        range: TextRange,
+        name: &str,
+    ) -> Option<()> {
+        if scope.raster_cell {
+            self.error(range, format!("{name} cannot be nested inside {name}"));
+            return None;
+        }
+        if !scope.aggregates {
+            let message = match scope.clause {
+                super::expr::ARGUMENT => "Aggregations of aggregations are not allowed".to_string(),
+                clause => format!("Aggregate function {name} not allowed in {clause}"),
+            };
+            self.error(range, message);
+            return None;
+        }
+        if let Some(over) = call.over_clause() {
+            self.error(
+                over.syntax().text_range(),
+                format!("{name} does not support an OVER clause"),
+            );
+            return None;
+        }
+        if let Some(list) = call.arg_list() {
+            if list.distinct_kw().is_some() {
+                self.error(range, format!("{name} does not support DISTINCT"));
+                return None;
+            }
+            if list.star_arg().is_some() {
+                self.error(
+                    range,
+                    format!("{name} takes an aggregate expression, not *"),
+                );
+                return None;
+            }
+            if list.null_treatment().is_some() {
+                self.error(
+                    range,
+                    format!("IGNORE NULLS and RESPECT NULLS are not supported on {name}"),
+                );
+                return None;
+            }
+            if let Some(condition) = list.call_where() {
+                self.error(
+                    condition.syntax().text_range(),
+                    format!("{name} Function does not support WHERE modifier"),
+                );
+                return None;
+            }
+            if let Some(order) = list.order_by() {
+                self.error(
+                    order.range(),
+                    format!("{name} does not support ORDER BY in arguments"),
+                );
+                return None;
+            }
+            if let Some(having) = list.having_clause() {
+                self.error(
+                    having.syntax().text_range(),
+                    format!("{name} does not support HAVING MAX or HAVING MIN"),
+                );
+                return None;
+            }
+            if let Some(gb) = list.call_group_by() {
+                self.error(
+                    gb.syntax().text_range(),
+                    format!("{name} does not support GROUP BY in arguments"),
+                );
+                return None;
+            }
+            if let Some(limit) = list.call_limit() {
+                self.error(
+                    limit.range(),
+                    format!("Aggregate function {name} does not support LIMIT in arguments"),
+                );
+                return None;
+            }
+        }
+        Some(())
+    }
+
+    /// Parses and validates a pixel dimension (`width` / `height`) for `rasterize` or
+    /// `geo_rasterize`, casting non-`INT64` numerics to `INT64`.
+    fn parse_raster_dim(
+        &mut self,
+        dim_ast: &ast::Expr,
+        dim_name: &str,
+        fn_name: &str,
+    ) -> Option<Expr> {
+        let empty = DFSchema::empty();
+        let const_scope = Scope::constant(&empty, "a rasterize option");
+        let dim_range = dim_ast.syntax().text_range();
+        let dim_expr = self.expr(dim_ast, const_scope)?;
+        let dim_ty = self.type_of(&dim_expr, const_scope)?;
+        if !dim_ty.is_numeric() && !dim_ty.is_null() {
+            self.error(
+                dim_range,
+                format!(
+                    "The `{dim_name}` of {fn_name} must be an integer or NULL; found {}",
+                    types::googlesql_name(&dim_ty)
+                ),
+            );
+            return None;
+        }
+        Some(if dim_ty == DataType::Int64 {
+            dim_expr
+        } else {
+            cast(dim_expr, DataType::Int64)
+        })
+    }
+
+    /// Parses and validates an explicit domain `ARRAY` for `rasterize` or `geo_rasterize`.
+    /// Returns `Some(None)` when the argument evaluates to `NULL`.
+    fn parse_raster_domain(
+        &mut self,
+        dom_ast: &ast::Expr,
+        domain_name: &str,
+        fn_name: &str,
+        axis_name: &str,
+        axis_ty: &DataType,
+        scale_type: &str,
+    ) -> Option<Option<Expr>> {
+        let empty = DFSchema::empty();
+        let const_scope = Scope::constant(&empty, "a rasterize option");
+        let dom_range = dom_ast.syntax().text_range();
+        let dom_expr = self.expr(dom_ast, const_scope)?;
+        let dom_ty = self.type_of(&dom_expr, const_scope)?;
+        if dom_ty.is_null() {
+            return Some(None);
+        }
+        let DataType::List(elem_field) = dom_ty else {
+            self.error(
+                dom_range,
+                format!(
+                    "The `{domain_name}` of {fn_name} must be an ARRAY; found {}",
+                    types::googlesql_name(&dom_ty)
+                ),
+            );
+            return None;
+        };
+        let elem_ty = elem_field.data_type();
+        if scale_type == "time" {
+            if !elem_ty.is_null() && !axis_ty.is_null() && elem_ty != axis_ty {
+                self.error(
+                    dom_range,
+                    format!(
+                        "The `{domain_name}` elements must match `{axis_name}` ({}); found {}",
+                        types::googlesql_name(axis_ty),
+                        types::googlesql_name(elem_ty)
+                    ),
+                );
+                return None;
+            }
+        } else if !elem_ty.is_numeric() && !elem_ty.is_null() {
+            self.error(
+                dom_range,
+                format!(
+                    "The `{domain_name}` of {fn_name} with a '{scale_type}' scale must be a \
+                     numeric ARRAY; found ARRAY<{}>",
+                    types::googlesql_name(elem_ty)
+                ),
+            );
+            return None;
+        }
+        Some(Some(dom_expr))
+    }
+
     /// Validates that `expr` is a direct aggregate function eligible for per-cell rasterization.
-    fn check_raster_aggregate(&mut self, expr: Expr, at: TextRange) -> Option<Expr> {
+    fn check_raster_aggregate(&mut self, expr: Expr, at: TextRange, name: &str) -> Option<Expr> {
         let mut unaliased = &expr;
         while let Expr::Alias(alias) = unaliased {
             unaliased = alias.expr.as_ref();
@@ -816,12 +1280,12 @@ impl Pass<'_> {
         let Expr::AggregateFunction(agg) = unaliased else {
             self.error(
                 at,
-                "rasterize takes a direct aggregate function, such as COUNT(*) or AVG(v)",
+                format!("{name} takes a direct aggregate function, such as COUNT(*) or AVG(v)"),
             );
             return None;
         };
         if agg.params.distinct {
-            self.error(at, "rasterize aggregates do not support DISTINCT");
+            self.error(at, format!("{name} aggregates do not support DISTINCT"));
             return None;
         }
         let sensitivity = agg.func.order_sensitivity();
@@ -914,26 +1378,7 @@ impl Pass<'_> {
         let axis_expr = self.expr(axis_ast, row_scope)?;
         let axis_ty = self.type_of(&axis_expr, row_scope)?;
 
-        let empty = DFSchema::empty();
-        let const_scope = Scope::constant(&empty, "a rasterize option");
-        let dim_range = dim_ast.syntax().text_range();
-        let dim_expr = self.expr(dim_ast, const_scope)?;
-        let dim_ty = self.type_of(&dim_expr, const_scope)?;
-        if !dim_ty.is_numeric() && !dim_ty.is_null() {
-            self.error(
-                dim_range,
-                format!(
-                    "The `{dim_name}` of rasterize must be an integer or NULL; found {}",
-                    types::googlesql_name(&dim_ty)
-                ),
-            );
-            return None;
-        }
-        let dim_expr = if dim_ty == DataType::Int64 {
-            dim_expr
-        } else {
-            cast(dim_expr, DataType::Int64)
-        };
+        let dim_expr = self.parse_raster_dim(dim_ast, dim_name, "rasterize")?;
 
         let (carried_scale, carried_domain) =
             self.carried_raster_axis_scale(axis_ast, &axis_ty, row_scope);
@@ -969,59 +1414,22 @@ impl Pass<'_> {
         }
 
         let domain = match (domain_ast, carried_domain) {
-            (Some(dom_ast), carried_dom) => {
-                let dom_range = dom_ast.syntax().text_range();
-                let dom_expr = self.expr(dom_ast, const_scope)?;
-                let dom_ty = self.type_of(&dom_expr, const_scope)?;
-                if dom_ty.is_null() {
-                    carried_dom
-                } else {
-                    let DataType::List(elem_field) = dom_ty else {
-                        self.error(
-                            dom_range,
-                            format!(
-                                "The `{domain_name}` of rasterize must be an ARRAY; found {}",
-                                types::googlesql_name(&dom_ty)
-                            ),
-                        );
-                        return None;
-                    };
-                    let elem_ty = elem_field.data_type();
-                    if scale.scale_type == "time" {
-                        if !elem_ty.is_null() && !axis_ty.is_null() && elem_ty != &axis_ty {
-                            self.error(
-                                dom_range,
-                                format!(
-                                    "The `{domain_name}` elements must match `{axis_name}` ({}); \
-                                     found {}",
-                                    types::googlesql_name(&axis_ty),
-                                    types::googlesql_name(elem_ty)
-                                ),
-                            );
-                            return None;
-                        }
-                    } else if !elem_ty.is_numeric() && !elem_ty.is_null() {
-                        self.error(
-                            dom_range,
-                            format!(
-                                "The `{domain_name}` of rasterize with a '{}' scale must be a \
-                                 numeric ARRAY; found ARRAY<{}>",
-                                scale.scale_type,
-                                types::googlesql_name(elem_ty)
-                            ),
-                        );
-                        return None;
-                    }
-                    match carried_dom {
-                        Some(fallback) => {
-                            Some(datafusion::functions::core::expr_fn::coalesce(vec![
-                                dom_expr, fallback,
-                            ]))
-                        }
-                        None => Some(dom_expr),
-                    }
-                }
-            }
+            (Some(dom_ast), carried_dom) => match self.parse_raster_domain(
+                dom_ast,
+                domain_name,
+                "rasterize",
+                axis_name,
+                &axis_ty,
+                scale.scale_type,
+            )? {
+                None => carried_dom,
+                Some(dom_expr) => match carried_dom {
+                    Some(fallback) => Some(datafusion::functions::core::expr_fn::coalesce(vec![
+                        dom_expr, fallback,
+                    ])),
+                    None => Some(dom_expr),
+                },
+            },
             (None, Some(carried_dom)) => Some(carried_dom),
             (None, None) => None,
         };

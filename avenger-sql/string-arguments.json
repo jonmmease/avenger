@@ -296,6 +296,15 @@
           "name": "title"
         }
       ],
+      "function": "mark_geo_raster"
+    },
+    {
+      "arguments": [
+        {
+          "language": "avenger-typst",
+          "name": "title"
+        }
+      ],
       "function": "mark_geo_rule"
     },
     {
@@ -606,6 +615,10 @@
         },
         {
           "argument": "title",
+          "function": "mark_geo_raster"
+        },
+        {
+          "argument": "title",
           "function": "mark_geo_rule"
         },
         {
@@ -890,6 +903,10 @@
         {
           "argument": "title",
           "function": "mark_geo_path"
+        },
+        {
+          "argument": "title",
+          "function": "mark_geo_raster"
         },
         {
           "argument": "title",

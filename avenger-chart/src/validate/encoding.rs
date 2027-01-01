@@ -196,7 +196,7 @@ impl Checker<'_> {
             )?;
         }
         if mark.mark_type() == MarkType::Raster {
-            validate_raster(mark, table, &mark_path)?;
+            validate_raster(mark, layer.kind(), table, &mark_path)?;
         }
         if mark.mark_type() == MarkType::Rect {
             if layer.kind() == CoordKind::Canvas {
@@ -456,14 +456,23 @@ impl Checker<'_> {
         if channel == Channel::Raster {
             let ok = match value {
                 encoding::Kind::DirectField(name) | encoding::Kind::ScaledField(name) => {
-                    raster::is_raster_2d(column(table, name, path)?.data_type())
+                    let dt = column(table, name, path)?.data_type();
+                    match kind {
+                        CoordKind::Geo => raster::is_geo_raster(dt),
+                        _ => raster::is_raster_2d(dt),
+                    }
                 }
                 _ => false,
             };
             if !ok {
                 return Err(fail(
                     path,
-                    "a `raster` encoding must be a column of Raster2D structs",
+                    match kind {
+                        CoordKind::Geo => {
+                            "a `raster` encoding on a geo plot must be a column of GeoRaster structs"
+                        }
+                        _ => "a `raster` encoding must be a column of Raster2D structs",
+                    },
                 ));
             }
         }
@@ -1440,22 +1449,44 @@ impl TextProps<'_> {
 /// Checks that a `RasterMark` has grid geometry (either a `Raster2D` column or explicit `x`, `x2`,
 /// `y`, `y2`, `width`, `height`) and at least one grid-valued (`List` or `Raster2D`) encoding on
 /// `fill`, `color`, or `opacity`.
-fn validate_raster(mark: &dyn MarkMessage, table: &RecordBatch, path: &str) -> Result<()> {
+fn validate_raster(
+    mark: &dyn MarkMessage,
+    kind: CoordKind,
+    table: &RecordBatch,
+    path: &str,
+) -> Result<()> {
     let has_raster_source = raster::grid_source_field(mark, table).is_some();
     if !has_raster_source {
-        for ch in [
-            Channel::X,
-            Channel::X2,
-            Channel::Y,
-            Channel::Y2,
-            Channel::Width,
-            Channel::Height,
-        ] {
+        let required = if kind == CoordKind::Geo {
+            [
+                Channel::Longitude,
+                Channel::Longitude2,
+                Channel::Latitude,
+                Channel::Latitude2,
+                Channel::Width,
+                Channel::Height,
+            ]
+        } else {
+            [
+                Channel::X,
+                Channel::X2,
+                Channel::Y,
+                Channel::Y2,
+                Channel::Width,
+                Channel::Height,
+            ]
+        };
+        let label = if kind == CoordKind::Geo {
+            "GeoRaster"
+        } else {
+            "Raster2D"
+        };
+        for ch in required {
             if mark.encoding(ch).is_none() {
                 return Err(fail(
                     path,
                     format!(
-                        "a raster mark without a Raster2D column requires `{}`",
+                        "a raster mark without a {label} column requires `{}`",
                         ch.field_name()
                     ),
                 ));
@@ -1471,8 +1502,8 @@ fn validate_raster(mark: &dyn MarkMessage, table: &RecordBatch, path: &str) -> R
     if !has_grid_data {
         return Err(fail(
             path,
-            "a raster mark requires a grid column (a list or Raster2D) on `fill`, `color`, or \
-             `weight`",
+            "a raster mark requires a grid column (a list or Raster2D/GeoRaster) on `fill`, \
+             `color`, or `weight`",
         ));
     }
     if mark

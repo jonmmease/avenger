@@ -579,7 +579,67 @@ pub(crate) struct CachedGeoSymbolLayer {
     selection_revision: u64,
 }
 
+/// How a `GeoRasterMark` places its shaded texture onto the target geo plot.
+pub(crate) enum GeoRasterPlacement {
+    /// Raster projection matches the plot's orthogonal projection (unrotated cylindrical or
+    /// planar): emit a pixel-aligned `SceneImageMark` (splitting horizontally into 2 cropped
+    /// images if straddling the antimeridian cut under `PanMode::Longitude`).
+    DirectOrthogonal {
+        scales: Box<[avenger_scales::scales::ConfiguredScale; 2]>,
+        wrap_center_deg: Option<f64>,
+    },
+    /// Raster projection differs from the plot projection, or the plot is non-orthogonal/rotated.
+    /// Stage 5 fills this arm using `avenger_geo::tiles::TileMesher` + `SceneMeshImageMark`.
+    Reproject { source_projection: String },
+}
+
+fn orthogonal_projection_name(kind: avenger_geo::OrthogonalProjectionKind) -> &'static str {
+    use avenger_geo::OrthogonalProjectionKind;
+    match kind {
+        OrthogonalProjectionKind::Equirectangular => "equirectangular",
+        OrthogonalProjectionKind::Mercator => "mercator",
+        OrthogonalProjectionKind::Miller => "miller",
+        OrthogonalProjectionKind::CylindricalEqualArea { .. } => "cylindrical_equal_area",
+    }
+}
+
 impl GeoFit {
+    /// Resolves whether a geo raster with optional `coord` can render via direct orthogonal
+    /// placement or requires reprojection.
+    pub(crate) fn raster_placement(
+        &self,
+        coord: Option<&avenger_chart::raster::GeoRasterCoordInfo>,
+    ) -> GeoRasterPlacement {
+        let Some(ortho) = self.projection.projector().orthogonal() else {
+            return GeoRasterPlacement::Reproject {
+                source_projection: coord
+                    .map(|c| c.projection.clone())
+                    .unwrap_or_else(|| "unspecified".to_string()),
+            };
+        };
+        let (plot_proj, wrap_center_deg) = match ortho.surface {
+            avenger_geo::OrthogonalSurface::Spherical {
+                kind,
+                rotate_lon_deg,
+            } => (orthogonal_projection_name(kind), Some(-rotate_lon_deg)),
+            avenger_geo::OrthogonalSurface::Planar { .. } => ("identity", None),
+        };
+        let matches_plot = match coord {
+            None => true,
+            Some(c) => c.kind == "orthogonal" && c.projection == plot_proj,
+        };
+        if matches_plot {
+            GeoRasterPlacement::DirectOrthogonal {
+                scales: Box::new(avenger_coords::orthogonal_geo_scales(&ortho, self.size)),
+                wrap_center_deg,
+            }
+        } else {
+            GeoRasterPlacement::Reproject {
+                source_projection: coord.map(|c| c.projection.clone()).unwrap_or_default(),
+            }
+        }
+    }
+
     /// Whether the plot clips its marks to its rectangle, because it fits a box or its data, or
     /// its graticule labels the rectangle.
     pub(crate) fn clip(&self) -> bool {
@@ -771,6 +831,335 @@ pub(crate) fn symbols_cached(
     }])
 }
 
+fn read_raster_bound(rows: &LayerRows, ch: Channel) -> Result<Vec<Option<f64>>> {
+    let Some(bits) =
+        crate::raster::raster_bound_bits(rows.chart, rows.mark, &rows.table, false, ch)?
+    else {
+        return Ok(vec![None; rows.len()]);
+    };
+    Ok(bits
+        .into_iter()
+        .map(|b| b.map(f64::from_bits).filter(|v| v.is_finite()))
+        .collect())
+}
+
+fn reflect_y_scale(
+    scale: &avenger_scales::scales::ConfiguredScale,
+    top: f32,
+    h: f32,
+) -> avenger_scales::scales::ConfiguredScale {
+    use arrow::array::Float64Array;
+    let (r0, r1) = scale.config.numeric_interval_range().unwrap_or((0.0, 0.0));
+    let sum = 2.0 * f64::from(top) + f64::from(h);
+    let mut options = scale.config.options.clone();
+    if let Some(off) = options.get("range_offset").and_then(|s| s.as_f64().ok()) {
+        options.insert("range_offset".to_string(), (-off).into());
+    }
+    avenger_scales::scales::ConfiguredScale {
+        scale_impl: scale.scale_impl.clone(),
+        config: avenger_scales::scales::ScaleConfig {
+            range: Arc::new(Float64Array::from(vec![sum - r0, sum - r1])),
+            options,
+            ..scale.config.clone()
+        },
+    }
+}
+
+/// Evaluate, shade/cache, mask, and place a `GeoRasterMark` onto a geo plot.
+pub(crate) fn rasters_cached(
+    rows: &LayerRows,
+    spec: &proto::GeoRasterMark,
+    fit: &GeoFit,
+    cache: &mut Option<crate::raster::CachedRasterLayer>,
+    carry: &mut std::collections::HashMap<u64, Vec<crate::raster::CachedRaster>>,
+    selections: crate::raster::RasterSelections<'_>,
+) -> Result<Vec<Drawn>> {
+    use arrow::array::Float64Array;
+    use avenger_image::RgbaImage;
+    use avenger_scales::scales::geo::wrap_degrees;
+    use avenger_scenegraph::marks::image::SceneImageSource;
+
+    let len = rows.len();
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+
+    let mut source_coord: Option<avenger_chart::raster::GeoRasterCoordInfo> = None;
+    if let Some(col) = avenger_chart::raster::grid_source_field(rows.mark, &rows.table)
+        .and_then(|name| rows.column(&name))
+    {
+        for r in 0..col.len() {
+            if let Some(info) = avenger_chart::raster::geo_raster_coord(&col, r) {
+                match &source_coord {
+                    None => source_coord = Some(info),
+                    Some(first)
+                        if first.kind == info.kind && first.projection == info.projection => {}
+                    Some(first) => {
+                        return Err(crate::EvalError::Unsupported(format!(
+                            "mixed geo raster projections in one layer (`{}` vs `{}`) are not \
+                             supported",
+                            first.projection, info.projection
+                        )));
+                    }
+                }
+            }
+        }
+    }
+
+    let (scales, wrap_center_deg) = match fit.raster_placement(source_coord.as_ref()) {
+        GeoRasterPlacement::DirectOrthogonal {
+            scales,
+            wrap_center_deg,
+        } => (*scales, wrap_center_deg),
+        GeoRasterPlacement::Reproject { source_projection } => {
+            return Err(crate::EvalError::Unsupported(format!(
+                "cross-projection geo raster reprojection (source `{source_projection}`) is not \
+                 yet supported; render on the matching unrotated orthogonal projection"
+            )));
+        }
+    };
+
+    let [x_scale, y_scale] = scales;
+    let lon0_vec = read_raster_bound(rows, Channel::Longitude)?;
+    let lon1_vec = read_raster_bound(rows, Channel::Longitude2)?;
+    let lat0_vec = read_raster_bound(rows, Channel::Latitude)?;
+    let lat1_vec = read_raster_bound(rows, Channel::Latitude2)?;
+
+    let (cached, base_opacity, arm_values) = crate::raster::prepare_shaded_rasters(
+        rows,
+        crate::raster::RasterSpec::from_geo(spec),
+        cache,
+        carry,
+    )?;
+    let opacity_enc = rows.encoding(Channel::Opacity);
+    let opacity_ctx = crate::raster::RasterOpacityContext::new(
+        rows,
+        selections.states,
+        selections.owners,
+        selections.sources,
+        selections.path,
+        Channel::Longitude,
+        Channel::Latitude,
+    )?;
+
+    let to_f32_scalar = |s: &avenger_scales::scales::ConfiguredScale, v: f64| -> Option<f32> {
+        let arr: ArrayRef = Arc::new(Float64Array::from(vec![v]));
+        let out = s.scale(&arr).ok()?;
+        let f = out.as_primitive::<Float32Type>();
+        f.is_valid(0).then(|| f.value(0))
+    };
+
+    let [range_x0, range_x1] = [
+        x_scale
+            .config
+            .numeric_interval_range()
+            .map(|(a, _)| a)
+            .unwrap_or(0.0),
+        x_scale
+            .config
+            .numeric_interval_range()
+            .map(|(_, b)| b)
+            .unwrap_or(f64::from(fit.size[0])),
+    ];
+    let (dom_x0, dom_x1) = x_scale
+        .config
+        .numeric_interval_domain()
+        .unwrap_or((-180.0, 180.0));
+    let x_slope = if dom_x1 != dom_x0 {
+        (range_x1 - range_x0) / (dom_x1 - dom_x0)
+    } else {
+        0.0
+    };
+    let period_px = (x_slope * 360.0).abs();
+
+    let mut out_images: Vec<SceneImageSource> = Vec::with_capacity(cached.len());
+    let mut out_left: Vec<f32> = Vec::with_capacity(cached.len());
+    let mut out_top: Vec<f32> = Vec::with_capacity(cached.len());
+    let mut out_w: Vec<f32> = Vec::with_capacity(cached.len());
+    let mut out_h: Vec<f32> = Vec::with_capacity(cached.len());
+    let mut out_rows: Vec<u32> = Vec::with_capacity(cached.len());
+
+    let flip_vertical = |img: &RgbaImage| -> Arc<RgbaImage> {
+        let (w, h) = (img.width as usize, img.height as usize);
+        let row_bytes = w * 4;
+        let mut flipped = vec![0u8; img.data.len()];
+        for r in 0..h {
+            let src = r * row_bytes;
+            let dst = (h - 1 - r) * row_bytes;
+            flipped[dst..dst + row_bytes].copy_from_slice(&img.data[src..src + row_bytes]);
+        }
+        Arc::new(RgbaImage {
+            width: img.width,
+            height: img.height,
+            data: flipped,
+        })
+    };
+
+    let crop_horizontal = |img: &RgbaImage, c0: usize, c1: usize| -> Arc<RgbaImage> {
+        let (w, h) = (img.width as usize, img.height as usize);
+        let cw = c1.saturating_sub(c0);
+        let mut out = vec![0u8; cw * h * 4];
+        for r in 0..h {
+            let src = (r * w + c0) * 4;
+            let dst = r * cw * 4;
+            out[dst..dst + cw * 4].copy_from_slice(&img.data[src..src + cw * 4]);
+        }
+        Arc::new(RgbaImage {
+            width: cw as u32,
+            height: img.height,
+            data: out,
+        })
+    };
+
+    for entry in cached {
+        let row = entry.row as usize;
+        let (Some(lon0), Some(lon1), Some(lat0), Some(lat1)) =
+            (lon0_vec[row], lon1_vec[row], lat0_vec[row], lat1_vec[row])
+        else {
+            continue;
+        };
+        let (lon_lo, lon_hi) = if lon0 <= lon1 {
+            (lon0, lon1)
+        } else {
+            (lon1, lon0)
+        };
+        // Preserve domain orientation: `Rasterize` always places `domain[1]` (`lat1`) at row 0
+        // and `domain[0]` (`lat0`) at row `h - 1`.
+        let (Some(py0), Some(py1)) = (to_f32_scalar(&y_scale, lat0), to_f32_scalar(&y_scale, lat1))
+        else {
+            continue;
+        };
+        if !py0.is_finite() || !py1.is_finite() {
+            continue;
+        }
+        let top = py0.min(py1);
+        let h = (py1 - py0).abs();
+        if h <= 0.0 {
+            continue;
+        }
+        let needs_vflip = py1 > py0;
+        let fallback = crate::raster::row_fallback_opacity(base_opacity.as_ref(), row);
+
+        let (u0_f64, total_w_f64, mask_x_scale) = match wrap_center_deg {
+            None => {
+                let (Some(px0), Some(px1)) = (
+                    to_f32_scalar(&x_scale, lon_lo),
+                    to_f32_scalar(&x_scale, lon_hi),
+                ) else {
+                    continue;
+                };
+                if !px0.is_finite() || !px1.is_finite() {
+                    continue;
+                }
+                let left = f64::from(px0.min(px1));
+                let w = f64::from((px1 - px0).abs());
+                (left, w, x_scale.clone())
+            }
+            Some(wc) => {
+                let span_deg = (lon_hi - lon_lo).min(360.0);
+                if span_deg <= 0.0 || x_slope == 0.0 {
+                    continue;
+                }
+                let mid_lon = wc + wrap_degrees(0.5 * (lon_lo + lon_hi) - wc);
+                let u_mid = range_x0 + x_slope * (mid_lon - dom_x0);
+                let total_w = (span_deg * x_slope).abs();
+                let u0 = u_mid - 0.5 * total_w;
+                let local_scale = avenger_scales::scales::geo::LongitudeScale::configured_wrapped(
+                    (lon_lo, lon_hi),
+                    (u0, u0 + total_w),
+                    0.5 * (lon_lo + lon_hi),
+                );
+                (u0, total_w, local_scale)
+            }
+        };
+        if total_w_f64 <= 0.0 {
+            continue;
+        }
+
+        // Apply the opacity mask in the unflipped buffer's latitude orientation before flipping
+        // both RGB and alpha together.
+        let reflected_y;
+        let mask_y_scale = if needs_vflip {
+            reflected_y = reflect_y_scale(&y_scale, top, h);
+            &reflected_y
+        } else {
+            &y_scale
+        };
+        let Some(mut image) = opacity_ctx.apply_opacity(
+            entry,
+            opacity_enc,
+            fallback,
+            &arm_values,
+            row,
+            crate::raster::ScreenRect {
+                left: u0_f64 as f32,
+                top,
+                w: total_w_f64 as f32,
+                h,
+            },
+            Some(&mask_x_scale),
+            Some(mask_y_scale),
+            rows,
+            selections.warnings,
+        )?
+        else {
+            continue;
+        };
+
+        if needs_vflip {
+            image = flip_vertical(&image);
+        }
+
+        let mut push_quad = |img: Arc<RgbaImage>, left: f64, width: f64| {
+            out_images.push(SceneImageSource::Inline(img));
+            out_left.push(left as f32);
+            out_top.push(top);
+            out_w.push(width as f32);
+            out_h.push(h);
+            out_rows.push(entry.row);
+        };
+
+        let split_cut = match wrap_center_deg {
+            Some(wc) if period_px > 0.0 && image.width >= 2 => {
+                let wrap_center_px = range_x0 + x_slope * (wc - dom_x0);
+                let cut_lo = wrap_center_px - 0.5 * period_px;
+                let cut_hi = wrap_center_px + 0.5 * period_px;
+                let u1_f64 = u0_f64 + total_w_f64;
+                if u0_f64 < cut_lo - 1e-3 && u1_f64 > cut_lo + 1e-3 {
+                    Some((cut_lo, period_px, 0.0))
+                } else if u0_f64 < cut_hi - 1e-3 && u1_f64 > cut_hi + 1e-3 {
+                    Some((cut_hi, 0.0, -period_px))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some((cut, left_shift, right_shift)) = split_cut {
+            let img_w = image.width as usize;
+            let frac = (cut - u0_f64) / total_w_f64;
+            let split = ((frac * img_w as f64).round() as usize).clamp(1, img_w - 1);
+            let left_w = total_w_f64 * (split as f64 / img_w as f64);
+            let right_w = total_w_f64 - left_w;
+            let split_x = u0_f64 + left_w;
+            push_quad(
+                crop_horizontal(&image, 0, split),
+                u0_f64 + left_shift,
+                left_w,
+            );
+            push_quad(
+                crop_horizontal(&image, split, img_w),
+                split_x + right_shift,
+                right_w,
+            );
+        } else {
+            push_quad(image, u0_f64, total_w_f64);
+        }
+    }
+
+    crate::raster::finish_raster_images(rows, out_images, out_left, out_top, out_w, out_h, out_rows)
+}
+
 /// The scene marks of a layer of a geo plot, whose mark is `mark`, in the plot fitted at its size,
 /// with the projected places of a mark at places from [`GeoFit::locate`].
 pub(crate) fn marks(
@@ -823,6 +1212,7 @@ pub(crate) fn marks(
         }
         Mark::Rule(rule) => rules(rows, fit, canvas(rule.route))?,
         Mark::Shape(_) => shapes_of(rows, fit)?,
+        Mark::Raster(_) => unreachable!("GeoRasterMark routes through geo::rasters_cached"),
     })
 }
 
@@ -1303,6 +1693,30 @@ fn layer_summary(projection: &Projection, rows: &LayerRows) -> Result<FitSummary
     let summarize = |geometry: &Geometry<f64>| projection.summarize(geometry).map_err(geo_error);
     if rows.mark.mark_type() == MarkType::Shape {
         return (projection.summarize_geometry(geometry(rows)?.as_ref())).map_err(geo_error);
+    }
+    if rows.mark.mark_type() == MarkType::Raster {
+        let lon0 = read_raster_bound(rows, Channel::Longitude)?;
+        let lon1 = read_raster_bound(rows, Channel::Longitude2)?;
+        let lat0 = read_raster_bound(rows, Channel::Latitude)?;
+        let lat1 = read_raster_bound(rows, Channel::Latitude2)?;
+        let mut pts = Vec::with_capacity(rows.len() * 8);
+        for row in 0..rows.len() {
+            if let (Some(w), Some(e), Some(s), Some(n)) =
+                (lon0[row], lon1[row], lat0[row], lat1[row])
+            {
+                let mid_lon = 0.5 * (w + e);
+                let mid_lat = 0.5 * (s + n);
+                pts.push((w, s));
+                pts.push((w, n));
+                pts.push((e, s));
+                pts.push((e, n));
+                pts.push((mid_lon, s));
+                pts.push((mid_lon, n));
+                pts.push((w, mid_lat));
+                pts.push((e, mid_lat));
+            }
+        }
+        return summarize(&Geometry::MultiPoint(MultiPoint::from(pts)));
     }
     let Some((lon, lat)) = places(rows)? else {
         return Ok(FitSummary::default());

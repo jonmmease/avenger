@@ -76,10 +76,11 @@ fn mark(mark: &mut dyn MarkMessage, table: Option<&RecordBatch>, values: &[Array
 fn infer_raster_mark(
     mark: &mut dyn MarkMessage,
     transpose: bool,
+    is_geo: bool,
     table: Option<&RecordBatch>,
     values: &[ArrayRef],
 ) {
-    raster_defaults(mark, table, transpose);
+    raster_defaults(mark, table, transpose, is_geo);
     let kind = mark.kind();
     infer_channel_scales(mark, table, values, MarkType::Raster, kind, transpose);
 }
@@ -147,37 +148,62 @@ fn infer_channel_scales(
     }
 }
 
-fn raster_defaults(mark: &mut dyn MarkMessage, table: Option<&RecordBatch>, transpose: bool) {
+fn raster_defaults(
+    mark: &mut dyn MarkMessage,
+    table: Option<&RecordBatch>,
+    transpose: bool,
+    is_geo: bool,
+) {
     let Some(table) = table else { return };
+    let pairs = if is_geo {
+        [
+            (Channel::Longitude, Channel::Longitude2),
+            (Channel::Latitude, Channel::Latitude2),
+        ]
+    } else {
+        [(Channel::X, Channel::X2), (Channel::Y, Channel::Y2)]
+    };
     let source = raster::grid_source_field(mark, table);
     if let Some(source_name) = &source {
         let source_col = table.column_by_name(source_name).cloned();
+        let make_pos_kind = || {
+            if is_geo {
+                encoding::Kind::DirectField(source_name.clone())
+            } else {
+                encoding::Kind::ScaledField(source_name.clone())
+            }
+        };
         let make_field = |scale_type: Option<scale::Type>| proto::Encoding {
-            kind: Some(encoding::Kind::ScaledField(source_name.clone())),
+            kind: Some(make_pos_kind()),
             scale: scale_type.map(|t| proto::Scale {
                 r#type: Some(t),
                 ..Default::default()
             }),
             ..Default::default()
         };
-        let x_scale = source_col
-            .as_ref()
-            .and_then(|col| raster::axis_scale_from_column(col, transpose));
-        let y_scale = source_col
-            .as_ref()
-            .and_then(|col| raster::axis_scale_from_column(col, !transpose));
+        let x_scale = (!is_geo)
+            .then(|| {
+                source_col
+                    .as_ref()
+                    .and_then(|col| raster::axis_scale_from_column(col, transpose))
+            })
+            .flatten();
+        let y_scale = (!is_geo)
+            .then(|| {
+                source_col
+                    .as_ref()
+                    .and_then(|col| raster::axis_scale_from_column(col, !transpose))
+            })
+            .flatten();
 
-        for (first, partner, inferred_scale) in [
-            (Channel::X, Channel::X2, x_scale),
-            (Channel::Y, Channel::Y2, y_scale),
-        ] {
+        for ((first, partner), inferred_scale) in pairs.into_iter().zip([x_scale, y_scale]) {
             if mark.encoding(first).is_none() {
                 if let Some(slot @ None) = mark.encoding_slot(first) {
                     *slot = Some(make_field(inferred_scale));
                 }
                 if let Some(slot @ None) = mark.encoding_slot(partner) {
                     *slot = Some(proto::Encoding {
-                        kind: Some(encoding::Kind::ScaledField(source_name.clone())),
+                        kind: Some(make_pos_kind()),
                         ..Default::default()
                     });
                 }
@@ -218,17 +244,21 @@ fn raster_defaults(mark: &mut dyn MarkMessage, table: Option<&RecordBatch>, tran
         }
     }
 
-    // Synthesize missing `x2`/`y2` when `x`/`y` points to a `Raster2D` or domain-pair list column
-    // (e.g., `x => x(n.x_domain, axis => ...)` or low-level `x => x_dom`).
-    for (first, partner) in [(Channel::X, Channel::X2), (Channel::Y, Channel::Y2)] {
+    // Synthesize missing partner (`x2`/`y2` or `longitude2`/`latitude2`) when the first channel
+    // points to a `Raster2D`/`GeoRaster` or domain-pair list column.
+    for (first, partner) in pairs {
         if mark.encoding(partner).is_some() {
             continue;
         }
         let kind = mark.encoding(first).and_then(|enc| {
             let name = raster::field_name(enc)?;
             let col = table.column_by_name(name)?;
-            (raster::is_raster_2d(col.data_type()) || raster::is_domain_pair(col.data_type()))
-                .then(|| enc.kind.clone())
+            let is_raster = if is_geo {
+                raster::is_geo_raster(col.data_type())
+            } else {
+                raster::is_raster_2d(col.data_type())
+            };
+            (is_raster || raster::is_domain_pair(col.data_type())).then(|| enc.kind.clone())
         });
         if let Some(kind) = kind {
             if let Some(slot @ None) = mark.encoding_slot(partner) {
@@ -341,7 +371,7 @@ fn infer_plot(plot: &mut proto::Plot, tables: &[RecordBatch], values: &[ArrayRef
                 if let Some(mark) = layer.mark.as_mut() {
                     if let proto::cartesian_layer::Mark::Raster(spec) = mark {
                         let transpose = raster::is_transposed(spec);
-                        infer_raster_mark(mark, transpose, table, values);
+                        infer_raster_mark(mark, transpose, false, table, values);
                     } else {
                         self::mark(mark, table, values);
                     }
@@ -374,7 +404,11 @@ fn infer_plot(plot: &mut proto::Plot, tables: &[RecordBatch], values: &[ArrayRef
                     .table
                     .and_then(|table| tables.get(table.index as usize));
                 if let Some(mark) = layer.mark.as_mut() {
-                    self::mark(mark, table, values);
+                    if matches!(mark, proto::geo_layer::Mark::Raster(_)) {
+                        infer_raster_mark(mark, false, true, table, values);
+                    } else {
+                        self::mark(mark, table, values);
+                    }
                 }
             }
         }

@@ -350,6 +350,9 @@ fn bind(spec: &'static Mark, call: AggregateFunction, context: &SimplifyContext)
             &conditions,
         )
         .map_err(failed)?;
+        if let Some(field) = wrapped.selection_field {
+            mark.set_channel_selection_field(declared.name, field);
+        }
     }
     let properties = constants(name, "a property", properties)?;
     mark.properties(&properties).map_err(failed)?;
