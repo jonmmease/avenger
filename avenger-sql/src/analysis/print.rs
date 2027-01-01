@@ -88,6 +88,11 @@ pub(crate) struct PrintedCall {
     pub has_coarser_lod: bool,
     /// `detail => [...]` column names not present as channels, appended to Stage 3's `GROUP BY`.
     pub detail_keys: Vec<String>,
+    /// Subset of outer `PipeAggregate` group indices when the mark carries a coarser inline
+    /// `GROUP BY`.
+    pub outer_grain: Option<Vec<usize>>,
+    /// Range of the mark's own inline `GROUP BY` clause to strip inside the lifted branch.
+    pub outer_group_by_range: Option<TextRange>,
 }
 
 #[derive(Clone, Debug)]
@@ -657,6 +662,9 @@ impl PrintedCall {
             stages.push(format!("|> WHERE {}", one_line(&writer.at(condition))));
             writer.replace(clause, String::new());
         }
+        if let Some(gb_range) = self.outer_group_by_range {
+            writer.replace(gb_range, String::new());
+        }
         if let Some(controls) = &self.controls {
             writer.dropped.push(controls.arg);
         }
@@ -1035,9 +1043,13 @@ impl LiftedOperator {
     /// without rows.
     fn printable(&self) -> bool {
         self.items.iter().flat_map(|item| &item.calls).all(|call| {
-            (self.groups.is_empty() || call.condition.is_none())
-                && !call.tools.as_ref().is_some_and(|tools| tools.needs_rows)
-                && !(call.filled && call.has_coarser_lod)
+            let branch_has_groups = call
+                .outer_grain
+                .as_ref()
+                .map_or(!self.groups.is_empty(), |indices| !indices.is_empty());
+            !(call.tools.as_ref().is_some_and(|tools| tools.needs_rows)
+                || (branch_has_groups && call.condition.is_some())
+                || (call.filled && call.has_coarser_lod))
         })
     }
 
@@ -1067,6 +1079,7 @@ impl LiftedOperator {
                     && item.aggregates.is_empty()
                     && call.controls.is_none()
                     && call.tools.is_none()
+                    && call.outer_grain.is_none()
                 {
                     let mut writer = Writer {
                         text,
@@ -1111,7 +1124,26 @@ impl LiftedOperator {
                     titled: Vec::new(),
                     dropped: Vec::new(),
                 };
-                let (stages, mark) = call.stages(&mut branch, &groups, &names, &inner, root);
+                let (branch_groups, branch_names, branch_group_by) = match &call.outer_grain {
+                    None => (groups.clone(), names.clone(), group_by.clone()),
+                    Some(indices) => {
+                        let bg: Vec<String> = indices.iter().map(|&i| groups[i].clone()).collect();
+                        let bn: Vec<String> = indices.iter().map(|&i| names[i].clone()).collect();
+                        let bgb = match bn.is_empty() {
+                            true => String::new(),
+                            false => format!(
+                                "GROUP BY {}",
+                                bn.iter()
+                                    .map(|name| quoted(name))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            ),
+                        };
+                        (bg, bn, bgb)
+                    }
+                };
+                let (stages, mark) =
+                    call.stages(&mut branch, &branch_groups, &branch_names, &inner, root);
                 let mut lines = vec![input.clone()];
                 lines.extend(stages);
                 lines.push(operator(
@@ -1119,16 +1151,16 @@ impl LiftedOperator {
                     "|> AGGREGATE ",
                     &mark,
                     " AS __mark",
-                    &group_by,
+                    &branch_group_by,
                 ));
                 let query = format!(
                     "(\n{inner}{}\n{indent}   ) AS {alias}",
                     lines.join(&format!("\n{inner}"))
                 );
-                let join = match names.is_empty() {
+                let join = match branch_names.is_empty() {
                     true => format!("|> CROSS JOIN {query}"),
                     false => {
-                        let on: Vec<String> = (names.iter())
+                        let on: Vec<String> = (branch_names.iter())
                             .map(|name| {
                                 format!(
                                     "__items.{0} IS NOT DISTINCT FROM {alias}.{0}",

@@ -3351,15 +3351,19 @@ impl Pass<'_> {
         let liftings = self.liftings.split_off(first_lifting);
         let mut branches: Vec<(Lifting, String)> = Vec::new();
         if !liftings.is_empty() {
+            fn target(lifting: &Lifting) -> &Expr {
+                lifting.placeholder.as_ref().unwrap_or(&lifting.mark)
+            }
             for item in &mut items {
                 let Some(expr) = item.expr.take() else {
                     continue;
                 };
                 let replaced = expr.transform_up(|expr| {
-                    let Some(lifting) = liftings.iter().find(|lifting| lifting.mark == expr) else {
+                    let Some(lifting) = liftings.iter().find(|lifting| target(lifting) == &expr)
+                    else {
                         return Ok(Transformed::no(expr));
                     };
-                    let alias = match branches.iter().find(|(known, _)| known.mark == expr) {
+                    let alias = match branches.iter().find(|(known, _)| target(known) == &expr) {
                         Some((_, alias)) => alias.clone(),
                         None => {
                             let alias = format!("__lifting_{}", branches.len());
@@ -3631,11 +3635,16 @@ impl Pass<'_> {
                 }
             }
         }
-        // Each branch joins the aggregate on the groups, `NULL` equal to `NULL`.
+        // Each branch joins the aggregate on the groups (or its mark-level subset), `NULL` equal
+        // to `NULL`.
         for (lifting, alias) in &mut branches {
+            let branch_keys: Vec<Expr> = match &lifting.outer_grain {
+                None => keys.clone(),
+                Some(indices) => indices.iter().map(|&i| keys[i].clone()).collect(),
+            };
             let joined = lifting::branch(
                 lifting_input.clone(),
-                &keys,
+                &branch_keys,
                 lifting,
                 alias,
                 &mut self.qualifiers,
@@ -3643,11 +3652,17 @@ impl Pass<'_> {
             .and_then(|(branch, filled)| {
                 lifting.printed.filled = filled;
                 let builder = LogicalPlanBuilder::from(plan.clone());
-                let builder = match keys.is_empty() {
+                let builder = match branch_keys.is_empty() {
                     true => builder.cross_join(branch)?,
                     false => {
-                        let left: Vec<Column> = plan.schema().columns()[..keys.len()].to_vec();
-                        let right: Vec<Column> = (0..keys.len())
+                        let left: Vec<Column> = match &lifting.outer_grain {
+                            None => plan.schema().columns()[..keys.len()].to_vec(),
+                            Some(indices) => indices
+                                .iter()
+                                .map(|&i| plan.schema().columns()[i].clone())
+                                .collect(),
+                        };
+                        let right: Vec<Column> = (0..branch_keys.len())
                             .map(|index| {
                                 Column::new(Some(alias.clone()), format!("__group_{index}"))
                             })

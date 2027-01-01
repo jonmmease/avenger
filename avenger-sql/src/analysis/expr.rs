@@ -6321,22 +6321,17 @@ impl Pass<'_> {
                     }
                     if let Some(gb) = list.call_group_by() {
                         if !clauses.group_by {
-                            let message = if function.family == library::Family::Mark {
-                                "GROUP BY in arguments is not supported on mark calls".to_string()
-                            } else {
-                                match function.kind {
-                                    library::FunctionKind::Scalar => {
-                                        "GROUP BY in arguments is not supported on scalar functions"
-                                            .to_string()
-                                    }
-                                    library::FunctionKind::Aggregate => {
-                                        format!("{fname} does not support GROUP BY in arguments")
-                                    }
-                                    library::FunctionKind::Window
-                                    | library::FunctionKind::Table => {
-                                        "GROUP BY in arguments is not supported for non-aggregate function calls"
-                                            .to_string()
-                                    }
+                            let message = match function.kind {
+                                library::FunctionKind::Scalar => {
+                                    "GROUP BY in arguments is not supported on scalar functions"
+                                        .to_string()
+                                }
+                                library::FunctionKind::Aggregate => {
+                                    format!("{fname} does not support GROUP BY in arguments")
+                                }
+                                library::FunctionKind::Window | library::FunctionKind::Table => {
+                                    "GROUP BY in arguments is not supported for non-aggregate function calls"
+                                        .to_string()
                                 }
                             };
                             self.error(gb.syntax().text_range(), message);
@@ -6550,8 +6545,64 @@ impl Pass<'_> {
                 .filter(|builtin| builtin.is_tool())
                 .map(|_| names.join("."))
         };
+        let call_group_by = list.as_ref().and_then(|list| list.call_group_by());
         let bit_aggregate = matches!(fname.as_str(), "BIT_AND" | "BIT_OR" | "BIT_XOR");
-        let saved_mark_lods = marked.then(|| self.begin_mark_lod());
+        let (mut mark_panel_names, mut mark_panel_exprs) = self
+            .lod_frame
+            .as_ref()
+            .filter(|_| marked)
+            .map(|f| (f.outer_group_names.clone(), f.outer_group_exprs.clone()))
+            .unwrap_or_default();
+        let mut mark_outer_grain: Option<(
+            super::lod::ResolvedGrain,
+            super::lod::LodSpec,
+            TextRange,
+        )> = None;
+        if marked && ok {
+            if let Some(gb) = &call_group_by {
+                if scope.groups.is_none() {
+                    self.error(
+                        gb.syntax().text_range(),
+                        "Inline GROUP BY in aggregate calls cannot be combined with GROUPING SETS, ROLLUP, or CUBE",
+                    );
+                    ok = false;
+                } else if !self.check_lod_allowed(gb.syntax().text_range(), scope) {
+                    ok = false;
+                } else {
+                    let outer_names = mark_panel_names.clone();
+                    let outer_exprs = mark_panel_exprs.clone();
+                    let mark_lod_scope = Scope {
+                        marked: false,
+                        ..scope
+                    };
+                    match self.parse_lod_spec(gb, mark_lod_scope).and_then(|spec| {
+                        let grain = self.resolve_spec_against(&spec, &outer_names, &outer_exprs)?;
+                        Some((grain, spec))
+                    }) {
+                        Some((grain, spec)) => {
+                            if let super::lod::ResolvedGrain::Coarser(ref indices) = grain {
+                                mark_panel_names =
+                                    indices.iter().map(|&i| outer_names[i].clone()).collect();
+                                mark_panel_exprs =
+                                    indices.iter().map(|&i| outer_exprs[i].clone()).collect();
+                            }
+                            mark_outer_grain = Some((grain, spec, gb.syntax().text_range()));
+                        }
+                        None => ok = false,
+                    }
+                }
+            }
+        }
+        let arg_scope = Scope {
+            groups: if marked && scope.groups.is_some() && mark_outer_grain.is_some() {
+                Some(mark_panel_exprs.as_slice())
+            } else {
+                arg_scope.groups
+            },
+            ..arg_scope
+        };
+        let saved_mark_lods = marked
+            .then(|| self.begin_mark_lod_with(mark_panel_names.clone(), mark_panel_exprs.clone()));
         for (position, argument) in list.iter().flat_map(|list| list.arguments()).enumerate() {
             // An error of a target is at the target, without its marker.
             let arg_range = match &argument {
@@ -7752,7 +7803,6 @@ impl Pass<'_> {
             );
             return None;
         }
-        let call_group_by = list.as_ref().and_then(|list| list.call_group_by());
         if let Some(gb) = &call_group_by {
             if !matches!(planned, Planned::Aggregate { .. }) {
                 self.error(
@@ -7845,6 +7895,7 @@ impl Pass<'_> {
                             });
                         let mark_uses_rows = !builtin_mark
                             || condition.is_some()
+                            || call_group_by.is_some()
                             || !order_by.is_empty()
                             || has_detail
                             || has_keys
@@ -7866,7 +7917,7 @@ impl Pass<'_> {
                                         ),
                                     );
                                     if builtin_mark {
-                                        diag.help("row expressions, WHERE, ORDER BY, detail, keys, and tooltip captures on marks require |> AGGREGATE");
+                                        diag.help("row expressions, WHERE, GROUP BY, ORDER BY, detail, keys, and tooltip captures on marks require |> AGGREGATE");
                                     }
                                 }
                             }
@@ -8006,8 +8057,9 @@ impl Pass<'_> {
                             None => Expr::AggregateFunction(aggregate),
                         }
                     };
+                    let mut chart = typed(aggregate, result);
                     if marked {
-                        let order: Vec<SortExpr> = match &aggregate {
+                        let order: Vec<SortExpr> = match &chart {
                             Expr::AggregateFunction(call) => call.params.order_by.clone(),
                             _ => Vec::new(),
                         };
@@ -8021,36 +8073,90 @@ impl Pass<'_> {
                         let lifted_before = self.liftings.len();
                         if !self.lift(
                             fname,
-                            &aggregate,
+                            &chart,
                             &written,
                             &order,
                             &order_nodes,
                             order_range,
                             list.as_ref().and_then(|list| list.call_where()).as_ref(),
-                            scope.groups,
+                            arg_scope.groups,
+                            &mark_panel_names,
                             mark_lods,
                             range,
                         ) {
                             return None;
                         }
                         if self.liftings.len() > lifted_before {
+                            let outer_gb_range =
+                                call_group_by.as_ref().map(|gb| gb.syntax().text_range());
+                            let placeholder =
+                                if let Some((super::lod::ResolvedGrain::Coarser(_), _, _)) =
+                                    &mark_outer_grain
+                                {
+                                    let field = match chart.to_field(schema) {
+                                        Ok((_, field)) => field,
+                                        Err(err) => {
+                                            self.datafusion_error(range, err);
+                                            return None;
+                                        }
+                                    };
+                                    let id = self.next_lod_id;
+                                    self.next_lod_id += 1;
+                                    let placeholder_id = format!("$__lifting_lod_{id}");
+                                    let placeholder_field = Arc::new(
+                                        Field::new(
+                                            &placeholder_id,
+                                            field.data_type().clone(),
+                                            true,
+                                        )
+                                        .with_metadata(field.metadata().clone()),
+                                    );
+                                    Some(Expr::Placeholder(
+                                        datafusion::logical_expr::expr::Placeholder::new_with_field(
+                                            placeholder_id,
+                                            Some(placeholder_field),
+                                        ),
+                                    ))
+                                } else {
+                                    None
+                                };
                             if let Some(lifting) = self.liftings.last_mut() {
                                 lifting.extras = tooltip_extras;
                                 lifting.printed.controls = controls_printed;
                                 lifting.printed.tools = tools_printed;
+                                lifting.printed.outer_group_by_range = outer_gb_range;
+                                if let Some((super::lod::ResolvedGrain::Coarser(indices), _, _)) =
+                                    &mark_outer_grain
+                                {
+                                    lifting.outer_grain = Some(indices.clone());
+                                    lifting.printed.outer_grain = Some(indices.clone());
+                                    lifting.placeholder = placeholder.clone();
+                                }
                             }
-                        }
-                    }
-                    let chart = typed(aggregate, result);
-                    if !marked {
-                        if let Some(gb) = call_group_by {
-                            let gb_range = gb.syntax().text_range();
-                            if !self.check_lod_allowed(gb_range, scope) {
-                                return None;
+                            if let Some(placeholder) = placeholder {
+                                chart = placeholder;
                             }
-                            let spec = self.parse_lod_spec(&gb, scope)?;
-                            return self.hoist_lod_expr(chart, spec, gb_range, scope);
+                        } else if let Some((
+                            super::lod::ResolvedGrain::Coarser(indices),
+                            spec,
+                            gb_range,
+                        )) = mark_outer_grain
+                        {
+                            chart = self.hoist_resolved_lod_expr(
+                                chart,
+                                spec,
+                                gb_range,
+                                super::lod::ResolvedGrain::Coarser(indices),
+                                scope,
+                            )?;
                         }
+                    } else if let Some(gb) = call_group_by {
+                        let gb_range = gb.syntax().text_range();
+                        if !self.check_lod_allowed(gb_range, scope) {
+                            return None;
+                        }
+                        let spec = self.parse_lod_spec(&gb, scope)?;
+                        return self.hoist_lod_expr(chart, spec, gb_range, scope);
                     }
                     if function.family == library::Family::Mark && !attached.is_empty() {
                         let overlays: Vec<Expr> =

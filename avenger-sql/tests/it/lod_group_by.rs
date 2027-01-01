@@ -395,10 +395,6 @@ fn pipe_and_clause_error_diagnostics() {
         "PIVOT",
     );
     assert_error(
-        &format!("{t} |> AGGREGATE mark_bar(x => a, y => COUNT(*) GROUP BY ()) AS c GROUP BY a"),
-        "mark calls",
-    );
-    assert_error(
         &format!("{t} |> AGGREGATE AGG(SUM(x) GROUP BY ()) AS v GROUP BY a"),
         "AGG expects a single MEASURE parameter name",
     );
@@ -632,4 +628,281 @@ FROM UNNEST([STRUCT('a' AS p, 'x' AS k, 10.0 AS v), ('a', 'y', 30.0), ('b', 'x',
 |> AGGREGATE comp(k, v) AS chart GROUP BY p";
     let found = charts(inside).await;
     assert_eq!(found.len(), 2, "{found:?}");
+}
+
+#[tokio::test]
+async fn mark_level_flat_group_by_all_forms_and_layer() {
+    let query = format!(
+        "{DATA}
+|> AGGREGATE
+     layer(
+       mark_symbol(x => x, y => x, fill => value('lightgray') GROUP BY ()),
+       mark_symbol(x => x, y => x, fill => value('steelblue'))
+     ) AS chart
+   GROUP BY region"
+    );
+    let found = charts(&query).await;
+    assert_eq!(found.len(), 2, "{found:?}");
+    // Each panel keeps all 5 rows in the background layer and only its region's rows in the
+    // foreground layer.
+    for chart in &found {
+        let debug = format!("{chart:?}");
+        assert!(debug.contains("200.0"), "missing background row: {debug}");
+        assert!(debug.contains("10.0"), "missing background row: {debug}");
+    }
+    let e_debug = format!("{:?}", found[0]);
+    let w_debug = format!("{:?}", found[1]);
+    // Both panels contain both layers.
+    assert!(
+        e_debug.contains("lightgray") && e_debug.contains("steelblue"),
+        "{e_debug}"
+    );
+    assert!(
+        w_debug.contains("lightgray") && w_debug.contains("steelblue"),
+        "{w_debug}"
+    );
+
+    // Partial grain, ALL, and ALL EXCEPT with nullable keys.
+    let nullable = "FROM UNNEST([
+  STRUCT('E' AS region, 'A' AS cat, 10.0 AS x),
+  STRUCT('E', 'B', 20.0),
+  STRUCT(CAST(NULL AS STRING), 'A', 30.0),
+  STRUCT(CAST(NULL AS STRING), 'B', 40.0)
+]) AS r";
+    let partial = format!(
+        "{nullable}
+|> AGGREGATE
+     mark_symbol(x => x, y => x GROUP BY region) AS by_region,
+     mark_symbol(x => x, y => x GROUP BY ALL) AS full_grain,
+     mark_symbol(x => x, y => x GROUP BY ALL EXCEPT (cat)) AS drop_cat
+   GROUP BY region, cat"
+    );
+    let partial_rows = lines(&format!(
+        "{nullable}
+|> AGGREGATE
+     layer(mark_symbol(x => x, y => x GROUP BY region)) AS by_region,
+     layer(mark_symbol(x => x, y => x GROUP BY ALL)) AS full_grain,
+     layer(mark_symbol(x => x, y => x GROUP BY ALL EXCEPT (cat))) AS drop_cat
+   GROUP BY region, cat
+|> SELECT region, cat"
+    ))
+    .await;
+    assert_eq!(partial_rows.len(), 5, "{partial_rows:?}"); // header + 4 groups
+    let analysis = pass::analysis(&partial);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    // Execute partial query and verify NULL region matches NULL region (both 30 and 40 appear).
+    let batches = pass::run(&partial).await.expect("partial query succeeds");
+    let total_rows: usize = batches.iter().map(|b| b.num_rows()).sum();
+    assert_eq!(total_rows, 4);
+    let by_region_col = batches[0].column_by_name("by_region").unwrap();
+    let drop_cat_col = batches[0].column_by_name("drop_cat").unwrap();
+    assert_eq!(format!("{by_region_col:?}"), format!("{drop_cat_col:?}"));
+}
+
+#[tokio::test]
+async fn mark_level_lifted_group_by_and_identity_collision() {
+    // Identical args except GROUP BY () must produce two distinct lifted branches.
+    let collision = format!(
+        "{DATA}
+|> AGGREGATE
+     layer(
+       mark_bar(x => cat, y => COUNT(*) GROUP BY ()),
+       mark_bar(x => cat, y => COUNT(*))
+     ) AS chart
+   GROUP BY region
+|> ORDER BY region"
+    );
+    let found = charts(&collision).await;
+    assert_eq!(found.len(), 2, "{found:?}");
+    let printed = assert_lift_roundtrip(&collision).await;
+    assert!(printed.contains("CROSS JOIN"), "{printed}");
+    assert!(
+        printed.contains("__lifting_0") && printed.contains("__lifting_1"),
+        "{printed}"
+    );
+
+    // Single lifted mark with GROUP BY () still preserves outer GROUP BY rows.
+    let single = format!(
+        "{DATA}
+|> AGGREGATE mark_bar(x => cat, y => COUNT(*) GROUP BY ()) AS chart
+   GROUP BY region
+|> ORDER BY region"
+    );
+    let single_found = charts(&single).await;
+    assert_eq!(single_found.len(), 2, "{single_found:?}");
+    let single_printed = assert_lift_roundtrip(&single).await;
+    assert!(single_printed.contains("CROSS JOIN"), "{single_printed}");
+
+    // Flat background mark layered with lifted foreground mark round-trips through lift().
+    let mixed = format!(
+        "{DATA}
+|> AGGREGATE
+     layer(
+       mark_symbol(x => cat, y => x, fill => value('lightgray') GROUP BY ()),
+       mark_bar(x => cat, y => COUNT(*))
+     ) AS chart
+   GROUP BY region
+|> ORDER BY region"
+    );
+    let mixed_printed = assert_lift_roundtrip(&mixed).await;
+    assert!(mixed_printed.contains("GROUP BY ()"), "{mixed_printed}");
+
+    // Lifted histogram with bin(...) and GROUP BY () faceted by island.
+    let hist = "FROM penguins
+|> AGGREGATE
+     layer(
+       mark_bar(x => bin(body_mass_g), y => COUNT(*), fill => value('lightgray') GROUP BY ()),
+       mark_bar(x => bin(body_mass_g), y => COUNT(*))
+     ) AS chart
+   GROUP BY island
+|> ORDER BY island";
+    let hist_found = charts(hist).await;
+    assert_eq!(hist_found.len(), 3, "{hist_found:?}");
+    assert_lift_roundtrip(hist).await;
+}
+
+#[tokio::test]
+async fn mark_level_lifted_partial_grain_all_and_all_except_nullable() {
+    let nullable = "FROM UNNEST([
+  STRUCT('E' AS region, 'A' AS cat, 'p' AS k, 10.0 AS x),
+  STRUCT('E', 'A', 'q', 20.0),
+  STRUCT('E', 'B', 'p', 30.0),
+  STRUCT(CAST(NULL AS STRING), 'A', 'p', 40.0),
+  STRUCT(CAST(NULL AS STRING), 'B', 'q', 50.0)
+]) AS r";
+    let query = format!(
+        "{nullable}
+|> AGGREGATE
+     layer(
+       mark_bar(x => k, y => SUM(x) GROUP BY region),
+       mark_bar(x => k, y => SUM(x) GROUP BY ALL),
+       mark_bar(x => k, y => SUM(x) GROUP BY ALL EXCEPT (cat))
+     ) AS chart
+   GROUP BY region, cat"
+    );
+    let found = charts(&query).await;
+    assert_eq!(found.len(), 4, "{found:?}");
+    let printed = assert_lift_roundtrip(&query).await;
+    assert!(printed.contains("IS NOT DISTINCT FROM"), "{printed}");
+}
+
+#[tokio::test]
+async fn mark_level_where_and_inner_channel_panel_grain() {
+    // Mark-level WHERE composes orthogonally with mark-level GROUP BY ().
+    let filtered = "FROM UNNEST([
+  STRUCT('p1' AS p, 'a' AS x, 10.0 AS v, TRUE AS keep),
+  STRUCT('p1', 'b', 30.0, TRUE),
+  STRUCT('p2', 'a', 999.0, FALSE)
+]) AS r
+|> AGGREGATE
+     mark_bar(x => x, y => AVG(v) WHERE keep GROUP BY ()) AS chart
+   GROUP BY p
+|> ORDER BY p";
+    let found = charts(filtered).await;
+    assert_eq!(found.len(), 2, "{found:?}");
+    let p2_debug = format!("{:?}", found[1]);
+    assert!(
+        p2_debug.contains("10.0") && p2_debug.contains("30.0"),
+        "{p2_debug}"
+    );
+    assert!(!p2_debug.contains("999.0"), "{p2_debug}");
+
+    // Inner channel GROUP BY panel / OVER panel see the mark's effective panel grain ().
+    let inner_panel = format!(
+        "{DATA}
+|> AGGREGATE
+     mark_bar(
+       x => cat,
+       y => AVG(x) - AVG(x GROUP BY panel)
+       GROUP BY ()
+     ) AS chart
+   GROUP BY region"
+    );
+    let inner_found = charts(&inner_panel).await;
+    assert_eq!(inner_found.len(), 2, "{inner_found:?}");
+    assert_lift_roundtrip(&inner_panel).await;
+
+    // Inner channel GROUP BY ALL EXCEPT (cat) inside a GROUP BY () mark.
+    let inner_except = format!(
+        "{DATA}
+|> AGGREGATE
+     mark_bar(
+       x => cat,
+       y => SUM(x) / SUM(x GROUP BY ALL EXCEPT (cat))
+       GROUP BY ()
+     ) AS chart
+   GROUP BY region"
+    );
+    assert_lift_roundtrip(&inner_except).await;
+
+    // Referencing an outer key dropped by the mark's own GROUP BY () must fail.
+    assert_error(
+        &format!(
+            "{DATA}
+|> AGGREGATE
+     mark_bar(
+       x => cat,
+       y => AVG(x GROUP BY region)
+       GROUP BY ()
+     ) AS chart
+   GROUP BY region"
+        ),
+        "not in the enclosing mark's grouping keys",
+    );
+}
+
+#[test]
+fn mark_level_group_by_errors() {
+    let t = "FROM UNNEST([STRUCT('a' AS a, 'b' AS b, 1 AS x)]) AS r";
+    // Scalar literal mark in SELECT with GROUP BY () must error.
+    assert_error(
+        &format!("{t} |> SELECT mark_rule(y => 10 GROUP BY ()) AS c"),
+        "not allowed in pipe SELECT",
+    );
+    assert_error(
+        &format!("{t} |> EXTEND mark_rule(y => 10 GROUP BY ()) AS c"),
+        "not allowed in pipe EXTEND",
+    );
+    // Unknown key on mark-level GROUP BY.
+    assert_error(
+        &format!("{t} |> AGGREGATE mark_symbol(x => a, y => x GROUP BY b) AS c GROUP BY a"),
+        "not in the enclosing GROUP BY",
+    );
+    // Mark scopes (panel/position/series) are NOT valid on the mark's own GROUP BY.
+    assert_error(
+        &format!("{t} |> AGGREGATE mark_symbol(x => a, y => x GROUP BY panel) AS c GROUP BY a"),
+        "Unrecognized name",
+    );
+    // Cannot combine with GROUPING SETS / ROLLUP / CUBE.
+    assert_error(
+        &format!(
+            "{t} |> AGGREGATE mark_symbol(x => a, y => x GROUP BY ()) AS c GROUP BY ROLLUP(a)"
+        ),
+        "GROUPING SETS, ROLLUP, or CUBE",
+    );
+    // Mark-level GROUP BY inside AGG(...) is rejected because AGG takes a MEASURE parameter name.
+    assert_error(
+        &format!("{t} |> AGGREGATE AGG(mark_symbol(x => a, y => x GROUP BY ())) AS c GROUP BY a"),
+        "AGG expects a single MEASURE parameter name",
+    );
+}
+
+#[tokio::test]
+async fn mark_level_group_by_unresolved_outer_key_and_repeated_component() {
+    let unresolved =
+        "FROM UNNEST([STRUCT('i' AS island, 'f' AS sex, 's' AS species, 10.0 AS v)]) AS r
+|> AGGREGATE mark_bar(x => species, y => AVG(v) GROUP BY sex) AS c
+   GROUP BY nonexistent_col, island, sex";
+    assert_error(unresolved, "nonexistent_col");
+
+    let repeated = "CREATE COMPONENT comp(m FLOAT64) BEGIN
+  FROM GROUP ROWS |> AGGREGATE mark_rule(y => AVG(m)) AS chart;
+END;
+FROM UNNEST([STRUCT('a' AS p, 'x' AS k, 10.0 AS v), ('b', 'x', 30.0)]) AS r
+|> AGGREGATE comp(v) AS c, mark_bar(x => k, y => COUNT(*) GROUP BY ()) AS bg GROUP BY p";
+    assert_error(repeated, "repeated components");
 }
