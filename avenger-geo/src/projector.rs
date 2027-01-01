@@ -32,7 +32,7 @@ use crate::clip::{Clip, ClipPolicy};
 use crate::collect::{Collector, Kind, ScreenBuilder};
 use crate::error::AvengerGeoError;
 use crate::math::{cartesian, cartesian_cross, cartesian_dot, DEGREES, HALF_PI, RADIANS};
-use crate::projections::ProjectionImpl;
+use crate::projections::{OrthogonalProjectionKind, ProjectionImpl};
 use crate::resample::Resample;
 use crate::rotation::{Composed, Rotation};
 use crate::rows::for_each_row;
@@ -526,6 +526,9 @@ impl Projection {
                 SphericalClip::Antimeridian,
             ),
         };
+        let is_unrotated_horizontal =
+            self.rotate[1] == 0.0 && self.rotate[2] == 0.0 && fixed.is_identity();
+        let rotate_lon_deg = self.rotate[0];
         let rotation = Composed::new(Rotation::from_degrees(self.rotate), fixed);
         let domain = tile_domain(&clip, own, &rotation);
         let clip = clip.prepare(&rotation)?;
@@ -591,6 +594,8 @@ impl Projection {
             delta2: self.precision * self.precision,
             clip_extent,
             view_center,
+            rotate_lon_deg,
+            is_unrotated_horizontal,
         })
     }
 
@@ -783,6 +788,29 @@ impl ViewTransform {
     }
 }
 
+/// Surface parameters for a built [`Projector`] whose screen x and y coordinates decompose
+/// into independent 1D scales.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OrthogonalSurface {
+    Spherical {
+        kind: OrthogonalProjectionKind,
+        rotate_lon_deg: f64,
+    },
+    Planar {
+        reflect_x: bool,
+        reflect_y: bool,
+    },
+}
+
+/// Affine screen parameters for an orthogonal geo [`Projector`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OrthogonalGeo {
+    pub surface: OrthogonalSurface,
+    pub scale: f64,
+    pub dx: f64,
+    pub dy: f64,
+}
+
 /// A built projection pipeline: point projection/inversion plus geometry
 /// streaming.
 pub struct Projector {
@@ -797,9 +825,40 @@ pub struct Projector {
     clip_extent: Option<[[f64; 2]; 2]>,
     /// The middle of the caller's clip extent, or the view's translation without one.
     view_center: [f64; 2],
+    rotate_lon_deg: f64,
+    is_unrotated_horizontal: bool,
 }
 
 impl Projector {
+    /// Returns separable scale metadata if this projector's screen x and y coordinates are
+    /// independent 1D functions of longitude/x and latitude/y (planar, or unrotated cylindrical
+    /// with default antimeridian clipping).
+    pub fn orthogonal(&self) -> Option<OrthogonalGeo> {
+        let surface = match &self.surface {
+            Surface::Planar {
+                reflect_x,
+                reflect_y,
+            } => OrthogonalSurface::Planar {
+                reflect_x: *reflect_x,
+                reflect_y: *reflect_y,
+            },
+            Surface::Spherical(projection) => {
+                if !self.is_unrotated_horizontal || !matches!(self.clip, PreClip::Antimeridian) {
+                    return None;
+                }
+                OrthogonalSurface::Spherical {
+                    kind: projection.orthogonal_kind()?,
+                    rotate_lon_deg: self.rotate_lon_deg,
+                }
+            }
+        };
+        Some(OrthogonalGeo {
+            surface,
+            scale: self.transform.k,
+            dx: self.transform.dx,
+            dy: self.transform.dy,
+        })
+    }
     /// Project a point, without clipping. Input is degrees (or input units for
     /// a planar projection); output is display units. Returns `None` for
     /// non-finite results.

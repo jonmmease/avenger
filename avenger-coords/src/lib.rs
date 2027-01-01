@@ -32,7 +32,7 @@ pub use canvas::CanvasProjection;
 pub use cartesian::CartesianProjection;
 pub use coords::{Dimension, PlotCoords};
 #[cfg(feature = "geo")]
-pub use geo::GeoProjection;
+pub use geo::{geo_coords, orthogonal_geo_scales, GeoProjection, OrthogonalGeoProjection};
 pub use polar::PolarProjection;
 pub use positions::Positions;
 pub use projection::{densified, pieces, short_way, within_period, PlotProjection, RING_STEP};

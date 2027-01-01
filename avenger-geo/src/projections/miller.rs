@@ -3,7 +3,7 @@
 //! Ported from d3-geo-projection `src/miller.js` (ISC),
 //! <https://github.com/d3/d3-geo-projection>
 
-use super::ProjectionImpl;
+use super::{OrthogonalProjectionKind, ProjectionImpl};
 use crate::math::{PI, QUARTER_PI};
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +14,10 @@ pub struct Miller;
 impl ProjectionImpl for Miller {
     fn project(&self, lambda: f64, phi: f64) -> (f64, f64) {
         (lambda, 1.25 * (QUARTER_PI + 0.4 * phi).tan().ln())
+    }
+
+    fn orthogonal_kind(&self) -> Option<OrthogonalProjectionKind> {
+        Some(OrthogonalProjectionKind::Miller)
     }
 
     fn invert(&self, x: f64, y: f64) -> Option<(f64, f64)> {

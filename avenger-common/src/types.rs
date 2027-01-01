@@ -228,6 +228,34 @@ impl Hash for LinearScaleAdjustment {
     }
 }
 
+/// Periodic screen-space wrapping applied after a [`LinearScaleAdjustment`]:
+/// `center + wrap_half(x - center, period)` where `wrap_half(d, p) = d - p * floor(d / p + 0.5)`.
+#[derive(Clone, Debug, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WrapAdjustment {
+    pub center: f32,
+    pub period: f32,
+}
+
+impl WrapAdjustment {
+    /// Wrap `x` into `[center - period / 2, center + period / 2)`.
+    /// Returns `x` unchanged when `period` is not finite and positive.
+    pub fn apply(self, x: f32) -> f32 {
+        if !(self.period > 0.0 && self.period.is_finite()) {
+            return x;
+        }
+        let d = x - self.center;
+        self.center + d - self.period * (d / self.period + 0.5).floor()
+    }
+}
+
+impl Hash for WrapAdjustment {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        [self.center, self.period]
+            .iter()
+            .for_each(|v| OrderedFloat::from(*v).hash(state));
+    }
+}
+
 pub type PathTransform = Transform2D<f32, UnknownUnit, UnknownUnit>;
 
 pub fn hash_path_transform(transform: &PathTransform, state: &mut impl Hasher) {
