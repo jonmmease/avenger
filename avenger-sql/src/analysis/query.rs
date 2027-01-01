@@ -3171,13 +3171,46 @@ impl Pass<'_> {
             ..Scope::of(&rows, clause).aggregates().grouped(item_keys)
         };
         let saved_raster_domains = self.raster_domains.replace(Vec::new());
-        let (lod_group_names, lod_group_exprs): (Vec<String>, Vec<Expr>) = groups
-            .iter()
-            .filter_map(|g| Some((g.name.clone(), g.expr.clone()?)))
-            .unzip();
+        let mut lod_group_names = Vec::new();
+        let mut lod_group_exprs = Vec::new();
+        let mut lod_group_cols = Vec::new();
+        for (i, group) in groups.iter().enumerate() {
+            let Some(expr) = group.expr.clone() else {
+                continue;
+            };
+            let definition = if !group.local_alias {
+                match &expr {
+                    Expr::Column(c) => rows
+                        .columns
+                        .iter()
+                        .chain(rows.vars.iter().flat_map(|v| &v.columns))
+                        .find(|col| col.column == *c)
+                        .and_then(|col| col.definition)
+                        .or(group.definition),
+                    _ => group.definition,
+                }
+            } else {
+                group.definition
+            };
+            let ty = rows
+                .plan
+                .as_ref()
+                .and_then(|plan| expr.to_field(plan.schema()).ok())
+                .map(|(_, field)| (*field).clone());
+            lod_group_names.push(group.name.clone());
+            lod_group_exprs.push(expr);
+            lod_group_cols.push(super::Column {
+                name: group.name.clone(),
+                qualifiers: Vec::new(),
+                definition,
+                ty,
+                description: group_descriptions[i].as_deref().map(str::to_string),
+            });
+        }
         let saved_lod = self.begin_lod(
             lod_group_names.clone(),
             lod_group_exprs.clone(),
+            lod_group_cols,
             !panel_fields.is_empty(),
         );
         let mut items = Vec::new();

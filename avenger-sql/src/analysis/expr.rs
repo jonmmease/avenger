@@ -6547,11 +6547,17 @@ impl Pass<'_> {
         };
         let call_group_by = list.as_ref().and_then(|list| list.call_group_by());
         let bit_aggregate = matches!(fname.as_str(), "BIT_AND" | "BIT_OR" | "BIT_XOR");
-        let (mut mark_panel_names, mut mark_panel_exprs) = self
+        let (mut mark_panel_names, mut mark_panel_exprs, mut mark_panel_cols) = self
             .lod_frame
             .as_ref()
             .filter(|_| marked)
-            .map(|f| (f.outer_group_names.clone(), f.outer_group_exprs.clone()))
+            .map(|f| {
+                (
+                    f.outer_group_names.clone(),
+                    f.outer_group_exprs.clone(),
+                    f.outer_group_cols.clone(),
+                )
+            })
             .unwrap_or_default();
         let mut mark_outer_grain: Option<(
             super::lod::ResolvedGrain,
@@ -6571,6 +6577,7 @@ impl Pass<'_> {
                 } else {
                     let outer_names = mark_panel_names.clone();
                     let outer_exprs = mark_panel_exprs.clone();
+                    let outer_cols = mark_panel_cols.clone();
                     let mark_lod_scope = Scope {
                         marked: false,
                         ..scope
@@ -6585,6 +6592,8 @@ impl Pass<'_> {
                                     indices.iter().map(|&i| outer_names[i].clone()).collect();
                                 mark_panel_exprs =
                                     indices.iter().map(|&i| outer_exprs[i].clone()).collect();
+                                mark_panel_cols =
+                                    indices.iter().map(|&i| outer_cols[i].clone()).collect();
                             }
                             mark_outer_grain = Some((grain, spec, gb.syntax().text_range()));
                         }
@@ -6601,8 +6610,13 @@ impl Pass<'_> {
             },
             ..arg_scope
         };
-        let saved_mark_lods = marked
-            .then(|| self.begin_mark_lod_with(mark_panel_names.clone(), mark_panel_exprs.clone()));
+        let saved_mark_lods = marked.then(|| {
+            self.begin_mark_lod_with(
+                mark_panel_names.clone(),
+                mark_panel_exprs.clone(),
+                mark_panel_cols,
+            )
+        });
         for (position, argument) in list.iter().flat_map(|list| list.arguments()).enumerate() {
             // An error of a target is at the target, without its marker.
             let arg_range = match &argument {

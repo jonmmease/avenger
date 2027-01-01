@@ -411,6 +411,7 @@ const CALL_CLAUSES: &[(&str, &str)] = &[
     ("RESPECT", " NULLS"),
     ("WHERE", " TRUE"),
     ("HAVING", " MAX 1"),
+    ("GROUP BY", " ()"),
     ("LIMIT", " 1"),
 ];
 

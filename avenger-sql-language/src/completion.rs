@@ -570,6 +570,11 @@ impl Document {
         let place = before
             .as_ref()
             .and_then(|token| self.model().place_at(token.text_range().start()));
+        if let Some(before) = &before {
+            if self.call_group_by_completions(before, start, &mut items) {
+                return finish(range, replace, items, quote);
+            }
+        }
         let binding: Option<&str> = None;
         let mut expression = false;
         let mut names = false;
@@ -1782,7 +1787,7 @@ impl Document {
     /// frame when the window function takes them.
     fn keyword_fits(&self, kind: SyntaxKind, before: &SyntaxToken) -> bool {
         // A clause of a call's arguments, which the call's function takes.
-        if let Some((_, function)) = self.argument_list(before) {
+        if let Some((list, function)) = self.argument_list(before) {
             let clauses = &function.clauses;
             match kind {
                 SyntaxKind::IGNORE_KW | SyntaxKind::RESPECT_KW => return clauses.null_treatment,
@@ -1790,7 +1795,114 @@ impl Document {
                 SyntaxKind::HAVING_KW => return clauses.having,
                 SyntaxKind::LIMIT_KW => return clauses.limit,
                 SyntaxKind::ORDER_KW => return clauses.order_by,
+                SyntaxKind::GROUP_KW => {
+                    let Some(call) = list.syntax().parent() else {
+                        return false;
+                    };
+                    let has_over = ast::CallExpr::cast(call.clone())
+                        .is_some_and(|c| c.over_clause().is_some());
+                    let pipe_agg = call
+                        .ancestors()
+                        .take_while(|n| n.kind() != SyntaxKind::QUERY)
+                        .find_map(ast::PipeAggregate::cast);
+                    let in_pipe_agg = pipe_agg.as_ref().is_some_and(|agg| {
+                        agg.group_by().is_none_or(|gb| {
+                            gb.grouping_items()
+                                .all(|item| matches!(item, ast::GroupingItem::GroupItem(_)))
+                        })
+                    });
+                    let in_measure_arg = {
+                        let root = self.root();
+                        let call_start = call.text_range().start();
+                        call.ancestors()
+                            .skip(1)
+                            .take_while(|n| n.kind() != SyntaxKind::QUERY)
+                            .any(|anc| {
+                                if anc.kind() != SyntaxKind::CALL_EXPR {
+                                    return false;
+                                }
+                                let Some(name) = callee(&anc) else {
+                                    return false;
+                                };
+                                let Some(header) = temporary_header(&root, &name, call_start)
+                                else {
+                                    return false;
+                                };
+                                let Some(params) = header.params.as_ref() else {
+                                    return false;
+                                };
+                                let Some(arg_list) = anc.children().find_map(ast::ArgList::cast)
+                                else {
+                                    return false;
+                                };
+                                let mut positional = 0usize;
+                                for arg in arg_list.arguments() {
+                                    let contains_call =
+                                        arg.syntax().text_range().contains_range(call.text_range());
+                                    match arg {
+                                        ast::Argument::Arg(_) => {
+                                            if contains_call {
+                                                return params
+                                                    .parameters()
+                                                    .nth(positional)
+                                                    .is_some_and(|p| p.is_measure_param());
+                                            }
+                                            positional += 1;
+                                        }
+                                        ast::Argument::NamedArg(named) if contains_call => {
+                                            let Some(param_name) =
+                                                named.name_ref().and_then(|n| n.text())
+                                            else {
+                                                return false;
+                                            };
+                                            return params.parameters().any(|p| {
+                                                p.is_measure_param()
+                                                    && p.name().and_then(|n| n.text()).is_some_and(
+                                                        |n| n.eq_ignore_ascii_case(&param_name),
+                                                    )
+                                            });
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                false
+                            })
+                    };
+                    let in_disallowed = call
+                        .ancestors()
+                        .skip(1)
+                        .take_while(|n| n.kind() != SyntaxKind::QUERY)
+                        .filter(|n| n.kind() == SyntaxKind::CALL_EXPR)
+                        .filter_map(|n| callee(&n))
+                        .any(|name| {
+                            matches!(name.to_ascii_lowercase().as_str(), "rasterize" | "lump")
+                        });
+                    let place_ok =
+                        self.model()
+                            .place_at(call.text_range().start())
+                            .is_none_or(|p| {
+                                p.aggregates
+                                    && p.match_recognize.is_none()
+                                    && p.kind != PlaceKind::Pivot
+                            });
+                    return clauses.group_by
+                        && list.call_group_by().is_none()
+                        && !has_over
+                        && in_pipe_agg
+                        && !in_measure_arg
+                        && !in_disallowed
+                        && place_ok;
+                }
                 _ => {}
+            }
+        } else if matches!(kind, SyntaxKind::ORDER_KW | SyntaxKind::LIMIT_KW) {
+            if let Some((list, function)) = self.trailing_call_argument_list(before) {
+                let clauses = &function.clauses;
+                return match kind {
+                    SyntaxKind::ORDER_KW => clauses.order_by && list.order_by().is_none(),
+                    SyntaxKind::LIMIT_KW => clauses.limit && list.call_limit().is_none(),
+                    _ => false,
+                };
             }
         }
         match kind {
@@ -1839,6 +1951,13 @@ impl Document {
                 else {
                     return false;
                 };
+                if call
+                    .children()
+                    .find_map(ast::ArgList::cast)
+                    .is_some_and(|list| list.call_group_by().is_some())
+                {
+                    return false;
+                }
                 let windowed = (self.called(&call))
                     .is_some_and(|called| called.function.clauses.over != Over::Forbidden);
                 let place = self.model().place_at(call.text_range().start());
@@ -2895,6 +3014,134 @@ impl Document {
         let function = self.called(&list.syntax().parent()?)?.function;
         Some((list, function))
     }
+
+    /// The owning argument list and function when `before` ends a call's inline `GROUP BY`.
+    fn trailing_call_argument_list(
+        &self,
+        before: &SyntaxToken,
+    ) -> Option<(ast::ArgList, &Function)> {
+        let node = before.parent_ancestors().find(|node| {
+            matches!(
+                node.kind(),
+                SyntaxKind::ARG_LIST
+                    | SyntaxKind::QUERY
+                    | SyntaxKind::ORDER_BY
+                    | SyntaxKind::WINDOW_SPEC
+                    | SyntaxKind::ARRAY_EXPR
+                    | SyntaxKind::CALL_GROUP_BY_EXCEPT
+                    | SyntaxKind::CALL_GROUP_BY
+            )
+        })?;
+        if node.kind() != SyntaxKind::CALL_GROUP_BY {
+            return None;
+        }
+        let list = ast::ArgList::cast(node.parent()?)?;
+        let function = self.called(&list.syntax().parent()?)?.function;
+        Some((list, function))
+    }
+
+    /// Offers curated keys, scopes, and `()`/`ALL` inside an inline `GROUP BY` modifier.
+    fn call_group_by_completions(
+        &self,
+        before: &SyntaxToken,
+        start: Offset,
+        items: &mut Items,
+    ) -> bool {
+        let Some(parent) = before.parent() else {
+            return false;
+        };
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Mode {
+            Start,
+            KeyList,
+            ExceptList,
+        }
+        let (call_group_by, mode, used_keys) = match (parent.kind(), before.kind()) {
+            (SyntaxKind::CALL_GROUP_BY, SyntaxKind::BY_KW) => {
+                (ast::CallGroupBy::cast(parent), Mode::Start, Vec::new())
+            }
+            (SyntaxKind::CALL_GROUP_BY, SyntaxKind::COMMA) => {
+                let gb = ast::CallGroupBy::cast(parent);
+                let used = gb
+                    .iter()
+                    .flat_map(|g| g.keys())
+                    .filter(|k| k.syntax().text_range().end() <= start)
+                    .map(|k| {
+                        collapse(&k.syntax().text().to_string())
+                            .trim_matches('`')
+                            .to_string()
+                    })
+                    .collect();
+                (gb, Mode::KeyList, used)
+            }
+            (SyntaxKind::CALL_GROUP_BY_EXCEPT, SyntaxKind::L_PAREN | SyntaxKind::COMMA) => {
+                let except = ast::CallGroupByExcept::cast(parent.clone());
+                let gb = parent.parent().and_then(ast::CallGroupBy::cast);
+                let used = except
+                    .iter()
+                    .flat_map(|e| e.keys())
+                    .filter(|k| k.syntax().text_range().end() <= start)
+                    .map(|k| {
+                        collapse(&k.syntax().text().to_string())
+                            .trim_matches('`')
+                            .to_string()
+                    })
+                    .collect();
+                (gb, Mode::ExceptList, used)
+            }
+            _ => return false,
+        };
+        let Some(call_group_by) = call_group_by else {
+            return false;
+        };
+        if mode == Mode::Start {
+            items.simple(
+                "()".to_string(),
+                CompletionKind::Keyword,
+                Some("grand total".to_string()),
+                rank::KEYWORD,
+            );
+            items.simple(
+                "ALL".to_string(),
+                CompletionKind::Keyword,
+                Some("all enclosing grouping keys".to_string()),
+                rank::KEYWORD,
+            );
+        }
+        let Some(ctx) = crate::lod::context_for(self, &call_group_by) else {
+            return true;
+        };
+        let is_used = |name: &str| used_keys.iter().any(|u| u.eq_ignore_ascii_case(name));
+        for key in &ctx.keys {
+            if is_used(&key.label) || is_used(&key.insert) {
+                continue;
+            }
+            items.push(CompletionItem {
+                filter: Some(key.label.clone()),
+                sort: sort(rank::COLUMN, &key.label),
+                insert: key.insert.clone(),
+                label: key.label.clone(),
+                kind: CompletionKind::Column,
+                detail: key.detail.clone(),
+                documentation: None,
+            });
+        }
+        if ctx.in_mark_channel {
+            let except = mode == Mode::ExceptList;
+            for scope in ["panel", "position", "series"] {
+                if is_used(scope) || ctx.colliding_scopes.contains(scope) {
+                    continue;
+                }
+                items.simple(
+                    scope.to_string(),
+                    CompletionKind::Window,
+                    Some(ctx.scope_detail(scope, except)),
+                    rank::VARIABLE,
+                );
+            }
+        }
+        true
+    }
 }
 
 /// The argument list nearest `before` among its ancestors, when no query, window, or array between
@@ -2909,6 +3156,8 @@ pub(crate) fn argument_list(before: &SyntaxToken) -> Option<ast::ArgList> {
                     | SyntaxKind::ORDER_BY
                     | SyntaxKind::WINDOW_SPEC
                     | SyntaxKind::ARRAY_EXPR
+                    | SyntaxKind::CALL_GROUP_BY
+                    | SyntaxKind::CALL_GROUP_BY_EXCEPT
             )
         })
         .and_then(ast::ArgList::cast)

@@ -96,6 +96,7 @@ pub(crate) struct LodFrame {
     /// without spurious "Unrecognized name: month" errors).
     pub outer_group_names: Vec<String>,
     pub outer_group_exprs: Vec<Expr>,
+    pub outer_group_cols: Vec<super::Column>,
     /// True when the enclosing `PipeAggregate` evaluates repeated components per panel (leaving
     /// `outer_group_exprs` empty for the ungrouped per-panel aggregate).
     pub repeated_panels: bool,
@@ -286,12 +287,14 @@ impl Pass<'_> {
         &mut self,
         outer_group_names: Vec<String>,
         outer_group_exprs: Vec<Expr>,
+        outer_group_cols: Vec<super::Column>,
         repeated_panels: bool,
     ) -> Option<LodFrame> {
         self.lod_frame.replace(LodFrame {
             lods: Vec::new(),
             outer_group_names,
             outer_group_exprs,
+            outer_group_cols,
             repeated_panels,
         })
     }
@@ -300,12 +303,14 @@ impl Pass<'_> {
         &mut self,
         panel_names: Vec<String>,
         panel_exprs: Vec<Expr>,
+        panel_cols: Vec<super::Column>,
     ) -> Option<LodFrame> {
         let repeated_panels = self.lod_frame.as_ref().is_some_and(|f| f.repeated_panels);
         self.lod_frame.replace(LodFrame {
             lods: Vec::new(),
             outer_group_names: panel_names,
             outer_group_exprs: panel_exprs,
+            outer_group_cols: panel_cols,
             repeated_panels,
         })
     }
@@ -435,14 +440,22 @@ impl Pass<'_> {
             None
         } else if let Some(name) = &single_ident {
             let outer = self.lod_frame.as_ref().and_then(|frame| {
-                frame
+                let idx = frame
                     .outer_group_names
                     .iter()
-                    .position(|g| g.eq_ignore_ascii_case(name))
-                    .and_then(|idx| frame.outer_group_exprs.get(idx).cloned())
+                    .position(|g| g.eq_ignore_ascii_case(name))?;
+                Some((
+                    frame.outer_group_exprs.get(idx)?.clone(),
+                    frame.outer_group_cols.get(idx).cloned(),
+                ))
             });
             match outer {
-                Some(outer_expr) => Some(outer_expr),
+                Some((outer_expr, outer_col)) => {
+                    if let Some(col) = outer_col {
+                        self.use_name(range, super::Definition::Column(col));
+                    }
+                    Some(outer_expr)
+                }
                 None => {
                     let key_scope = Scope {
                         clause: "GROUP BY",

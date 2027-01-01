@@ -565,3 +565,20 @@ fn generic_prefix_preserves_the_active_parameter() {
     );
     assert_eq!(active(sig), Some("y: T"));
 }
+
+#[test]
+fn inline_group_by_keeps_signature_without_active_parameter() {
+    let agg = help("FROM penguins |> AGGREGATE AVG(body_mass_g GROUP BY $0) AS a GROUP BY species")
+        .unwrap();
+    let sig = &agg.signatures[agg.active_signature];
+    assert!(sig.label.starts_with("AVG("), "{}", sig.label);
+    assert_eq!(sig.active_parameter, None);
+
+    let mark = help(
+        "FROM penguins |> AGGREGATE mark_bar(x => species, y => COUNT(*) GROUP BY $0) AS chart GROUP BY island",
+    )
+    .unwrap();
+    let sig = &mark.signatures[mark.active_signature];
+    assert!(sig.label.starts_with("mark_bar("), "{}", sig.label);
+    assert_eq!(sig.active_parameter, None);
+}

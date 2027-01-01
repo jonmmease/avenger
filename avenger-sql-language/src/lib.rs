@@ -39,6 +39,7 @@ mod completion;
 mod data;
 mod embedded;
 mod hover;
+mod lod;
 mod markup;
 mod members;
 mod navigation;

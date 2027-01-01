@@ -761,3 +761,47 @@ fn hover_resolves_columns_from_bare_select_views_and_ctes() {
     let (_, md) = hover(&cte_doc, "a", 1).unwrap();
     assert!(md.contains("a: INT64"), "{md}");
 }
+
+#[test]
+fn hover_describes_lod_mark_scopes_and_outer_group_keys() {
+    let doc = document(
+        "FROM penguins |> AGGREGATE mark_bar(
+           x => species,
+           color => bill_length_mm,
+           y => AVG(body_mass_g GROUP BY panel) + AVG(body_mass_g GROUP BY position) + AVG(body_mass_g GROUP BY ALL EXCEPT (series))
+         ) AS chart GROUP BY island",
+    );
+    let (range, md) = hover(&doc, "panel", 0).unwrap();
+    assert_eq!(range, "panel");
+    assert!(md.contains("Evaluates at grain: `island`"), "{md}");
+
+    let (range, md) = hover(&doc, "position", 0).unwrap();
+    assert_eq!(range, "position");
+    assert!(
+        md.contains("Evaluates at grain: `island`, `species`"),
+        "{md}"
+    );
+
+    let (range, md) = hover(&doc, "series", 0).unwrap();
+    assert_eq!(range, "series");
+    assert!(
+        md.contains("Excludes series keys: `bill_length_mm`"),
+        "{md}"
+    );
+
+    // Aliased and unaliased outer group keys in inline `GROUP BY`.
+    let pipe_doc = document(
+        "FROM penguins |> AGGREGATE AVG(body_mass_g GROUP BY sp) + AVG(body_mass_g GROUP BY island) AS v GROUP BY island, UPPER(species) AS sp",
+    );
+    assert!(
+        pipe_doc.diagnostics().is_empty(),
+        "{:?}",
+        pipe_doc.diagnostics()
+    );
+    let (range, md) = hover(&pipe_doc, "sp", 0).unwrap();
+    assert_eq!(range, "sp");
+    assert!(md.contains("sp: STRING"), "{md}");
+    let (range, md) = hover(&pipe_doc, "island", 0).unwrap();
+    assert_eq!(range, "island");
+    assert!(md.contains("island: STRING"), "{md}");
+}

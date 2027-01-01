@@ -311,10 +311,19 @@ fn at(list: &ast::ArgList, offset: Offset) -> At {
             at.positional += 1;
         }
     }
+    // Inside an inline `GROUP BY` modifier, keep the call signature visible without highlighting
+    // a positional or named argument.
+    let in_group_by = list
+        .call_group_by()
+        .is_some_and(|gb| gb.syntax().text_range().start() <= offset);
     // A trailing comma starts another positional argument only before named arguments.
-    if !at_cursor && at.named.is_empty() {
+    if !in_group_by && !at_cursor && at.named.is_empty() {
         at.position = Some(at.positional);
         at.positional += 1;
+    }
+    if in_group_by {
+        at.position = None;
+        at.name = None;
     }
     at
 }
