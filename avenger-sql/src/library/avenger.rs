@@ -109,7 +109,6 @@ pub(super) fn functions() -> Vec<Function> {
             .family(Family::Mark);
         function.clauses.over = super::Over::Forbidden;
         function.clauses.having = false;
-        function.clauses.group_by = false;
         let mut args = Vec::new();
         // A channel with a scale takes its channel function, named after the channel.
         for channel in mark.channels {

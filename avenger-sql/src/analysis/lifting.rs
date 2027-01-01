@@ -166,6 +166,12 @@ pub(crate) struct Lifting {
     pub extras: Vec<String>,
     /// Resolved inline-`GROUP BY` LOD aggregates inside this mark's channels or `ORDER BY`.
     pub lods: Vec<super::lod::LodAggregate>,
+    /// Subset of outer `PipeAggregate` group indices when the mark itself carries a coarser
+    /// inline `GROUP BY`.
+    pub outer_grain: Option<Vec<usize>>,
+    /// Unique typed placeholder standing in for a coarser lifted mark so it does not collide
+    /// with an identically-argued base-grain mark in the same `AGGREGATE`.
+    pub placeholder: Option<Expr>,
     /// The text of the call, which the printer of the stages reads.
     pub printed: PrintedCall,
 }
@@ -685,6 +691,7 @@ impl Pass<'_> {
         order_range: Option<TextRange>,
         condition: Option<&ast::CallWhere>,
         groups: Option<&[Expr]>,
+        panel_names: &[String],
         mut mark_lods: Vec<super::lod::LodAggregate>,
         range: TextRange,
     ) -> bool {
@@ -854,11 +861,7 @@ impl Pass<'_> {
                 .enumerate()
                 .filter_map(|(i, expr)| partitions.series.contains(expr).then_some(i))
                 .collect();
-            let outer_group_names: Vec<String> = self
-                .lod_frame
-                .as_ref()
-                .map(|f| f.outer_group_names.clone())
-                .unwrap_or_default();
+            let outer_group_names = panel_names;
             // Do NOT use `names` (which strips `bin(...)` down to `body_mass_g`) for identifier
             // matching or scope collision checks: only actual outer group aliases and bare column
             // names participate.
@@ -1095,6 +1098,8 @@ impl Pass<'_> {
             lod_clauses,
             has_coarser_lod,
             detail_keys,
+            outer_grain: None,
+            outer_group_by_range: None,
         };
         self.liftings.push(Lifting {
             mark: mark.clone(),
@@ -1104,6 +1109,8 @@ impl Pass<'_> {
             fill,
             extras: Vec::new(),
             lods: mark_lods,
+            outer_grain: None,
+            placeholder: None,
             printed,
         });
         true

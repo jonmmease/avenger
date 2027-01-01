@@ -634,4 +634,14 @@ async fn inline_group_by_lod_pre_aggregates_both_grains() {
                          ) AS chart";
     preaggregates_filter(mark_ratio, &islands(), &island_states(), 2).await;
     preaggregates_filter(mark_ratio, &masses(), &mass_states(), 2).await;
+
+    let mark_bg_total = "DECLARE brush SELECTION;\n\
+                         FROM penguins\n\
+                         |> AGGREGATE mark_bar(\
+                              x => species,\
+                              y => COUNT(*) WHERE brush GROUP BY ()\
+                            ) AS chart\n\
+                            GROUP BY island";
+    preaggregates_filter(mark_bg_total, &islands(), &island_states(), 1).await;
+    preaggregates_filter(mark_bg_total, &masses(), &mass_states(), 1).await;
 }

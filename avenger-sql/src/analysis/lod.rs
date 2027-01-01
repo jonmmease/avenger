@@ -296,22 +296,16 @@ impl Pass<'_> {
         })
     }
 
-    pub(super) fn begin_mark_lod(&mut self) -> Option<LodFrame> {
-        let (outer_group_names, outer_group_exprs, repeated_panels) = self
-            .lod_frame
-            .as_ref()
-            .map(|f| {
-                (
-                    f.outer_group_names.clone(),
-                    f.outer_group_exprs.clone(),
-                    f.repeated_panels,
-                )
-            })
-            .unwrap_or_default();
+    pub(super) fn begin_mark_lod_with(
+        &mut self,
+        panel_names: Vec<String>,
+        panel_exprs: Vec<Expr>,
+    ) -> Option<LodFrame> {
+        let repeated_panels = self.lod_frame.as_ref().is_some_and(|f| f.repeated_panels);
         self.lod_frame.replace(LodFrame {
             lods: Vec::new(),
-            outer_group_names,
-            outer_group_exprs,
+            outer_group_names: panel_names,
+            outer_group_exprs: panel_exprs,
             repeated_panels,
         })
     }
@@ -489,6 +483,28 @@ impl Pass<'_> {
         clause_range: TextRange,
         scope: Scope,
     ) -> Option<Expr> {
+        self.hoist_lod_expr_with(expr, spec, clause_range, None, scope)
+    }
+
+    pub(super) fn hoist_resolved_lod_expr(
+        &mut self,
+        expr: Expr,
+        spec: LodSpec,
+        clause_range: TextRange,
+        resolved: ResolvedGrain,
+        scope: Scope,
+    ) -> Option<Expr> {
+        self.hoist_lod_expr_with(expr, spec, clause_range, Some(resolved), scope)
+    }
+
+    fn hoist_lod_expr_with(
+        &mut self,
+        expr: Expr,
+        spec: LodSpec,
+        clause_range: TextRange,
+        resolved: Option<ResolvedGrain>,
+        scope: Scope,
+    ) -> Option<Expr> {
         if !self.check_lod_allowed(clause_range, scope) {
             return None;
         }
@@ -520,7 +536,7 @@ impl Pass<'_> {
                         agg_expr: af_expr,
                         spec: spec.clone(),
                         clause_range,
-                        resolved: None,
+                        resolved: resolved.clone(),
                     });
                 Ok(Transformed::new(
                     Expr::Placeholder(Placeholder::new_with_field(
@@ -546,13 +562,13 @@ impl Pass<'_> {
         }
     }
 
-    /// Resolves `lod`'s target grain against a pipe `|> AGGREGATE`'s grouping keys.
-    pub(super) fn resolve_pipe_grain(
+    /// Resolves `spec` against a pipe `|> AGGREGATE`'s grouping keys.
+    pub(super) fn resolve_spec_against(
         &mut self,
-        lod: &mut LodAggregate,
+        spec: &LodSpec,
         group_names: &[String],
         group_exprs: &[Expr],
-    ) -> bool {
+    ) -> Option<ResolvedGrain> {
         let match_key = |pass: &mut Self, key: &LodKey| -> Option<usize> {
             if let Some(name) = &key.single_ident {
                 if let Some(idx) = group_names
@@ -577,7 +593,7 @@ impl Pass<'_> {
             None
         };
 
-        let indices = match &lod.spec {
+        let indices = match spec {
             LodSpec::GrandTotal => Vec::new(),
             LodSpec::All => (0..group_exprs.len()).collect(),
             LodSpec::Keys(keys) => {
@@ -590,7 +606,7 @@ impl Pass<'_> {
                     }
                 }
                 if !ok {
-                    return false;
+                    return None;
                 }
                 matched
             }
@@ -604,14 +620,30 @@ impl Pass<'_> {
                     }
                 }
                 if !ok {
-                    return false;
+                    return None;
                 }
                 (0..group_exprs.len())
                     .filter(|i| !excluded.contains(i))
                     .collect()
             }
         };
-        lod.resolved = Some(resolve_grain_indices(indices, group_exprs.len()));
+        Some(resolve_grain_indices(indices, group_exprs.len()))
+    }
+
+    /// Resolves `lod`'s target grain against a pipe `|> AGGREGATE`'s grouping keys.
+    pub(super) fn resolve_pipe_grain(
+        &mut self,
+        lod: &mut LodAggregate,
+        group_names: &[String],
+        group_exprs: &[Expr],
+    ) -> bool {
+        if lod.resolved.is_some() {
+            return true;
+        }
+        let Some(resolved) = self.resolve_spec_against(&lod.spec, group_names, group_exprs) else {
+            return false;
+        };
+        lod.resolved = Some(resolved);
         true
     }
 }
