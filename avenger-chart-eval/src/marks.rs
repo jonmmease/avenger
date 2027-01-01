@@ -290,26 +290,31 @@ fn symbol_axis(rows: &LayerRows, channel: Channel, dim: usize) -> Option<CachedS
     }
 }
 
+pub(crate) fn normalize_adjustment(
+    adj: LinearScaleAdjustment,
+) -> Option<Option<LinearScaleAdjustment>> {
+    let s = adj.scale.abs();
+    if !(adj.scale.is_finite()
+        && adj.offset.is_finite()
+        && (1e-4..=1e4).contains(&s)
+        && adj.offset.abs() <= 1e6)
+    {
+        return None;
+    }
+    if adj.scale == 1.0 && adj.offset == 0.0 {
+        Some(None)
+    } else {
+        Some(Some(adj))
+    }
+}
+
 fn axis_adjustment(
     base: &CachedSymbolAxis,
     current: &CachedSymbolAxis,
 ) -> Option<Option<LinearScaleAdjustment>> {
     match (base, current) {
         (CachedSymbolAxis::Scaled(from), CachedSymbolAxis::Scaled(to)) => {
-            let adj = from.adjust(to).ok()?;
-            let s = adj.scale.abs();
-            if !(adj.scale.is_finite()
-                && adj.offset.is_finite()
-                && (1e-4..=1e4).contains(&s)
-                && adj.offset.abs() <= 1e6)
-            {
-                return None;
-            }
-            if adj.scale == 1.0 && adj.offset == 0.0 {
-                Some(None)
-            } else {
-                Some(Some(adj))
-            }
+            normalize_adjustment(from.adjust(to).ok()?)
         }
         (CachedSymbolAxis::Unscaled(a), CachedSymbolAxis::Unscaled(b)) if a == b => Some(None),
         _ => None,

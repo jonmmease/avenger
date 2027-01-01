@@ -192,6 +192,32 @@ impl<'a> LayerRows<'a> {
         self.table.num_rows()
     }
 
+    #[cfg(feature = "geo")]
+    pub(crate) fn with_filtered(
+        &self,
+        table: RecordBatch,
+        masks: BTreeMap<Channel, Vec<Vec<bool>>>,
+    ) -> Self {
+        Self {
+            table,
+            canvas: self.canvas,
+            chart: self.chart,
+            layer: self.layer,
+            mark: self.mark,
+            style: self.style,
+            styles: self.styles,
+            node: self.node,
+            variants: self.variants,
+            partition: self.partition,
+            scales: self.scales.clone(),
+            masks,
+            kinds: self.kinds.clone(),
+            engine: self.engine,
+            size: self.size,
+            name: self.name.clone(),
+        }
+    }
+
     pub(crate) fn encoding(&self, channel: Channel) -> Option<&proto::Encoding> {
         self.mark.encoding(channel)
     }

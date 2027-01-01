@@ -340,6 +340,8 @@ pub struct ChartEvaluator {
     carry_raster_cache: std::collections::HashMap<u64, Vec<crate::raster::CachedRaster>>,
     /// Cached base symbol marks per layer for affine `LinearScaleAdjustment` pan/zoom reuse.
     symbol_cache: Vec<Option<crate::marks::CachedSymbolLayer>>,
+    /// Cached base symbol marks per orthogonal geo layer for affine/wrapped pan/zoom reuse.
+    geo_symbol_cache: Vec<Option<crate::geo::CachedGeoSymbolLayer>>,
     selection_revision: u64,
 }
 
@@ -570,6 +572,7 @@ impl ChartEvaluator {
             raster_cache: Vec::new(),
             carry_raster_cache: std::collections::HashMap::new(),
             symbol_cache: Vec::new(),
+            geo_symbol_cache: Vec::new(),
             selection_revision: 0,
         })
     }
@@ -802,6 +805,7 @@ impl ChartEvaluator {
             self.prepared = Some(prepared);
             self.fitted.clear();
             self.symbol_cache.clear();
+            self.geo_symbol_cache.clear();
             park_raster_cache(&mut self.raster_cache, &mut self.carry_raster_cache);
             // The guides of a chart that prepared again are other guides under the same content
             // keys, as after new clauses of a selection that a domain reads, so the layout asks
@@ -998,6 +1002,8 @@ impl ChartEvaluator {
             .resize_with(resolved.tree.layers.len(), || None);
         self.symbol_cache
             .resize_with(resolved.tree.layers.len(), || None);
+        self.geo_symbol_cache
+            .resize_with(resolved.tree.layers.len(), || None);
         let mut plots = Vec::with_capacity(resolved.tree.plots.len());
         let hidden_tool =
             |chain: &[avenger_style::NodeId]| chain.iter().any(|node| styles[*node].is_hidden());
@@ -1106,8 +1112,24 @@ impl ChartEvaluator {
                     name: format!("{}/{}", plot_ref.name, layer.position),
                 };
                 // A mark at places on a geo plot draws the rows whose places the projection keeps.
+                // Orthogonal geo symbol layers skip viewport culling so GPU buffers stay cached.
+                let ortho_geo_scales = match layer.layer {
+                    LayerRef::Geo(geo_layer)
+                        if matches!(
+                            geo_layer.mark,
+                            Some(avenger_chart::proto::geo_layer::Mark::Symbol(_))
+                        ) =>
+                    {
+                        geo_fit.and_then(|fit| fit.orthogonal_scales())
+                    }
+                    _ => None,
+                };
                 let mut points = None;
-                let located = geo_fit.map(|fit| fit.locate(&rows)).transpose()?;
+                let located = if ortho_geo_scales.is_some() {
+                    None
+                } else {
+                    geo_fit.map(|fit| fit.locate(&rows)).transpose()?
+                };
                 if let Some((kept, located)) = located.flatten() {
                     if kept.len() != rows.len() {
                         rows.table = rows.rows(&kept)?;
@@ -1183,7 +1205,17 @@ impl ChartEvaluator {
                     (false, LayerRef::Geo(layer), _) => {
                         let mark = layer.mark.as_ref().expect("a valid layer has a mark");
                         let fit = geo_fit.expect("a geo plot fits its projection");
-                        geo::marks(&rows, mark, fit, points)?
+                        if let Some(scales) = ortho_geo_scales {
+                            geo::symbols_cached(
+                                &rows,
+                                fit,
+                                scales,
+                                &mut self.geo_symbol_cache[index],
+                                self.selection_revision,
+                            )?
+                        } else {
+                            geo::marks(&rows, mark, fit, points)?
+                        }
                     }
                     _ => unreachable!("a plot draws the layers of its coordinate system"),
                 };
@@ -1588,6 +1620,7 @@ impl ChartEvaluator {
         self.sizes.clear();
         self.fitted.clear();
         self.symbol_cache.clear();
+        self.geo_symbol_cache.clear();
         park_raster_cache(&mut self.raster_cache, &mut self.carry_raster_cache);
         Ok(())
     }

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use avenger_color::{ColorOrGradient, Gradient};
 use avenger_common::pattern::{PatternFill, PatternFills};
 use avenger_common::{
-    types::{LinearScaleAdjustment, PathTransform, SymbolShape},
+    types::{LinearScaleAdjustment, PathTransform, SymbolShape, WrapAdjustment},
     value::{ScalarOrArray, ScalarOrArrayValue},
 };
 use educe::Educe;
@@ -41,22 +41,28 @@ pub struct SceneSymbolMark {
     pub zindex: Option<i32>,
     pub x_adjustment: Option<LinearScaleAdjustment>,
     pub y_adjustment: Option<LinearScaleAdjustment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_wrap: Option<WrapAdjustment>,
 }
 
 impl SceneSymbolMark {
     pub fn x_iter(&self) -> Box<dyn Iterator<Item = f32> + '_> {
-        if let Some(adjustment) = self.x_adjustment {
-            let scale = adjustment.scale;
-            let offset = adjustment.offset;
-            Box::new(
-                self.x
-                    .as_iter(self.len as usize, self.indices.as_ref())
-                    .map(move |x| scale * x + offset),
-            )
-        } else {
-            self.x
-                .as_iter_owned(self.len as usize, self.indices.as_ref())
+        if self.x_adjustment.is_none() && self.x_wrap.is_none() {
+            return self
+                .x
+                .as_iter_owned(self.len as usize, self.indices.as_ref());
         }
+        let scale = self.x_adjustment.map_or(1.0, |a| a.scale);
+        let offset = self.x_adjustment.map_or(0.0, |a| a.offset);
+        let wrap = self.x_wrap;
+        Box::new(
+            self.x
+                .as_iter(self.len as usize, self.indices.as_ref())
+                .map(move |x| {
+                    let p = scale * x + offset;
+                    wrap.map_or(p, |w| w.apply(p))
+                }),
+        )
     }
 
     pub fn x_vec(&self) -> Vec<f32> {
@@ -216,6 +222,7 @@ impl Default for SceneSymbolMark {
             zindex: None,
             x_adjustment: None,
             y_adjustment: None,
+            x_wrap: None,
         }
     }
 }
