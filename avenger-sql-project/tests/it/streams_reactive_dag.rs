@@ -1834,12 +1834,12 @@ async fn mark_geo_datashade_zoom_debounce_pan_immediate_settle_flush_and_bake() 
     assert_eq!(graph.next_tick(), None);
     assert_eq!((r0.2, r0.3), (vec![-120.0, 120.0], vec![-60.0, 60.0]));
 
-    // Unsettled zooms (t=10ms, 80ms) are held until settle or the 210ms deadline.
+    // Unsettled zooms (t=10ms, 80ms) are held until settle or trailing wait expires.
     let held1 = send(&graph, Some(vp(-60.0, 60.0, 30.0, -30.0, false)), 10).await;
     assert_eq!(graph.next_tick(), at(210));
     assert_eq!(held1.2, vec![-120.0, 120.0]);
     let held2 = send(&graph, Some(vp(-40.0, 40.0, 20.0, -20.0, false)), 80).await;
-    assert_eq!(graph.next_tick(), at(210));
+    assert_eq!(graph.next_tick(), at(280));
     assert_eq!(held2.2, vec![-120.0, 120.0]);
 
     // Settle (t=120ms): flushes immediately, cancels timer, projected step matches native base_step.
