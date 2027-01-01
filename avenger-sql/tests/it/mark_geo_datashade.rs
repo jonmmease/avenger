@@ -1,4 +1,4 @@
-//! End-to-end tests for `mark_geo_datashade(...)` in `avenger.raster`.
+//! End-to-end tests for `mark_geo_datashade(...)` in `avenger.geo_raster`.
 
 use super::mark_datashade::{
     cascade, catalog_with, engine, eval_chart, find_images, find_symbols, first_chart,
@@ -200,7 +200,7 @@ async fn run_with_geo_viewport(
 async fn minimal_mark_geo_datashade_defaults_and_pole_filtering() {
     let catalog = catalog_with("pts", geo_points_batch());
     let sql = "
-IMPORT MODULE avenger.raster.mark_geo_datashade;
+IMPORT MODULE avenger.geo_raster.mark_geo_datashade;
 FROM pts |> AGGREGATE mark_geo_datashade(lon, lat, scatter_threshold => 0) AS chart
 ";
     let analysis = analysis_in(&catalog, sql);
@@ -246,7 +246,7 @@ async fn alternate_projections_and_geo_options() {
         };
         let sql = format!(
             "
-IMPORT MODULE avenger.raster.mark_geo_datashade;
+IMPORT MODULE avenger.geo_raster.mark_geo_datashade;
 FROM pts |> AGGREGATE mark_geo_datashade(
     lon,
     lat,
@@ -273,7 +273,7 @@ FROM pts |> AGGREGATE mark_geo_datashade(
 
     // `tiles`, `whole_sphere`, and explicit `fit` box forward cleanly.
     let sql = "
-IMPORT MODULE avenger.raster.mark_geo_datashade;
+IMPORT MODULE avenger.geo_raster.mark_geo_datashade;
 FROM pts |> AGGREGATE mark_geo_datashade(
     lon,
     lat,
@@ -294,7 +294,7 @@ FROM pts |> AGGREGATE mark_geo_datashade(
 
     // Omitted `attribution` stays `None` so layering with an attributed sibling succeeds (Bug #1).
     let layered_sql = "
-IMPORT MODULE avenger.raster.mark_geo_datashade;
+IMPORT MODULE avenger.geo_raster.mark_geo_datashade;
 FROM (
   FROM pts |> AGGREGATE mark_geo_datashade(lon, lat, scatter_threshold => 0) AS ds
 ) CROSS JOIN (
@@ -335,7 +335,7 @@ async fn shading_modes_and_mutual_exclusion() {
     ] {
         let sql = format!(
             "
-IMPORT MODULE avenger.raster.mark_geo_datashade;
+IMPORT MODULE avenger.geo_raster.mark_geo_datashade;
 FROM pts |> AGGREGATE mark_geo_datashade(
     longitude => lon,
     latitude => lat,
@@ -358,7 +358,7 @@ FROM pts |> AGGREGATE mark_geo_datashade(
     // Mutual exclusion of `fill` and `color`.
     let analysis = analysis_in(
         &catalog,
-        "IMPORT MODULE avenger.raster.mark_geo_datashade;
+        "IMPORT MODULE avenger.geo_raster.mark_geo_datashade;
          FROM pts |> AGGREGATE mark_geo_datashade(longitude => lon, latitude => lat, fill => COUNT(*), color => grp) AS chart;",
     );
     assert!(!analysis.diagnostics.is_empty());
@@ -368,7 +368,7 @@ FROM pts |> AGGREGATE mark_geo_datashade(
 async fn viewport_snapping_antimeridian_and_full_sphere_clamp() {
     let catalog = catalog_with("pts", geo_points_batch());
     let sql = "
-IMPORT MODULE avenger.raster.mark_geo_datashade;
+IMPORT MODULE avenger.geo_raster.mark_geo_datashade;
 FROM pts |> AGGREGATE mark_geo_datashade(lon, lat, scatter_threshold => 0) AS chart
 ";
 
@@ -416,8 +416,8 @@ async fn scatter_handoff_antimeridian_filter_and_styling() {
 
     // Antimeridian viewport [140, 220] x [-20, 40] should capture lon=150, 175, -170 (wrapped 190).
     let sql = "
-IMPORT MODULE avenger.raster.mark_geo_datashade;
-IMPORT MODULE avenger.raster.DatashadeScatter;
+IMPORT MODULE avenger.geo_raster.mark_geo_datashade;
+IMPORT MODULE avenger.geo_raster.DatashadeScatter;
 IMPORT MODULE avenger.tools.*;
 FROM pts |> AGGREGATE mark_geo_datashade(
     lon,
@@ -476,7 +476,7 @@ FROM pts |> AGGREGATE mark_geo_datashade(
     .unwrap();
     let edge_catalog = catalog_with("pts", edge_batch);
     let edge_sql = "
-IMPORT MODULE avenger.raster.mark_geo_datashade;
+IMPORT MODULE avenger.geo_raster.mark_geo_datashade;
 FROM pts |> AGGREGATE mark_geo_datashade(lon, lat, scatter_threshold => 10) AS chart
 ";
     let edge_chart = run_with_geo_viewport(
@@ -495,7 +495,7 @@ FROM pts |> AGGREGATE mark_geo_datashade(lon, lat, scatter_threshold => 10) AS c
 
     // Component stylesheet default applies when scatter overrides are omitted.
     let default_sql = "
-IMPORT MODULE avenger.raster.mark_geo_datashade;
+IMPORT MODULE avenger.geo_raster.mark_geo_datashade;
 FROM pts |> AGGREGATE mark_geo_datashade(lon, lat, scatter_threshold => 10) AS chart
 ";
     let default_analysis = analysis_in(&catalog, default_sql);
@@ -519,7 +519,7 @@ async fn selection_restyle_and_empty_input() {
     let catalog = catalog_with("pts", geo_points_batch());
     let restyle_sql = "
 DECLARE brush SELECTION;
-IMPORT MODULE avenger.raster.mark_geo_datashade;
+IMPORT MODULE avenger.geo_raster.mark_geo_datashade;
 IMPORT MODULE avenger.tools.*;
 FROM pts |> AGGREGATE mark_geo_datashade(
     lon,
@@ -539,7 +539,7 @@ FROM pts |> AGGREGATE mark_geo_datashade(
     // Empty input table produces zero errors and evaluates cleanly.
     let empty_cat = catalog_with("pts", empty_geo_batch());
     let sql = "
-IMPORT MODULE avenger.raster.mark_geo_datashade;
+IMPORT MODULE avenger.geo_raster.mark_geo_datashade;
 FROM pts |> AGGREGATE mark_geo_datashade(lon, lat, scatter_threshold => 0) AS chart
 ";
     let batches = run_in(&session(), &empty_cat, sql).await.unwrap();
@@ -562,7 +562,7 @@ async fn regional_viewport_settle_does_not_expand_domain() {
     .unwrap();
     let catalog = catalog_with("nyc", batch);
     let sql = "
-IMPORT MODULE avenger.raster.mark_geo_datashade;
+IMPORT MODULE avenger.geo_raster.mark_geo_datashade;
 FROM nyc |> AGGREGATE mark_geo_datashade(lon, lat, scatter_threshold => 0) AS chart
 ";
 
@@ -613,7 +613,7 @@ async fn geo_datashade_selection_field_and_linked_histogram() {
         let sql = format!(
             "
 DECLARE brush SELECTION;
-IMPORT MODULE avenger.raster.mark_geo_datashade;
+IMPORT MODULE avenger.geo_raster.mark_geo_datashade;
 IMPORT MODULE avenger.tools.select;
 FROM pts |> AGGREGATE mark_geo_datashade(
     longitude => lon,
@@ -649,7 +649,7 @@ FROM pts |> AGGREGATE mark_geo_datashade(
     // 2. Linked `hconcat` with a histogram filtered by `WHERE brush` analyzes cleanly.
     let linked_sql = "
 DECLARE brush SELECTION;
-IMPORT MODULE avenger.raster.mark_geo_datashade;
+IMPORT MODULE avenger.geo_raster.mark_geo_datashade;
 IMPORT MODULE avenger.tools.*;
 FROM (
   FROM pts

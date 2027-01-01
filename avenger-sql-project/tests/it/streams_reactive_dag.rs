@@ -1755,7 +1755,7 @@ async fn mark_geo_datashade_zoom_debounce_pan_immediate_settle_flush_and_bake() 
     let merc_inv_y = |y: f64| (2.0 * y.exp().atan() - PI / 2.0) * 180.0 / PI;
 
     let sql = r#"
-        IMPORT MODULE avenger.raster.mark_geo_datashade;
+        IMPORT MODULE avenger.geo_raster.mark_geo_datashade;
         FROM UNNEST([
             STRUCT(-120.0 AS lon, -60.0 AS lat),
             STRUCT(0.0 AS lon, 0.0 AS lat),
