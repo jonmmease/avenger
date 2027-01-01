@@ -191,8 +191,8 @@ fn cell(declared: &Declared) -> Option<f64> {
 }
 
 /// The grid of each dimension of the box of `declared` that selects cells: each dimension that
-/// the box covers, whose scale has a numeric range, and that does not wrap, with the plot's scale
-/// of the last evaluation.
+/// the box covers, whose scale has a numeric range, and that either does not wrap or uses a
+/// wrapped longitude scale, with the plot's scale of the last evaluation.
 fn grids(declared: &Declared, covers: [bool; 2]) -> [Option<PixelGrid>; 2] {
     let Some(cell) = cell(declared) else {
         return [None, None];

@@ -98,10 +98,15 @@ impl Coords {
     }
 
     /// The width of a cell along `dimension` in positions, when a box covers whole cells along
-    /// it: when the app sets a cell wider than 0 and the dimension does not wrap.
+    /// it: when the app sets a cell wider than 0 and the dimension either does not wrap or uses
+    /// a wrapped longitude scale.
     pub(crate) fn snap(&self, dimension: usize) -> Option<f64> {
-        let wraps = self.dimension(dimension).period().is_some();
-        self.cells[dimension].filter(|cell| *cell > 0.0 && !wraps)
+        let dim = self.dimension(dimension);
+        let wraps = dim.period().is_some();
+        let cyclic_grid = dim
+            .scale()
+            .is_some_and(|scale| scale.scale_impl.scale_type() == "longitude");
+        self.cells[dimension].filter(|cell| *cell > 0.0 && (!wraps || cyclic_grid))
     }
 
     /// The position of the data `value`.

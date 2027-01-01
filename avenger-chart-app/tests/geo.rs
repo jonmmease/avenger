@@ -131,18 +131,42 @@ async fn a_row_of_the_events_holds_the_place_under_the_pointer() {
 }
 
 /// An orthogonal Web Mercator geo plot produces a `SelectionFocus` with `PixelGrid`s for both
-/// `longitude` and `latitude` (on both box `interval()` and `lasso()`), and dragging a box writes
-/// `Condition::CyclicRange { cells: Some(...), .. }`.
+/// `longitude` and `latitude` (on both box `interval()` and `lasso()`), dragging a box writes
+/// `Condition::CyclicRange { cells: Some(...), .. }`, and `Focus::with_cells` restores cells
+/// after stripping them on both whole-sphere and fitted (offset-origin) views.
 #[tokio::test(flavor = "multi_thread")]
 async fn mercator_geo_plot_focuses_and_writes_cyclic_cells() {
-    let mercator = |tools: Vec<ToolBuilder>| {
+    use avenger_chart_app::{ChartApp, SelectionFocus};
+    use avenger_eventstream::window::ElementState;
+    use avenger_selection::{Condition, Resolution, SelectionState};
+    use std::sync::Mutex;
+
+    let focus_app = |chart: Chart| async move {
+        let foci: Arc<Mutex<Vec<Option<SelectionFocus>>>> = Arc::new(Mutex::new(Vec::new()));
+        let heard = foci.clone();
+        let app = ChartApp::new(chart, cascade(), engine())
+            .size(SIZE)
+            .on_focus(move |focus| heard.lock().unwrap().push(focus.cloned()))
+            .build()
+            .await
+            .unwrap()
+            .with_runtime(tokio::runtime::Handle::current())
+            .unwrap();
+        (app, foci)
+    };
+    let mercator = |whole_sphere: bool, tools: Vec<ToolBuilder>| {
         let places = GeoLayer::symbol(
             cities(),
             GeoSymbolMark::builder().longitude("lon").latitude("lat"),
         );
-        let options = Geo::new(Projection::builtin(ProjectionType::Mercator).whole_sphere());
+        let projection = Projection::builtin(ProjectionType::Mercator);
+        let projection = if whole_sphere {
+            projection.whole_sphere()
+        } else {
+            projection
+        };
         Chart::builder(
-            Plot::geo(GeoPlot::new(options, [places]))
+            Plot::geo(GeoPlot::new(Geo::new(projection), [places]))
                 .id("map")
                 .tools(tools),
         )
@@ -151,56 +175,93 @@ async fn mercator_geo_plot_focuses_and_writes_cyclic_cells() {
         .unwrap()
     };
 
-    // 1. Box interval writes cyclic longitude cells + latitude cells.
-    let interval = Select::interval("brush", IntervalSelect::builder());
-    let (mut box_app, _, _) = app(mercator(vec![interval.into()])).await;
-    let [x, y, width, height] = box_app.state().plots()[0].rect;
-    send(
-        &mut box_app,
-        drag(
-            [x + width * 0.3, y + height * 0.3],
-            [x + width * 0.7, y + height * 0.6],
-        ),
-    )
-    .await;
-    let clauses = box_app.state().evaluator().selections()["brush"]
-        .clauses
-        .clone();
-    assert_eq!(clauses.len(), 1);
-    let has_cyclic_cells = clauses[0].conditions.iter().any(|c| {
-        matches!(
+    // 1. Box interval on both whole-sphere and fitted Mercator (fractional extent origin != 0).
+    for whole_sphere in [true, false] {
+        let interval = Select::interval("brush", IntervalSelect::builder());
+        let (mut box_app, foci) = focus_app(mercator(whole_sphere, vec![interval.into()])).await;
+        let [x, y, width, height] = box_app.state().plots()[0].rect;
+        send(
+            &mut box_app,
+            drag(
+                [x + width * 0.3, y + height * 0.3],
+                [x + width * 0.7, y + height * 0.6],
+            ),
+        )
+        .await;
+        let focus = foci
+            .lock()
+            .unwrap()
+            .iter()
+            .flatten()
+            .next()
+            .unwrap_or_else(|| panic!("expected SelectionFocus (whole_sphere={whole_sphere})"))
+            .clone()
+            .focus()
+            .unwrap();
+        assert_eq!(focus.dimensions.len(), 2);
+        assert!(focus.dimensions.iter().all(|d| d.grid.is_some()));
+
+        let clauses = box_app.state().evaluator().selections()["brush"]
+            .clauses
+            .clone();
+        assert_eq!(clauses.len(), 1);
+        assert!(clauses[0].conditions.iter().any(|c| matches!(
             c,
-            avenger_selection::Condition::CyclicRange {
+            Condition::CyclicRange {
                 column,
                 cells: Some(span),
                 ..
             } if column == "lon" && !span.ranges.is_empty()
-        )
-    });
-    assert!(
-        has_cyclic_cells,
-        "expected CyclicRange with cells on Mercator longitude, got {:?}",
-        clauses[0].conditions
-    );
-    let has_lat_cells = clauses[0].conditions.iter().any(|c| {
-        matches!(
+        )));
+        assert!(clauses[0].conditions.iter().any(|c| matches!(
             c,
-            avenger_selection::Condition::Range {
+            Condition::Range {
                 column,
                 cells: Some(_),
                 ..
             } if column == "lat"
-        )
-    });
-    assert!(
-        has_lat_cells,
-        "expected Range with cells on Mercator latitude, got {:?}",
-        clauses[0].conditions
-    );
+        )));
 
-    // 2. Lasso writes PolygonCells with both Mercator grids.
+        // Strip cells (simulating chart-format transport) and verify `Focus::with_cells` restores both.
+        let mut stripped = clauses.clone();
+        for condition in &mut stripped[0].conditions {
+            match condition {
+                Condition::CyclicRange { cells, .. } => *cells = None,
+                Condition::Range { cells, .. } => *cells = None,
+                _ => {}
+            }
+        }
+        let restored = focus.with_cells(&stripped);
+        assert!(
+            restored[0].conditions.iter().any(|c| matches!(
+                c,
+                Condition::CyclicRange {
+                    column,
+                    cells: Some(_),
+                    ..
+                } if column == "lon"
+            )),
+            "expected restored CyclicRange cells (whole_sphere={whole_sphere}), got {:?}",
+            restored[0].conditions
+        );
+        assert!(
+            restored[0].conditions.iter().any(|c| matches!(
+                c,
+                Condition::Range {
+                    column,
+                    cells: Some(_),
+                    ..
+                } if column == "lat"
+            )),
+            "expected restored Range cells (whole_sphere={whole_sphere}), got {:?}",
+            restored[0].conditions
+        );
+        assert!(focus.serves(&SelectionState::new(Resolution::Intersect, restored)));
+    }
+
+    // 2. Lasso focuses with both Mercator grids and writes PolygonCells.
     let lasso_tool = Select::lasso("brush", LassoSelect::builder());
-    let (mut lasso_app, _, _) = app(mercator(vec![lasso_tool.into()])).await;
+    let (mut lasso_app, foci) = focus_app(mercator(true, vec![lasso_tool.into()])).await;
     let [lx, ly, lw, lh] = lasso_app.state().plots()[0].rect;
     let path = [
         [lx + lw * 0.25, ly + lh * 0.25],
@@ -212,27 +273,34 @@ async fn mercator_geo_plot_focuses_and_writes_cyclic_cells() {
         &mut lasso_app,
         [
             moved(path[0]),
-            mouse(avenger_eventstream::window::ElementState::Pressed),
+            mouse(ElementState::Pressed),
             moved(path[1]),
             moved(path[2]),
             moved(path[3]),
-            mouse(avenger_eventstream::window::ElementState::Released),
+            mouse(ElementState::Released),
         ],
     )
     .await;
+    let focus = foci
+        .lock()
+        .unwrap()
+        .iter()
+        .flatten()
+        .next()
+        .expect("expected lasso SelectionFocus")
+        .clone()
+        .focus()
+        .unwrap();
+    assert_eq!(focus.dimensions.len(), 2);
+    assert!(focus.dimensions.iter().all(|d| d.grid.is_some()));
+
     let l_clauses = lasso_app.state().evaluator().selections()["brush"]
         .clauses
         .clone();
     assert_eq!(l_clauses.len(), 1);
-    let has_poly_cells = l_clauses[0].conditions.iter().any(|c| {
-        matches!(
-            c,
-            avenger_selection::Condition::Polygon { cells: Some(_), .. }
-        )
-    });
-    assert!(
-        has_poly_cells,
-        "expected Polygon with cells on Mercator lasso, got {:?}",
-        l_clauses[0].conditions
-    );
+    assert!(l_clauses[0]
+        .conditions
+        .iter()
+        .any(|c| matches!(c, Condition::Polygon { cells: Some(_), .. })));
+    assert!(focus.serves(&SelectionState::new(Resolution::Intersect, l_clauses)));
 }

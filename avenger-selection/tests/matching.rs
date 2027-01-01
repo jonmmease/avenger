@@ -159,8 +159,11 @@ fn cyclic_ranges_wrap() {
 
 #[test]
 fn cyclic_pixel_grid_spans_focus_and_keys() {
-    use avenger_scales::scales::geo::LongitudeScale;
-    use avenger_selection::{Focus, FocusDimension, PixelGrid};
+    use avenger_scales::scales::{
+        geo::{LongitudeScale, MercatorLatScale},
+        linear::LinearScale,
+    };
+    use avenger_selection::{Focus, FocusDimension, PixelGrid, PolygonCells};
 
     // 1. Default world centered at 0 (wrap cut at ±180°), 360px wide -> 1px per degree.
     let grid0 = PixelGrid::new(
@@ -173,15 +176,16 @@ fn cyclic_pixel_grid_spans_focus_and_keys() {
     let normal = grid0.cyclic_span_between(-10.0, 20.0, 360.0).unwrap();
     assert_eq!(normal.ranges, vec![[170, 199]]);
 
-    // Cut-crossing interval [170, -170] -> 2 ranges [0, 9] and [350, 359].
+    // Cut-crossing interval [170, -170] -> 2 ranges [0, 9] and [350, 360] (includes +180° cell).
     let wrapped = grid0.cyclic_span_between(170.0, -170.0, 360.0).unwrap();
-    assert_eq!(wrapped.ranges, vec![[0, 9], [350, 359]]);
+    assert_eq!(wrapped.ranges, vec![[0, 9], [350, 360]]);
 
-    // Full sphere [-180, 180] -> 1 range [0, 359].
+    // Full sphere [-180, 180] -> 1 range [0, 360] (includes +180° cell).
     let full = grid0.cyclic_span_between(-180.0, 180.0, 360.0).unwrap();
-    assert_eq!(full.ranges, vec![[0, 359]]);
+    assert_eq!(full.ranges, vec![[0, 360]]);
 
-    // Verify `matches` and `matches_keys` agree across wrapped and unwrapped longitudes + null.
+    // Verify `matches` (with cells), `matches_keys`, and `matches` (without cells) agree across
+    // wrapped, unwrapped, boundary (+180, -180, 179.99999), and null longitudes.
     let lons = numbers(&[
         Some(175.0),
         Some(-175.0),
@@ -189,33 +193,82 @@ fn cyclic_pixel_grid_spans_focus_and_keys() {
         None,
         Some(535.0),
         Some(169.5),
+        Some(180.0),
+        Some(-180.0),
+        Some(179.99999),
     ]);
-    let keys = grid0.cells(&lons).unwrap();
-    let cond = Condition::CyclicRange {
-        column: "lon".into(),
-        channel: Some("longitude".into()),
-        start: 170.0,
-        end: -170.0,
-        period: 360.0,
-        cells: Some(wrapped.clone()),
-    };
-    let prepared = cond
-        .prepare(&[arrow::datatypes::DataType::Float64])
-        .unwrap();
-    let row_bits: Vec<bool> = prepared
-        .matches(std::slice::from_ref(&lons))
-        .unwrap()
-        .iter()
-        .map(|b| b.unwrap())
-        .collect();
-    let key_bits: Vec<bool> = prepared
-        .matches_keys(&[Arc::new(keys)])
-        .unwrap()
-        .iter()
-        .map(|b| b.unwrap())
-        .collect();
-    assert_eq!(row_bits, [true, true, false, false, true, false]);
-    assert_eq!(key_bits, row_bits);
+    let keys: ArrayRef = Arc::new(grid0.cells(&lons).unwrap());
+    for (start, end, span, expected) in [
+        (
+            170.0,
+            -170.0,
+            wrapped.clone(),
+            [true, true, false, false, true, false, true, true, true],
+        ),
+        (
+            -180.0,
+            180.0,
+            full.clone(),
+            [true, true, true, false, true, true, true, true, true],
+        ),
+    ] {
+        let with_cells_cond = Condition::CyclicRange {
+            column: "lon".into(),
+            channel: Some("longitude".into()),
+            start,
+            end,
+            period: 360.0,
+            cells: Some(span),
+        };
+        let exact_cond = Condition::CyclicRange {
+            column: "lon".into(),
+            channel: Some("longitude".into()),
+            start,
+            end,
+            period: 360.0,
+            cells: None,
+        };
+        let prepared = with_cells_cond
+            .prepare(&[arrow::datatypes::DataType::Float64])
+            .unwrap();
+        let row_bits: Vec<bool> = prepared
+            .matches(std::slice::from_ref(&lons))
+            .unwrap()
+            .iter()
+            .map(|b| b.unwrap())
+            .collect();
+        let key_bits: Vec<bool> = prepared
+            .matches_keys(std::slice::from_ref(&keys))
+            .unwrap()
+            .iter()
+            .map(|b| b.unwrap())
+            .collect();
+        let exact_bits: Vec<bool> = exact_cond
+            .matches(std::slice::from_ref(&lons))
+            .unwrap()
+            .iter()
+            .map(|b| b.unwrap())
+            .collect();
+        assert_eq!(row_bits, expected, "({start}, {end}) row_bits");
+        assert_eq!(key_bits, expected, "({start}, {end}) key_bits");
+        assert_eq!(exact_bits, expected, "({start}, {end}) exact_bits");
+    }
+
+    // Tiny cut-crossing and zero-width cut intervals must NOT become full-period.
+    for (start, end) in [(179.9999999999, -179.9999999999), (180.0, -180.0)] {
+        let tiny = grid0.cyclic_span_between(start, end, 360.0).unwrap();
+        assert_eq!(tiny.ranges, vec![[0, 0], [360, 360]], "({start}, {end})");
+    }
+
+    // Non-finite endpoints, non-360° periods, and non-longitude scales are rejected.
+    assert!(grid0
+        .cyclic_span_between(f64::NEG_INFINITY, f64::INFINITY, 360.0)
+        .is_err());
+    assert!(grid0.cyclic_span_between(f64::NAN, 10.0, 360.0).is_err());
+    assert!(grid0.cyclic_span_between(-10.0, 10.0, 180.0).is_err());
+    let linear_grid =
+        PixelGrid::new(LinearScale::configured((-180.0, 180.0), (0.0, 360.0)), 1.0).unwrap();
+    assert!(linear_grid.cyclic_span_between(-10.0, 10.0, 360.0).is_err());
 
     // `Focus::with_cells` fills `cells: Some(...)` for edge-aligned cyclic ranges and `serves` returns true.
     let focus = Focus {
@@ -257,14 +310,31 @@ fn cyclic_pixel_grid_spans_focus_and_keys() {
             .ranges,
         vec![[150, 209]]
     );
-    // [-10, 10] crosses cut at 0° -> 2 ranges [0, 9] and [350, 359].
+    // [-10, 10] crosses cut at 0° -> 2 ranges [0, 9] and [350, 360].
     assert_eq!(
         grid180
             .cyclic_span_between(-10.0, 10.0, 360.0)
             .unwrap()
             .ranges,
-        vec![[0, 9], [350, 359]]
+        vec![[0, 9], [350, 360]]
     );
+
+    // 3. PolygonCells::cover_values rejects polygons crossing the longitude wrap cut, but allows
+    // wide polygons that stay clear of the cut.
+    let lat_grid = PixelGrid::new(
+        MercatorLatScale::configured((80.0, -80.0), (0.0, 200.0)),
+        1.0,
+    )
+    .unwrap();
+    let lats = Arc::new(Float64Array::from(vec![-20.0, -20.0, 20.0, 20.0])) as ArrayRef;
+    let crosses_zero_cut = Arc::new(Float64Array::from(vec![-10.0, 10.0, 10.0, -10.0])) as ArrayRef;
+    assert!(PolygonCells::cover_values(
+        [grid180, lat_grid.clone()],
+        &[(crosses_zero_cut, lats.clone())]
+    )
+    .is_err());
+    let wide_safe = Arc::new(Float64Array::from(vec![-100.0, 100.0, 100.0, -100.0])) as ArrayRef;
+    assert!(PolygonCells::cover_values([grid0, lat_grid], &[(wide_safe, lats)]).is_ok());
 }
 
 /// The states of the one selection `brush`, of `resolution` with `clauses`.

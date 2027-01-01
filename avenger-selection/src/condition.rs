@@ -59,8 +59,9 @@ pub enum Condition {
         cells: Option<PolygonCells>,
     },
     /// A row matches when its value of `column` is from `start` forward to `end`, in a dimension
-    /// whose values wrap after `period`, such as longitudes in degrees with a period of 360. When
-    /// `end` is less than `start`, the range crosses the wrap.
+    /// whose values wrap after `period`, such as longitudes in degrees with a period of 360, or
+    /// with `cells`, when its value lies in one of the cell ranges. When `end` is less than
+    /// `start`, the range crosses the wrap.
     CyclicRange {
         column: String,
         channel: Option<String>,
@@ -258,18 +259,10 @@ impl PreparedCondition {
                     cells: Some(span), ..
                 },
                 _,
-            ) => {
-                let key = cells(0)?;
-                let cell = key.values();
-                let within = BooleanBuffer::collect_bool(key.len(), |row| {
-                    (span.first <= cell[row]) & (cell[row] <= span.last)
-                });
-                let within = match key.nulls() {
-                    Some(nulls) => &within & nulls.inner(),
-                    None => within,
-                };
-                Ok(BooleanArray::new(within, None))
-            }
+            ) => Ok(crate::grid::covers_ranges(
+                cells(0)?,
+                &[[span.first, span.last]],
+            )),
             (Condition::Polygon { .. }, Prepared::Cells(raster)) => {
                 Ok(raster.covers(cells(0)?, cells(1)?))
             }
@@ -278,21 +271,7 @@ impl PreparedCondition {
                     cells: Some(span), ..
                 },
                 _,
-            ) => {
-                let key = cells(0)?;
-                let cell = key.values();
-                let within = BooleanBuffer::collect_bool(key.len(), |row| {
-                    let c = cell[row];
-                    span.ranges
-                        .iter()
-                        .any(|&[first, last]| (first <= c) & (c <= last))
-                });
-                let within = match key.nulls() {
-                    Some(nulls) => &within & nulls.inner(),
-                    None => within,
-                };
-                Ok(BooleanArray::new(within, None))
-            }
+            ) => Ok(crate::grid::covers_ranges(cells(0)?, &span.ranges)),
             (condition, _) => Err(SelectionError::Condition(format!(
                 "only ranges and polygons with cells, and sets, have keys, not the condition of {:?}",
                 condition.columns()
