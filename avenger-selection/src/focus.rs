@@ -70,6 +70,11 @@ pub fn focus_serves(owner: &str, dimensions: &[FocusDimension], state: &Selectio
                 cells: Some(cells),
                 ..
             } => gridded(x_column, &cells.grids[0]) && gridded(y_column, &cells.grids[1]),
+            Condition::CyclicRange {
+                column,
+                cells: Some(span),
+                ..
+            } => gridded(column, &span.grid),
             Condition::Set { columns, .. } => columns
                 .iter()
                 .all(|column| dimension(column).is_some_and(|dimension| dimension.grid.is_none())),
@@ -125,6 +130,18 @@ impl Focus {
                         if let (Some(gx), Some(gy)) = (grid_for(x_column), grid_for(y_column)) {
                             *cells =
                                 PolygonCells::cover_values([gx.clone(), gy.clone()], polygons).ok();
+                        }
+                    }
+                    Condition::CyclicRange {
+                        column,
+                        start,
+                        end,
+                        period,
+                        cells: cells @ None,
+                        ..
+                    } => {
+                        if let Some(grid) = grid_for(column) {
+                            *cells = grid.cyclic_span_of(*start, *end, *period).ok().flatten();
                         }
                     }
                     _ => {}

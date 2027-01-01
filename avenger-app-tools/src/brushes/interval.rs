@@ -600,7 +600,10 @@ where
             let Some(cell) = coords.snap(index).filter(|_| self.covers[index]) else {
                 continue;
             };
-            let origin = dimension.extent()[0];
+            let origin = dimension
+                .scale()
+                .and_then(|scale| scale.numeric_interval_range().ok())
+                .map_or(dimension.extent()[0], |(a, b)| a.min(b));
             let [low, high] = ranges[index];
             ranges[index] = [
                 origin + ((low - origin) / cell).floor() * cell,

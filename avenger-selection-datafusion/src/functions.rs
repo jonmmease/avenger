@@ -378,6 +378,11 @@ impl InKeys {
                     cells: Some(cells),
                     ..
                 } => pixel(x_column, &cells.grids[0]) && pixel(y_column, &cells.grids[1]),
+                Condition::CyclicRange {
+                    column,
+                    cells: Some(span),
+                    ..
+                } => pixel(column, &span.grid),
                 _ => false,
             };
             if !compatible {

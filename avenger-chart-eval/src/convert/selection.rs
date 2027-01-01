@@ -169,6 +169,7 @@ fn condition(values: &impl Values, condition: &proto::Condition) -> Result<Condi
             start: range.start,
             end: range.end,
             period: range.period,
+            cells: None,
         },
     })
 }
@@ -257,6 +258,7 @@ fn format_condition(condition: &Condition) -> Result<proto::ConditionBuilder> {
             start,
             end,
             period,
+            ..
         } => proto::CyclicRange::new(column.clone())
             .channel(channel_of(channel.as_deref())?)
             .start(*start)

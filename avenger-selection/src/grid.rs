@@ -161,6 +161,200 @@ impl PixelGrid {
         let (a, b) = (edge(a), edge(b));
         self.clone().span(a.min(b), a.max(b))
     }
+
+    /// The pixel interval(s) along a cyclic longitude dimension for the forward arc from `start`
+    /// to `end` with period `period`, split at the grid's wrap cut when the arc crosses it.
+    fn cyclic_pixel_bounds(&self, start: f64, end: f64, period: f64) -> Result<CyclicBounds> {
+        if self.scale.scale_impl.scale_type() != "longitude" {
+            return Err(SelectionError::Grid(
+                "cyclic cell spans require a longitude scale".to_string(),
+            ));
+        }
+        if !(period.is_finite() && (period - 360.0).abs() <= 1e-9) {
+            return Err(SelectionError::Grid(format!(
+                "a longitude cyclic period is 360 degrees, not {period}"
+            )));
+        }
+        if !(start.is_finite() && end.is_finite()) {
+            return Err(SelectionError::Grid(
+                "cyclic range endpoints must be finite".to_string(),
+            ));
+        }
+        if self.scale.config.option_boolean("clamp", false)
+            || self.scale.config.option_boolean("round", false)
+        {
+            return Err(SelectionError::Grid(
+                "cyclic cell spans do not support clamped or rounded scales".to_string(),
+            ));
+        }
+        let (dom0, dom1) = self.scale.numeric_interval_domain().map_err(|error| {
+            SelectionError::Grid(format!("a grid needs a numeric domain: {error}"))
+        })?;
+        let (r0, r1) = self.scale.numeric_interval_range().map_err(|error| {
+            SelectionError::Grid(format!("a grid needs a numeric range: {error}"))
+        })?;
+        if dom0 == dom1 || r0 == r1 || ![dom0, dom1, r0, r1].iter().all(|v| v.is_finite()) {
+            return Err(SelectionError::Grid(
+                "a cyclic grid needs a non-degenerate finite domain and range".to_string(),
+            ));
+        }
+        let wrap_center = if self.scale.config.options.contains_key("wrap_center") {
+            let c = self.scale.config.option_f64("wrap_center", 0.0);
+            if c.is_finite() {
+                c
+            } else {
+                0.5 * (dom0 + dom1)
+            }
+        } else {
+            0.5 * (dom0 + dom1)
+        };
+        let half = 0.5 * period;
+        let slope = (r1 - r0) / (dom1 - dom0);
+        let origin = r0 + self.scale.config.option_f64("range_offset", 0.0);
+        let px_at = |offset_from_cut_lo: f64| {
+            origin + slope * ((wrap_center - half + offset_from_cut_lo) - dom0)
+        };
+        let px_lo_cut = px_at(0.0);
+        let px_hi_cut = px_at(period);
+
+        let full_period = end >= start && (end - start) >= period - 1e-9;
+        if full_period {
+            return Ok(CyclicBounds {
+                spans: vec![[px_lo_cut, px_hi_cut]],
+                full_period: true,
+                edges: [px_lo_cut, px_hi_cut],
+                cut_pixels: vec![px_lo_cut, px_hi_cut],
+            });
+        }
+        let arc_start = (start - (wrap_center - half)).rem_euclid(period);
+        let arc_width = (end - start).rem_euclid(period);
+        if arc_width == 0.0 {
+            let p = px_at(arc_start);
+            let cut_pixels = if arc_start <= 1e-9 || arc_start >= period - 1e-9 {
+                vec![px_lo_cut, px_hi_cut]
+            } else {
+                Vec::new()
+            };
+            return Ok(CyclicBounds {
+                spans: vec![[p, p]],
+                full_period: false,
+                edges: [p, p],
+                cut_pixels,
+            });
+        }
+        let edge_start = px_at(arc_start);
+        let edge_end = px_at((arc_start + arc_width).rem_euclid(period));
+        let mut cut_pixels = Vec::new();
+        let spans = if arc_start + arc_width > period + 1e-9 {
+            cut_pixels.push(px_lo_cut);
+            cut_pixels.push(px_hi_cut);
+            vec![
+                [edge_start, px_hi_cut],
+                [px_lo_cut, px_at(arc_start + arc_width - period)],
+            ]
+        } else {
+            if arc_start <= 1e-9 || arc_start + arc_width > period {
+                cut_pixels.push(px_lo_cut);
+            }
+            if arc_start + arc_width >= period - 1e-9 {
+                cut_pixels.push(px_hi_cut);
+            }
+            vec![[edge_start, px_at((arc_start + arc_width).min(period))]]
+        };
+        Ok(CyclicBounds {
+            spans,
+            full_period: false,
+            edges: [edge_start, edge_end],
+            cut_pixels,
+        })
+    }
+
+    fn cyclic_span_from_bounds(&self, bounds: &CyclicBounds) -> Result<CyclicCellSpan> {
+        let mut ranges: Vec<[i64; 2]> =
+            Vec::with_capacity(bounds.spans.len() + bounds.cut_pixels.len());
+        for &[a, b] in &bounds.spans {
+            let span = self.span_between(a, b)?;
+            ranges.push([span.first, span.last]);
+        }
+        for &px in &bounds.cut_pixels {
+            if let Some(cell) = self.cell_of(px) {
+                ranges.push([cell, cell]);
+            }
+        }
+        Ok(CyclicCellSpan {
+            grid: self.clone(),
+            ranges: merge(ranges),
+        })
+    }
+
+    /// The cells of a cyclic interval from `start` forward to `end` modulo `period`, returning
+    /// 1 sorted cell range normally or 2 disjoint ranges when crossing the grid's wrap cut.
+    pub fn cyclic_span_between(&self, start: f64, end: f64, period: f64) -> Result<CyclicCellSpan> {
+        let bounds = self.cyclic_pixel_bounds(start, end, period)?;
+        self.cyclic_span_from_bounds(&bounds)
+    }
+
+    /// The cells of a cyclic range from `start` forward to `end` modulo `period` when both
+    /// endpoints lie on cell edges (within a thousandth of a cell), or for a full-period range.
+    pub fn cyclic_span_of(
+        &self,
+        start: f64,
+        end: f64,
+        period: f64,
+    ) -> Result<Option<CyclicCellSpan>> {
+        let bounds = self.cyclic_pixel_bounds(start, end, period)?;
+        if !bounds.full_period {
+            let on_edge = |position: f64| {
+                let cells = (position - self.origin) / self.cell;
+                cells.is_finite() && (cells - cells.round()).abs() <= 1e-3
+            };
+            if !on_edge(bounds.edges[0]) || !on_edge(bounds.edges[1]) {
+                return Ok(None);
+            }
+        }
+        Ok(self.cyclic_span_from_bounds(&bounds).ok())
+    }
+
+    /// Whether each of `values` has a cell matching `contains_cell`, as a mask without nulls.
+    pub(crate) fn positions_within(
+        &self,
+        values: &ArrayRef,
+        contains_cell: impl Fn(i64) -> bool,
+    ) -> Result<BooleanArray> {
+        let positions = self.positions(values)?;
+        let within = match positions.data_type() {
+            DataType::Float32 => self.within_floats(
+                positions.as_primitive::<Float32Type>().values().as_ref(),
+                &contains_cell,
+            ),
+            _ => self.within_floats(
+                positions.as_primitive::<Float64Type>().values().as_ref(),
+                &contains_cell,
+            ),
+        };
+        Ok(BooleanArray::new(
+            valid_where(within, positions.nulls()),
+            None,
+        ))
+    }
+
+    fn within_floats<T: Floats + ?Sized>(
+        &self,
+        positions: &T,
+        contains_cell: &impl Fn(i64) -> bool,
+    ) -> BooleanBuffer {
+        BooleanBuffer::collect_bool(positions.len(), |index| {
+            let (cell, valid) = self.cell(positions.at(index));
+            valid && contains_cell(cell)
+        })
+    }
+}
+
+struct CyclicBounds {
+    spans: Vec<[f64; 2]>,
+    full_period: bool,
+    edges: [f64; 2],
+    cut_pixels: Vec<f64>,
 }
 
 /// Grids are equal when they have the same type of scale, domain, range, and options, the same
@@ -189,26 +383,41 @@ impl CellSpan {
     /// Whether each of `values` lies in a cell from `first` to `last`, as a mask without nulls. A
     /// value without a cell lies in none.
     pub(crate) fn contains(&self, values: &ArrayRef) -> Result<BooleanArray> {
-        let positions = self.grid.positions(values)?;
-        let within = match positions.data_type() {
-            DataType::Float32 => {
-                self.within(positions.as_primitive::<Float32Type>().values().as_ref())
-            }
-            _ => self.within(positions.as_primitive::<Float64Type>().values().as_ref()),
-        };
-        Ok(BooleanArray::new(
-            valid_where(within, positions.nulls()),
-            None,
-        ))
+        self.grid
+            .positions_within(values, |cell| (self.first <= cell) & (cell <= self.last))
     }
+}
 
-    /// Whether each of `positions` has a cell from `first` to `last`, in one pass.
-    fn within<T: Floats + ?Sized>(&self, positions: &T) -> BooleanBuffer {
-        BooleanBuffer::collect_bool(positions.len(), |index| {
-            let (cell, valid) = self.grid.cell(positions.at(index));
-            valid & (self.first <= cell) & (cell <= self.last)
+/// One or two sorted, disjoint spans of a cyclic grid's cells (one normally, two when crossing
+/// the grid's wrap cut).
+#[derive(Clone, Debug)]
+pub struct CyclicCellSpan {
+    pub grid: PixelGrid,
+    pub ranges: Vec<[i64; 2]>,
+}
+
+impl CyclicCellSpan {
+    /// Whether each of `values` lies in one of `ranges`, as a mask without nulls. A value without
+    /// a cell lies in none.
+    pub(crate) fn contains(&self, values: &ArrayRef) -> Result<BooleanArray> {
+        self.grid.positions_within(values, |cell| {
+            self.ranges
+                .iter()
+                .any(|&[first, last]| (first <= cell) & (cell <= last))
         })
     }
+}
+
+/// Whether each cell key in `key` falls inside one of `ranges`, as a mask without nulls.
+pub(crate) fn covers_ranges(key: &Int64Array, ranges: &[[i64; 2]]) -> BooleanArray {
+    let cell = key.values();
+    let within = BooleanBuffer::collect_bool(key.len(), |row| {
+        let c = cell[row];
+        ranges
+            .iter()
+            .any(|&[first, last]| (first <= c) & (c <= last))
+    });
+    BooleanArray::new(valid_where(within, key.nulls()), None)
 }
 
 /// The cells that a lasso covers, with a grid for each of a plot's two dimensions. Each row of
@@ -228,20 +437,64 @@ impl PolygonCells {
     /// The cells whose centers are inside one of `polygons`, where each polygon holds its data
     /// coordinates `(x, y)` projected through `grids` into the units of their ranges.
     pub fn cover_values(grids: [PixelGrid; 2], polygons: &[(ArrayRef, ArrayRef)]) -> Result<Self> {
+        let lon_wrap = if grids[0].scale.scale_impl.scale_type() == "longitude" {
+            let (dom0, dom1) = grids[0].scale.numeric_interval_domain().map_err(|error| {
+                SelectionError::Grid(format!("a grid needs a numeric domain: {error}"))
+            })?;
+            let (r0, r1) = grids[0].scale.numeric_interval_range().map_err(|error| {
+                SelectionError::Grid(format!("a grid needs a numeric range: {error}"))
+            })?;
+            if dom0 == dom1 || r0 == r1 || ![dom0, dom1, r0, r1].iter().all(|v| v.is_finite()) {
+                return Err(SelectionError::Grid(
+                    "a cyclic grid needs a non-degenerate finite domain and range".to_string(),
+                ));
+            }
+            let slope = (r1 - r0) / (dom1 - dom0);
+            Some((slope, (slope * 180.0).abs()))
+        } else {
+            None
+        };
         let mut paths = Vec::with_capacity(polygons.len());
         for (x_arr, y_arr) in polygons {
             let px = cast(&grids[0].positions(x_arr)?, &DataType::Float64)?;
             let py = cast(&grids[1].positions(y_arr)?, &DataType::Float64)?;
             let px = px.as_primitive::<Float64Type>();
             let py = py.as_primitive::<Float64Type>();
+            let raw_x = if lon_wrap.is_some() {
+                Some(cast(x_arr, &DataType::Float64)?)
+            } else {
+                None
+            };
+            let raw_x = raw_x.as_ref().map(|a| a.as_primitive::<Float64Type>());
             let len = px.len().min(py.len());
             let mut vertices = Vec::with_capacity(len);
+            let mut raw_lons = Vec::with_capacity(if lon_wrap.is_some() { len } else { 0 });
             for i in 0..len {
                 if px.is_valid(i) && py.is_valid(i) {
                     let x = px.value(i);
                     let y = py.value(i);
                     if x.is_finite() && y.is_finite() {
+                        if let Some(lons) = raw_x {
+                            if !lons.is_valid(i) || !lons.value(i).is_finite() {
+                                continue;
+                            }
+                            raw_lons.push(lons.value(i));
+                        }
                         vertices.push([x, y]);
+                    }
+                }
+            }
+            if let Some((slope, half_period_px)) = lon_wrap {
+                for i in 0..vertices.len() {
+                    let next = (i + 1) % vertices.len();
+                    if ((vertices[next][0] - vertices[i][0])
+                        - slope * (raw_lons[next] - raw_lons[i]))
+                        .abs()
+                        > half_period_px
+                    {
+                        return Err(SelectionError::Grid(
+                            "a polygon crosses the longitude wrap cut".to_string(),
+                        ));
                     }
                 }
             }
@@ -461,7 +714,7 @@ fn merge(mut runs: Vec<[i64; 2]>) -> Vec<[i64; 2]> {
     let mut merged: Vec<[i64; 2]> = Vec::with_capacity(runs.len());
     for run in runs {
         match merged.last_mut() {
-            Some(last) if run[0] <= last[1] + 1 => last[1] = last[1].max(run[1]),
+            Some(last) if run[0] <= last[1].saturating_add(1) => last[1] = last[1].max(run[1]),
             _ => merged.push(run),
         }
     }

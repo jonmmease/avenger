@@ -14,7 +14,9 @@ use arrow::{
     row::{RowConverter, SortField},
 };
 
-use crate::{grid::Raster, set::SetIndex, CellSpan, PolygonCells, Result, SelectionError};
+use crate::{
+    grid::Raster, set::SetIndex, CellSpan, CyclicCellSpan, PolygonCells, Result, SelectionError,
+};
 
 /// A check of one or more columns of a row. A condition is symbolic: it holds the columns and the
 /// values, ends, cells, or polygons that a row's values fit, and [`Condition::matches`] evaluates
@@ -57,14 +59,16 @@ pub enum Condition {
         cells: Option<PolygonCells>,
     },
     /// A row matches when its value of `column` is from `start` forward to `end`, in a dimension
-    /// whose values wrap after `period`, such as longitudes in degrees with a period of 360. When
-    /// `end` is less than `start`, the range crosses the wrap.
+    /// whose values wrap after `period`, such as longitudes in degrees with a period of 360, or
+    /// with `cells`, when its value lies in one of the cell ranges. When `end` is less than
+    /// `start`, the range crosses the wrap.
     CyclicRange {
         column: String,
         channel: Option<String>,
         start: f64,
         end: f64,
         period: f64,
+        cells: Option<CyclicCellSpan>,
     },
 }
 
@@ -255,21 +259,19 @@ impl PreparedCondition {
                     cells: Some(span), ..
                 },
                 _,
-            ) => {
-                let key = cells(0)?;
-                let cell = key.values();
-                let within = BooleanBuffer::collect_bool(key.len(), |row| {
-                    (span.first <= cell[row]) & (cell[row] <= span.last)
-                });
-                let within = match key.nulls() {
-                    Some(nulls) => &within & nulls.inner(),
-                    None => within,
-                };
-                Ok(BooleanArray::new(within, None))
-            }
+            ) => Ok(crate::grid::covers_ranges(
+                cells(0)?,
+                &[[span.first, span.last]],
+            )),
             (Condition::Polygon { .. }, Prepared::Cells(raster)) => {
                 Ok(raster.covers(cells(0)?, cells(1)?))
             }
+            (
+                Condition::CyclicRange {
+                    cells: Some(span), ..
+                },
+                _,
+            ) => Ok(crate::grid::covers_ranges(cells(0)?, &span.ranges)),
             (condition, _) => Err(SelectionError::Condition(format!(
                 "only ranges and polygons with cells, and sets, have keys, not the condition of {:?}",
                 condition.columns()
@@ -319,6 +321,12 @@ impl PreparedCondition {
             (Condition::Polygon { .. }, Prepared::Polygons(polygons)) => {
                 in_polygons(&columns[0], &columns[1], polygons)
             }
+            (
+                Condition::CyclicRange {
+                    cells: Some(span), ..
+                },
+                _,
+            ) => span.contains(&plain(&columns[0])?),
             (
                 Condition::CyclicRange {
                     start, end, period, ..
